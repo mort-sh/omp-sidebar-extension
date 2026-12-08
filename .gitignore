@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.log
+.env
+.env.*
+!.env.example
+
+# Per-machine agent state
+CLAUDE.local.md
+.claude/settings.local.json
+
+# git-wt worktrees (path set in the user config [projects."github.com/<owner>/<repo>"])
+.claude/worktrees/
+
+# codebase-memory-mcp local caches
+.codebase-memory/
