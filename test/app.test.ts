@@ -367,6 +367,18 @@ describe("auto-sizing (tmux)", () => {
 		expect(b.transport.of("width")).toEqual([]);
 	});
 
+	test("a change of height only (status line, vertical split) keeps auto-sizing and saves no width", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(2_000);
+		b.term.resize(b.term.columns, 20);
+		await b.clock.advance(2_000);
+		expect(b.transport.of("width")).toEqual([]);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes.length).toBe(2);
+		expect(b.term.columns).toBeGreaterThan(30);
+	});
+
 	test("where the pane cannot resize itself, or a resize fails, auto-sizing stays quiet", async () => {
 		const none = await boot(deep(), { autosize: { size: 0.3, window: null } });
 		await none.clock.advance(1_000);
@@ -591,6 +603,13 @@ describe("closing and resizing", () => {
 		expect(gone.transport.of("closed")).toEqual([]);
 		await gone.term.screen();
 		expect(gone.term.alternate).toBe(false);
+	});
+
+	test("a change of height only reports no width", async () => {
+		const b = await boot(small(), { ompColumns: 120 });
+		b.term.resize(48, 20);
+		await b.clock.advance(1_000);
+		expect(b.transport.of("width")).toEqual([]);
 	});
 
 	test("a resize reflows at once and reports the width once it settles", async () => {

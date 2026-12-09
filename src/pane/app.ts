@@ -81,6 +81,8 @@ export class PaneApp {
 	private resizeTimer: { cancel(): void } | null = null;
 	private lastSelected: string | null = null;
 	private ompColumns = 0;
+	/** Columns when the last resize settled: a resize that keeps them changed only the height. */
+	private settledColumns = 0;
 	private closed = false;
 	private queue: Promise<void> = Promise.resolve();
 	private unsub: (() => void)[] = [];
@@ -123,6 +125,7 @@ export class PaneApp {
 	async start(): Promise<void> {
 		this.term.write(ENTER);
 		this.unsub.push(this.term.onInput(d => this.onInput(d)));
+		this.settledColumns = this.term.columns;
 		this.unsub.push(this.term.onResize(() => this.onResize()));
 		if (this.transport) {
 			this.transport.onMessage(m => {
@@ -339,16 +342,20 @@ export class PaneApp {
 	}
 
 	/**
-	 * A resize settled. The pane's own request says nothing. While auto-sizing, a new window width means fit again; at
-	 * the same window width, a resize within a second of the pane's request is that request settling (tmux may clamp
-	 * it), and any other resize was the user's: auto-sizing stops for good and the width is reported once. Without
-	 * auto-sizing every settled resize is reported, as before.
+	 * A resize settled. A change of height only says nothing (no width to save, nothing to fit), and neither does the
+	 * pane's own request. While auto-sizing, a new window width means fit again; at the same window width, a resize
+	 * within a second of the pane's request is that request settling (tmux may clamp it), and any other column change
+	 * was the user's: auto-sizing stops for good and the width is reported once. Without auto-sizing every settled
+	 * column change is reported, as before.
 	 */
 	private async resized(): Promise<void> {
 		const columns = this.term.columns;
+		const changed = columns !== this.settledColumns;
+		this.settledColumns = columns;
 		const asked = this.pending;
 		this.pending = null;
 		if (asked?.columns === columns) return;
+		if (!changed && !this.fit) return;
 		const recent = asked !== null && this.host.now() - asked.at <= 1_000;
 		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
 		if (this.fit) {
@@ -357,6 +364,7 @@ export class PaneApp {
 				this.scheduleFit(0);
 				return;
 			}
+			if (!changed) return;
 			if (recent) return;
 			this.stopFit();
 		}
