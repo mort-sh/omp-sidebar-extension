@@ -68,9 +68,9 @@ omp --extension path/to/omp-sidebar-extension
 From top to bottom:
 
 - **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `↑` parent folder, `⌂` back to the
-  session's working directory (dim once the tree has moved away from it: after `↑`, opening a folder as the root, or `/filetree <path>`), `↻` reload tree and git, `◉` / `○` show or hide
-  hidden files, `Σ` show sizes instead of the date or age column, and back, `⊟` collapse all, and `⊘` clear the selection (only while a file is
-  selected).
+  session's working directory (dim once the tree has moved away from it: after `↑`, opening a folder as the root, or
+  `/filetree <path>`), `↻` reload tree and git, `◉` / `○` show or hide hidden files, `Σ` show sizes instead of the date
+  or age column, and back, `⊟` collapse all, and `⊘` clear the selection (only while a file is selected).
 - **Git line.** Branch, commits ahead (`↑`) and behind (`↓`) the upstream, the upstream name, lines added and removed
   against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
 - **Search box and key hints.** `/ : search`, then the keys for moving around.
@@ -80,8 +80,9 @@ From top to bottom:
 - **Footer.** `selected: <file>` on the left. On the right, the latest git or `gh` command the agent ran, such as
   `committed a41be09`, for 45 seconds after it finishes.
 
-Files the agent reads shimmer purple, files it writes shimmer orange, and files it commits or stages with `git add` turn green (when `activity` includes writes). Folders
-open to them and the tree scrolls to the newest one unless `follow` is `off`. `activity` picks which of these show.
+Files the agent reads shimmer purple, files it writes shimmer orange, and files it commits or stages with `git add`
+turn green (when `activity` includes writes). Folders open to them and the tree scrolls to the newest one unless
+`follow` is `off`. `activity` picks which of these show.
 
 The right-hand column is a date by default. `column` sets it, and the `Σ` button toggles sizes on and off:
 
