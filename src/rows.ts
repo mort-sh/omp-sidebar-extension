@@ -35,7 +35,7 @@ export type RowsData = {
 	/** False disables per-cell pointer handling. */
 	pointer?: boolean;
 	bar?: Bar;
-	preview?: { text: string; path: string; startLine: number; markdown: boolean };
+	preview?: { text: string; path: string; startLine: number };
 };
 
 export const TICK_MS = 90;

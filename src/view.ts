@@ -196,15 +196,9 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	if (t.preview) {
 		c.ensurePreview(t.preview);
 		const p: Previewed | null = c.previewed?.path === t.preview ? c.previewed : null;
-		const markdown = /\.(md|markdown|mdx)$/i.test(t.preview);
 		const all = (p?.text ?? "").split("\n").length;
 		c.previewRows = Math.max(4, bodyRows - (p?.note ? 3 : 2));
-		const win = previewLines(
-			p?.text ?? "",
-			Math.min(t.previewTop, Math.max(0, all - c.previewRows)),
-			c.previewRows,
-			markdown,
-		);
+		const win = previewLines(p?.text ?? "", Math.min(t.previewTop, Math.max(0, all - c.previewRows)), c.previewRows);
 		c.previewLine = win.top + 1;
 		const name =
 			t.preview !== t.root && inside(t.root, t.preview) ? relative(t.root, t.preview) : c.shortPath(t.preview);
@@ -252,7 +246,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				active: "",
 				...rowColors,
 				pointer: false,
-				preview: { text: win.text, path: t.preview, startLine: win.top + 1, markdown },
+				preview: { text: win.text, path: t.preview, startLine: win.top + 1 },
 			},
 		};
 	}
@@ -495,7 +489,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		const lines = text.split("\n");
 		const last = Math.max(0, lines.length - rowsShown);
 		const start = Math.min(c.peekTop, last);
-		const win = previewLines(text, start, rowsShown, /\.(md|markdown|mdx)$/i.test(target));
+		const win = previewLines(text, start, rowsShown);
 		const thumb = Math.max(1, Math.round((rowsShown * rowsShown) / Math.max(1, lines.length)));
 		split = {
 			at: c.options.split === "top" ? "top" : "bottom",

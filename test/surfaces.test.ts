@@ -862,7 +862,7 @@ test("open with on linux: the command runs detached, like the default opener", a
 	expect(world.ran).toContainEqual(["sh", "-c", LINUX_LAUNCH, "sh", "evince", `${root}/a.pdf`]);
 });
 
-test("open with preview: End shows the last screen, an edit reloads the file, a fence the window starts in is reopened, and a new session starts on the tree", async () => {
+test("open with preview: End shows the last screen, an edit reloads the file, a Markdown window keeps its line numbers, and a new session starts on the tree", async () => {
 	const root = "/Users/k/proj";
 	const body = Array.from({ length: 60 }, (_, i) => `line ${i}`);
 	const doc = ["# Doc", "~~~sh", "```", ...body, "~~~", "after"].join("\n");
@@ -903,7 +903,8 @@ test("open with preview: End shows the last screen, an edit reloads the file, a 
 	for (let i = 0; i < 4; i++) await ui.post({ key: "down" });
 	await clock.settle();
 	shown = JSON.stringify(ui.drawn());
-	expect(shown).toContain('"text":"~~~sh\\nline 1');
+	expect(shown).toContain('"text":"line 1\\nline 2');
+	expect(shown).toContain('"startLine":5');
 	ui.unmount();
 	await start(world);
 	const again = mount(world, paneSize(60, 20));

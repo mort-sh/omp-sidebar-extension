@@ -107,32 +107,14 @@ const PROOF: Record<string, (op: GitOperation) => boolean> = {
 /** Preview text window and bookkeeping (upstream `previewed`). */
 export type Previewed = { path: string; text: string; note: string };
 
-/** Window of a previewed text (see {@link previewLines}). */
-export function previewLines(
-	text: string,
-	top: number,
-	rows: number,
-	markdown: boolean,
-): { text: string; top: number } {
+/**
+ * The window of a previewed text: `rows` lines from line index `top` (clamped), as plain numbered source. Nothing in
+ * the pane renders Markdown, so the window is never padded with a reopened code fence: every line keeps its number.
+ */
+export function previewLines(text: string, top: number, rows: number): { text: string; top: number } {
 	const lines = text.split("\n");
 	const from = Math.max(0, Math.min(top, lines.length - 1));
-	let shown = lines.slice(from, from + rows);
-	if (markdown) {
-		// Reopen a code fence the window starts inside, so the rest is not read as prose.
-		let fence = "";
-		let opener = "";
-		for (const line of lines.slice(0, from)) {
-			const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-			if (!m) continue;
-			const mark = m[1] ?? "";
-			if (!fence) {
-				fence = mark;
-				opener = line.trimStart();
-			} else if (mark[0] === fence[0] && mark.length >= fence.length && !(m[2] ?? "").trim()) fence = "";
-		}
-		if (fence) shown = [opener, ...shown];
-	}
-	return { text: shown.join("\n"), top: from };
+	return { text: lines.slice(from, from + rows).join("\n"), top: from };
 }
 
 function fitSerialized(lines: string[], max: number): string[] {

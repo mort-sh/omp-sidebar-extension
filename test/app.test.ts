@@ -280,6 +280,22 @@ describe("split preview", () => {
 		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(false);
 	});
 
+	test("paging a Markdown file past an opening code fence keeps each line's own number", async () => {
+		// Line 3 opens a fence that never closes in the window; line n reads `Ln`.
+		const md = ["# T", "", "```ts", ...Array.from({ length: 37 }, (_, i) => `L${i + 4}`)].join("\n");
+		const b = await boot(small({ dirs: { [root]: [["doc.md", "file"]] }, files: { [`${root}/doc.md`]: md } }), {
+			options: { split: "bottom" },
+		});
+		await clickRow(b, "doc.md");
+		await type(b, "p");
+		await type(b, "f");
+		const text = frameText(b);
+		const title = text.findIndex(l => l.startsWith("doc.md") && /\d+–\d+\/\d+$/.test(l));
+		expect(text[title]).toMatch(/11–21\/40$/);
+		expect(text[title + 1]).toMatch(/^11 L11\b/);
+		expect(text[title + 11]).toMatch(/^21 L21\b/);
+	});
+
 	test("split top puts it under the header; the wheel over it scrolls the file, not the tree", async () => {
 		const b = await boot(small({ files }), { options: { split: "top" } });
 		await clickRow(b, "a.txt");

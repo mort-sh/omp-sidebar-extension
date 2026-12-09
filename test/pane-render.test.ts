@@ -341,7 +341,7 @@ describe("preview", () => {
 		const scene = await previewScene();
 		const v = view(scene.ctl, { columns: 40, rows: 9 });
 		if (v.mode !== "preview") throw new Error("expected preview");
-		v.rows.preview = { text: "x\ny\nz", path: "/w/p/a.ts", startLine: 99, markdown: false };
+		v.rows.preview = { text: "x\ny\nz", path: "/w/p/a.ts", startLine: 99 };
 		const lines = plain(renderPane(v, defaultUi(), { columns: 40, rows: 10 }, { color: "none" }).lines).split("\n");
 		expect(lines[3]).toBe(` 99 x${" ".repeat(35)}`);
 		expect(lines[4]).toBe(`100 y${" ".repeat(35)}`);
