@@ -112,6 +112,25 @@ export type TreeView = Common & {
 	headerRow: ColumnHeaders | null;
 	rows: RowsData;
 	footer: { selected: string | null; selectedDim: boolean; selectedColor: string; chip: Chip | null } | null;
+	/** Split preview of the file under the cursor (`p`), or null when hidden. */
+	split: SplitView | null;
+};
+
+/**
+ * The split preview: a rule, a title row (`name`, `status` = shown lines / total, ` partial` when cut) and `rows` body
+ * rows of `text` numbered from `startLine`, or `note` instead of text. `at`: under the header or above the footer.
+ */
+export type SplitView = {
+	at: "top" | "bottom";
+	rows: number;
+	name: string;
+	status: string;
+	partial: boolean;
+	text: string;
+	startLine: number;
+	note: string | null;
+	color: string;
+	bar?: Bar;
 };
 
 /** Preview mode (a file shown in the pane). */
@@ -244,7 +263,13 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	const rows = visibleRows(t);
 	const fixed =
 		3 + (c.showHeaders ? 1 : 0) + (t.top ? (t.branch ? 1 : 0) : c.showHints ? 1 : 0) + (t.selected || latest ? 1 : 0);
-	const room = Math.max(5, bodyRows - fixed);
+	// Upstream v0.8.3 split preview: about 45% of the body, at least 6 rows, only while the tree keeps 5 rows plus
+	// the chrome, and only on a file (this port has no treemap for folders).
+	const target = t.split ? c.peekTarget() : "";
+	const spare = bodyRows - fixed - 5;
+	const splitRows = target && spare >= 6 ? Math.min(Math.max(6, Math.floor(bodyRows * 0.45)), spare) : 0;
+	c.splitShown = splitRows > 0;
+	const room = Math.max(5, bodyRows - fixed - splitRows);
 	const isLit = (id: string) => bright.has(id) || dimmed.has(id);
 	const focus =
 		c.followClaude && t.flashOn ? ([...t.flash].reverse().find(id => id !== BRANCH_ROW) ?? t.cursor) : t.cursor;
@@ -318,6 +343,12 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			label: unicode ? "◷" : "\u{ea82}",
 			dim: !c.autoCollapseOn,
 			hint: "auto-collapse opened folders",
+		},
+		{
+			id: "split",
+			label: unicode ? "⊡" : "\u{eb57}",
+			dim: !t.split,
+			hint: t.split ? "hide preview" : "show preview",
 		},
 		{ id: "refresh", label: unicode ? "↻" : "\u{f0450}", dim: true, hint: "reload tree and git" },
 	];
@@ -448,6 +479,41 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				}
 			: undefined;
 
+	let split: SplitView | null = null;
+	if (splitRows) {
+		const rowsShown = splitRows - 2;
+		c.peekRows = rowsShown;
+		c.ensurePeek(target);
+		const p = c.peeked;
+		const text = p?.text ?? "";
+		const lines = text.split("\n");
+		const last = Math.max(0, lines.length - rowsShown);
+		const start = Math.min(c.peekTop, last);
+		const win = previewLines(text, start, rowsShown, /\.(md|markdown|mdx)$/i.test(target));
+		const thumb = Math.max(1, Math.round((rowsShown * rowsShown) / Math.max(1, lines.length)));
+		split = {
+			at: c.options.split === "top" ? "top" : "bottom",
+			rows: rowsShown,
+			name: inside(t.root, target) ? relative(t.root, target) : c.shortPath(target),
+			status: text ? `${start + 1}–${Math.min(lines.length, start + rowsShown)}/${lines.length}` : "",
+			partial: Boolean(p?.note && p.text),
+			text: win.text,
+			startLine: win.top + 1,
+			note: !p ? "reading…" : p.text ? null : p.note || "empty file",
+			color: theme.muted,
+			...(lines.length > rowsShown
+				? {
+						bar: {
+							pos: last ? Math.round((start / last) * (rowsShown - thumb)) : 0,
+							size: thumb,
+							thumb: theme.accent,
+							track: theme.muted,
+						},
+					}
+				: {}),
+		};
+	}
+
 	let branch: BranchRow | null = null;
 	if (t.top && t.branch) {
 		const b = t.branch;
@@ -534,6 +600,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		},
 		headerRow: columnHeaders,
 		rows: { rows: specs, active: t.cursor, ...rowColors, pointer: c.pointer, ...(bar ? { bar } : {}) },
+		split,
 		footer:
 			t.selected || latest
 				? {

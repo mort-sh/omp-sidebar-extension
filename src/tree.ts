@@ -57,6 +57,8 @@ export type FileTree = {
 	scroll: number | null;
 	preview: string;
 	previewTop: number;
+	/** The split preview of the file under the cursor is shown (upstream v0.8.3 `split`). */
+	split: boolean;
 };
 
 export type PaneTheme = {
@@ -117,6 +119,7 @@ export function emptyTree(root: string): FileTree {
 		scroll: null,
 		preview: "",
 		previewTop: 0,
+		split: false,
 	};
 }
 

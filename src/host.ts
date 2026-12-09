@@ -95,6 +95,8 @@ export interface Options {
 	headers: "on" | "off";
 	/** `on`: folders opened for the agent close 10 s after its last touch (upstream v0.8.3 `collapse`). */
 	collapse: "on" | "off";
+	/** Where the split preview (`p`) sits: `bottom` above the footer or `top` under the header (upstream v0.8.3). */
+	split: "bottom" | "top";
 	/** Open-with: `""` default app, `editor`, `preview`, or a command with `{path}`/`{dir}`. */
 	open: string;
 	/** Edit-with command (`{path}`/`{line}`), `""` = `$VISUAL`/`$EDITOR`/`vi` in tmux. */
@@ -113,6 +115,7 @@ export const DEFAULT_OPTIONS: Options = {
 	hints: "on",
 	headers: "on",
 	collapse: "off",
+	split: "bottom",
 	open: "",
 	edit: "",
 };

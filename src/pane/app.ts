@@ -439,7 +439,13 @@ export class PaneApp {
 		if (!ctl || !frame) return;
 		const isRow = target !== undefined && this.rowIndex.has(target);
 		const element =
-			target && !isRow && target !== "q" && target !== "bar" && target !== "#branch" && !target.startsWith("tab:")
+			target &&
+			!isRow &&
+			target !== "q" &&
+			target !== "bar" &&
+			target !== "split" &&
+			target !== "#branch" &&
+			!target.startsWith("tab:")
 				? target
 				: "";
 		const row = isRow ? y - frame.rowsTop : -1;
@@ -456,7 +462,7 @@ export class PaneApp {
 		const ctl = this.ctl;
 		if (!ctl || !this.frame) return;
 		if (e.kind === "wheel") {
-			this.run(ctl.scroll(e.by ?? 0));
+			this.run(ctl.scroll(e.by ?? 0, this.targetAt(e.x, e.y) === "split"));
 			return;
 		}
 		if (e.kind === "up") {

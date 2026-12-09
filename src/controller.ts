@@ -203,6 +203,11 @@ export class FileTreeController {
 	previewLine = 1;
 	previewed: Previewed | null = null;
 	previewRows = 20;
+	/** Split preview: its text, first line shown and body height; `splitShown` when the view drew it. */
+	peeked: Previewed | null = null;
+	peekTop = 0;
+	peekRows = 0;
+	splitShown = false;
 	/** Follow the session cwd (upstream `follow`; not the `follow` option, see `followClaude`). */
 	follow = true;
 	hovered = "";
@@ -255,6 +260,8 @@ export class FileTreeController {
 	private timers = new Set<Timer>();
 	private unwatch: (() => void) | null = null;
 	private previewLoading: string | null = null;
+	private peekPath = "";
+	private peekLoading: string | null = null;
 	private disposed = false;
 	private dirTimes = new Map<string, number>();
 	private timeQueue: string[] = [];
@@ -540,6 +547,7 @@ export class FileTreeController {
 			...emptyTree(root),
 			showHidden: prev.showHidden,
 			showSize: prev.root ? prev.showSize : this.sizeDefault,
+			split: prev.split,
 		};
 		if ((this.ageTick !== null) !== (this.showAge && !this.tree.showSize)) this.syncAgeTick();
 		this.host.invalidate();
@@ -1164,7 +1172,11 @@ export class FileTreeController {
 	}
 
 	private async touched(paths: string[], tone: string, show: boolean): Promise<void> {
-		if (tone !== "purple" && this.previewed && paths.map(posix).includes(this.previewed.path)) this.previewed = null;
+		if (tone !== "purple") {
+			const changed = new Set(paths.map(posix));
+			if (this.previewed && changed.has(this.previewed.path)) this.previewed = null;
+			if (this.peeked && changed.has(this.peeked.path)) this.peeked = null;
+		}
 		if (await this.followCwd()) return;
 		const t = this.tree;
 		if (!t.root) return;
@@ -1381,6 +1393,11 @@ export class FileTreeController {
 	// ---------------------------------------------------------------- preview / open
 
 	private async loadPreview(path: string): Promise<void> {
+		this.previewed = await this.readText(path);
+	}
+
+	/** A file's text as the previews show it: capped, control characters dropped, with a note when cut or unreadable. */
+	private async readText(path: string): Promise<Previewed> {
 		let text = "";
 		let note = "";
 		try {
@@ -1407,7 +1424,47 @@ export class FileTreeController {
 		const fit = fitSerialized(lines, PREVIEW_CHARS);
 		if (total > PREVIEW_CHARS || fit.length < lines.length)
 			note = `first ${fit.length.toLocaleString("en")} lines of ${total.toLocaleString("en")} characters`;
-		this.previewed = { path, text: fit.join("\n"), note };
+		return { path, text: fit.join("\n"), note };
+	}
+
+	// ---------------------------------------------------------------- split preview (upstream v0.8.3 `split`)
+
+	/** The file the split shows: the one under the cursor, else the selected one; "" on a folder or nothing. */
+	peekTarget(): string {
+		const t = this.tree;
+		const cur = t.nodes.find(n => n.id === t.cursor);
+		if (cur) return cur.kind === "dir" ? "" : cur.id;
+		const sel = t.selected ? t.nodes.find(n => n.id === t.selected) : undefined;
+		return sel && sel.kind !== "dir" ? sel.id : "";
+	}
+
+	/** Show `path` in the split: a new file starts at its top; the text loads once and invalidates when ready. */
+	ensurePeek(path: string): void {
+		if (path !== this.peekPath) {
+			this.peekPath = path;
+			this.peeked = null;
+			this.peekTop = 0;
+		}
+		if (this.peeked || this.peekLoading === path) return;
+		this.peekLoading = path;
+		void this.readText(path).then(p => {
+			if (this.peekLoading === path) this.peekLoading = null;
+			if (this.peekPath === path) this.peeked = p;
+			this.host.invalidate();
+		});
+	}
+
+	private toggleSplit(): void {
+		this.peekTop = 0;
+		this.patch(cur => ({ split: !cur.split }));
+	}
+
+	private scrollSplit(to: number): void {
+		const last = Math.max(0, (this.peeked?.text.split("\n").length ?? 1) - this.peekRows);
+		const top = Math.max(0, Math.min(last, to));
+		if (top === this.peekTop) return;
+		this.peekTop = top;
+		this.host.invalidate();
 	}
 
 	private async showPreview(path: string): Promise<void> {
@@ -1529,7 +1586,11 @@ export class FileTreeController {
 			const target = rows[Math.max(0, Math.min(rows.length - 1, (at < 0 ? 0 : at) + d))];
 			if (target) this.patch(() => ({ cursor: target.node.id, scroll: null }));
 		};
-		if (key === "up" || key === "k") move(-1);
+		const page = Math.max(1, this.peekRows - 1);
+		const peek: Record<string, number> = { f: page, b: -page, pageup: -page, pagedown: page };
+		if (key === "p") this.toggleSplit();
+		else if (t.split && this.splitShown && key in peek) this.scrollSplit(this.peekTop + (peek[key] ?? 0));
+		else if (key === "up" || key === "k") move(-1);
 		else if (key === "down" || key === "j") move(1);
 		else if (key === "pageup") move(-10);
 		else if (key === "pagedown") move(10);
@@ -1808,6 +1869,7 @@ export class FileTreeController {
 				),
 			}));
 		else if (id === "unselect") this.patch(() => ({ selected: "" }));
+		else if (id === "split") this.toggleSplit();
 		else if (id === "autocollapse") {
 			this.autoCollapse = !this.autoCollapseOn;
 			if (this.autoCollapseOn) {
@@ -1881,17 +1943,19 @@ export class FileTreeController {
 		await this.navigate(key, Boolean(mods.shift));
 	}
 
-	/** Mouse wheel over the pane (`ui.scroll`); at least 3 rows per event. */
-	async scroll(by: number): Promise<void> {
+	/** Mouse wheel over the pane (`ui.scroll`); at least 3 rows per event. `overSplit`: the pointer is on the split. */
+	async scroll(by: number, overSplit = false): Promise<void> {
 		const t = this.tree;
+		const step = Math.sign(by) * Math.max(3, Math.abs(by));
 		if (t.preview) {
-			await this.scrollPreview(Math.sign(by) * Math.max(3, Math.abs(by)));
+			await this.scrollPreview(step);
 			return;
 		}
-		const to = Math.max(
-			0,
-			Math.min(this.viewport.max, (t.scroll ?? this.viewport.from) + Math.sign(by) * Math.max(3, Math.abs(by))),
-		);
+		if (overSplit && this.splitShown) {
+			this.scrollSplit(this.peekTop + step);
+			return;
+		}
+		const to = Math.max(0, Math.min(this.viewport.max, (t.scroll ?? this.viewport.from) + step));
 		if (to !== t.scroll) this.patch(() => ({ scroll: to }));
 	}
 

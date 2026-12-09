@@ -241,6 +241,64 @@ describe("scrolling", () => {
 	});
 });
 
+describe("split preview", () => {
+	const long = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n");
+	const files = { [`${root}/a.txt`]: long, [`${root}/b.txt`]: "bee" };
+
+	test("p shows the file under the cursor at the bottom, f and b page it, a folder hides it, p hides it again", async () => {
+		const b = await boot(small({ files }));
+		await clickRow(b, "a.txt");
+		await type(b, "p");
+		let text = frameText(b);
+		const title = text.findIndex(l => /^a\.txt\s+1–11\/40$/.test(l));
+		expect(title).toBeGreaterThan(0);
+		expect(text[title - 1]).toMatch(/^─+$/);
+		expect(text[title + 1]).toMatch(/^ 1 line 1\s*│?┃?$/);
+		expect(text.at(-1)).toContain("selected: a.txt");
+		expect(b.app.ctl?.tree.split).toBe(true);
+		await type(b, "f");
+		text = frameText(b);
+		expect(text.find(l => l.startsWith("a.txt"))).toMatch(/11–21\/40$/);
+		await type(b, "b");
+		expect(frameText(b).find(l => l.startsWith("a.txt"))).toMatch(/1–11\/40$/);
+		await clickRow(b, "sub");
+		expect(frameText(b).some(l => /^─+$/.test(l))).toBe(false);
+		await clickRow(b, "b.txt");
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(true);
+		await type(b, "p");
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(false);
+	});
+
+	test("split top puts it under the header; the wheel over it scrolls the file, not the tree", async () => {
+		const b = await boot(small({ files }), { options: { split: "top" } });
+		await clickRow(b, "a.txt");
+		await type(b, "p");
+		const text = frameText(b);
+		expect(text[2]).toMatch(/^a\.txt\s+1–11\/40$/);
+		expect(text[14]).toMatch(/^─+$/);
+		await type(b, mouse.wheel(5, 6));
+		expect(frameText(b)[2]).toMatch(/4–14\/40$/);
+		expect(b.app.ctl?.tree.scroll ?? 0).toBe(0);
+	});
+
+	test("a write to the shown file refreshes the split; a pane too short for it keeps the whole tree", async () => {
+		const w = small({ files: { ...files } });
+		const b = await boot(w);
+		await clickRow(b, "b.txt");
+		await type(b, "p");
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(true);
+		w.files = { ...w.files, [`${root}/b.txt`]: "wasp" };
+		b.transport.emit({ t: "toolStart", call: { id: "w", kind: "write", path: `${root}/b.txt` }, cwd: root });
+		b.transport.emit({ t: "toolEnd", id: "w", result: { isError: false }, cwd: root });
+		await flush(b);
+		expect(frameText(b).some(l => l.startsWith("1 wasp"))).toBe(true);
+		b.term.resize(48, 14);
+		await flush(b);
+		expect(frameText(b).some(l => l.startsWith("1 wasp"))).toBe(false);
+		expect(b.app.ctl?.tree.split).toBe(true);
+	});
+});
+
 describe("search", () => {
 	test("s focuses the search box, typing filters live, Backspace edits, Enter jumps and leaves the box", async () => {
 		const b = await boot(many());

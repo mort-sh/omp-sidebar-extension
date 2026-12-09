@@ -308,11 +308,11 @@ describe("truncation", () => {
 			const v = view(scene.ctl, { columns, rows: 20 });
 			return v.mode === "tree" ? v.header.buttons.map(b => b.id) : [];
 		};
-		expect(ids(36)).toEqual(["up", "cwd", "hidden", "size", "collapse", "refresh"]);
-		expect(ids(34)).toEqual(["up", "cwd", "hidden", "collapse", "refresh"]);
-		expect(ids(32)).toEqual(["up", "cwd", "hidden", "refresh"]);
-		expect(ids(30)).toEqual(["up", "cwd", "hidden"]);
-		expect(ids(20)).toEqual(["up", "cwd", "hidden"]);
+		expect(ids(40)).toEqual(["up", "cwd", "hidden", "size", "collapse", "autocollapse", "split", "refresh"]);
+		expect(ids(36)).toEqual(["up", "cwd", "hidden", "collapse", "split", "refresh"]);
+		expect(ids(34)).toEqual(["up", "cwd", "hidden", "split", "refresh"]);
+		expect(ids(32)).toEqual(["up", "cwd", "hidden", "split"]);
+		expect(ids(20)).toEqual(["up", "cwd", "hidden", "split"]);
 	});
 
 	test("the upstream name next to a branch is cut at the end", async () => {
