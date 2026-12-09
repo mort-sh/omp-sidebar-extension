@@ -120,7 +120,7 @@ query) clears it. Folders that hold a match open automatically.
 | PgUp, PgDn, Home, End | Move ten rows, or to the first or last row. |
 | `l` / `h` | Expand a folder / collapse it, or step to the parent. |
 | Enter or `o` | Open a file (what `open` says), or toggle a folder. |
-| Space | Toggle a folder, or select a file. |
+| Space | Toggle a folder, or select a file (on macOS: Quick Look the file). |
 | `y` / `Y` | Copy the relative / absolute path. |
 | `s` | Search. |
 | Ctrl+C | Close the pane. Clicking the `X` in the top row does the same. |
