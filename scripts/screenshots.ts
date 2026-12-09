@@ -590,15 +590,25 @@ function attrs(s: Style): string {
 	return a.join(" ");
 }
 
+/** Vertical frame rules are drawn as lines, so they join up whatever font draws the rest. */
+const isRule = (c: Cell): boolean => c.ch === "│" && c.fg === FRAME.border;
+
 function gridSvg(title: string, g: Grid): string {
 	const cols = g[0]?.length ?? 0;
 	const width = Math.ceil(cols * CELL_WIDTH + PADDING * 2);
 	const height = Math.ceil(TITLE_BAR + PADDING * 2 + g.length * LINE_HEIGHT);
 	const bgs: string[] = [];
+	const rules: string[] = [];
 	const texts: string[] = [];
 	g.forEach((row, y) => {
 		const top = TITLE_BAR + PADDING + y * LINE_HEIGHT;
-		for (const run of runs(row)) {
+		row.forEach((c, x) => {
+			if (isRule(c))
+				rules.push(
+					`<rect x="${round(PADDING + (x + 0.5) * CELL_WIDTH - 0.5)}" y="${top}" width="1" height="${LINE_HEIGHT}" fill="${FRAME.border}"/>`,
+				);
+		});
+		for (const run of runs(row.map(c => (isRule(c) ? { ...c, ch: " " } : c)))) {
 			if (run.s.bg) {
 				bgs.push(
 					`<rect x="${round(PADDING + run.x * CELL_WIDTH)}" y="${top}" width="${round(run.cells.length * CELL_WIDTH)}" height="${LINE_HEIGHT}" fill="${run.s.bg}"/>`,
@@ -633,6 +643,7 @@ function gridSvg(title: string, g: Grid): string {
 		`<text x="${width / 2}" y="${TITLE_BAR / 2 + 4}" text-anchor="middle" font-family="${FONT_FAMILY}" font-size="12" fill="${FRAME.dim}">${escapeXml(title)}</text>`,
 		`<g font-family="${FONT_FAMILY}" font-size="${FONT_SIZE}">`,
 		...bgs,
+		...rules,
 		...texts,
 		"</g>",
 		`<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="10" fill="none" stroke="${FRAME.border}"/>`,

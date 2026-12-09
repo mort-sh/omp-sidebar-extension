@@ -62,14 +62,14 @@ omp --extension path/to/omp-sidebar-extension
 ## The pane
 
 <p align="center">
-  <img src="docs/images/tree-activity.svg" alt="The pane alone: users.ts in purple, server.ts in orange, git line with branch, ahead count and totals, and a footer with the selected file and a committed chip" width="809">
+  <img src="docs/images/tree-activity.svg" alt="The pane alone: users.ts in purple, server.ts in orange, git line with branch, ahead count and totals, and a footer with the selected file and a committed chip" width="540">
 </p>
 
 From top to bottom:
 
 - **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `↑` parent folder, `⌂` back to the
-  session's working directory (dim while the tree is not following it), `↻` reload tree and git, `◉` / `○` show or hide
-  hidden files, `Σ` switch between dates and sizes, `⊟` collapse all, and `⊘` clear the selection (only while a file is
+  session's working directory (dim once the tree has moved away from it: after `↑`, opening a folder as the root, or `/filetree <path>`), `↻` reload tree and git, `◉` / `○` show or hide
+  hidden files, `Σ` show sizes instead of the date or age column, and back, `⊟` collapse all, and `⊘` clear the selection (only while a file is
   selected).
 - **Git line.** Branch, commits ahead (`↑`) and behind (`↓`) the upstream, the upstream name, lines added and removed
   against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
@@ -80,10 +80,10 @@ From top to bottom:
 - **Footer.** `selected: <file>` on the left. On the right, the latest git or `gh` command the agent ran, such as
   `committed a41be09`, for 45 seconds after it finishes.
 
-Files the agent reads shimmer purple, files it writes shimmer orange, and files in a commit it made turn green. Folders
+Files the agent reads shimmer purple, files it writes shimmer orange, and files it commits or stages with `git add` turn green (when `activity` includes writes). Folders
 open to them and the tree scrolls to the newest one unless `follow` is `off`. `activity` picks which of these show.
 
-The right-hand column is a date by default. `column` (or the `Σ` button) switches it:
+The right-hand column is a date by default. `column` sets it, and the `Σ` button toggles sizes on and off:
 
 <table>
 <tr>
@@ -109,8 +109,9 @@ Search narrows the tree to paths that contain what you type, and a file opens in
 </tr>
 </table>
 
-In the search box, Enter jumps to the first match and gives the focus back to the tree, Esc leaves the box and keeps the
-query, and the box's `×` clears it. Folders that hold a match open automatically.
+In the search box, Enter jumps to the first match, opens the folders of the first ten matches, clears the query and
+gives the focus back to the tree. Esc leaves the box and keeps the query, and the box's `×` (shown while there is a
+query) clears it. Folders that hold a match open automatically.
 
 | Input | Effect |
 |---|---|
