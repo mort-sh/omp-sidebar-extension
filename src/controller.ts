@@ -10,6 +10,7 @@ import {
 	FONT_SCRIPT,
 	HOME_PRUNE,
 	MIN_COLUMNS,
+	NEWEST_SH,
 	NO_REPO_DEPTH,
 	PREVIEW_CHARS,
 	PREVIEW_LINE,
@@ -21,6 +22,7 @@ import {
 	SIZE_WALK_LIMIT,
 	THEME_FILE,
 	THEME_POLL_MS,
+	TIME_TRIES,
 } from "./constants";
 import type { Host, Options, RunResult, Timer } from "./host";
 import { LINUX_LAUNCH, openCommand, openWithCommand, tmuxOpenCommand } from "./open";
@@ -244,6 +246,12 @@ export class FileTreeController {
 	private unwatch: (() => void) | null = null;
 	private previewLoading: string | null = null;
 	private disposed = false;
+	private dirTimes = new Map<string, number>();
+	private timeQueue: string[] = [];
+	private timing = new Set<string>();
+	private timeActive = 0;
+	private timeFailed = new Set<string>();
+	private timeTries = new Map<string, number>();
 
 	constructor(
 		readonly host: Host,
@@ -510,6 +518,10 @@ export class FileTreeController {
 		this.searchIndex = null;
 		this.sizeEpoch += 1;
 		this.sizeQueue = [];
+		this.timeQueue = [];
+		this.dirTimes.clear();
+		this.timeFailed.clear();
+		this.timeTries.clear();
 		this.tree = {
 			...emptyTree(root),
 			showHidden: prev.showHidden,
@@ -683,6 +695,19 @@ export class FileTreeController {
 	private staleSizes(paths?: string[]): void {
 		this.sizeEpoch += 1;
 		this.sizeQueue = [];
+		this.timeQueue = [];
+		if (!paths) {
+			this.dirTimes.clear();
+			this.timeFailed.clear();
+			this.timeTries.clear();
+		}
+		for (const p of paths ?? []) {
+			for (let d = p, prev = ""; d !== prev; prev = d, d = dirname(d)) {
+				this.dirTimes.delete(d);
+				this.timeFailed.delete(d);
+			}
+			for (const d of [...this.dirTimes.keys()]) if (inside(p, d)) this.dirTimes.delete(d);
+		}
 		this.patch(cur => {
 			if (!paths) return { dirSizes: {} };
 			const keep: Record<string, number> = {};
@@ -690,6 +715,121 @@ export class FileTreeController {
 				if (!paths.some(p => inside(dir, p))) keep[dir] = bytes;
 			return { dirSizes: keep };
 		});
+	}
+
+	// ---------------------------------------------------------------- folder dates (upstream v0.8.3 `dirTimes`)
+
+	/** Modification time (ms) of the newest file under `dir`; 0 while unknown, after failed scans or for no files. */
+	dirTime(dir: string): number {
+		return this.dirTimes.get(dir) ?? 0;
+	}
+
+	/** Queue newest-file scans for folders on screen (view calls this while the date or age column shows). */
+	wantTimes(dirs: string[]): void {
+		let added = false;
+		for (const dir of dirs) {
+			if (this.dirTimes.has(dir) || this.timeFailed.has(dir) || this.timing.has(dir)) continue;
+			if (this.timeQueue.includes(dir)) continue;
+			this.timeQueue.push(dir);
+			added = true;
+		}
+		if (!added) return;
+		// Shortest paths first: one scan of a folder also dates every folder below it.
+		this.timeQueue.sort((a, b) => a.length - b.length);
+		this.pumpTimes();
+	}
+
+	private pumpTimes(): void {
+		while (this.timeActive < SIZE_JOBS && this.timeQueue.length) {
+			const dir = this.timeQueue.shift() ?? "";
+			if (this.dirTimes.has(dir) || [...this.timing].some(w => inside(w, dir))) continue;
+			const epoch = this.sizeEpoch;
+			this.timeActive += 1;
+			this.timing.add(dir);
+			void this.newestUnder(dir)
+				.then(
+					found => {
+						if (epoch !== this.sizeEpoch) return;
+						for (const [d, ms] of found) this.dirTimes.set(d, ms);
+						this.timeTries.delete(dir);
+						this.host.invalidate();
+					},
+					() => {
+						if (epoch !== this.sizeEpoch) return;
+						const tries = (this.timeTries.get(dir) ?? 0) + 1;
+						this.timeTries.set(dir, tries);
+						if (tries < TIME_TRIES) {
+							if (!this.timeQueue.includes(dir)) this.timeQueue.push(dir);
+							return;
+						}
+						this.timeFailed.add(dir);
+						this.host.invalidate();
+					},
+				)
+				.finally(() => {
+					this.timeActive -= 1;
+					this.timing.delete(dir);
+					if (epoch !== this.sizeEpoch && !this.disposed) {
+						const known = this.dirTimes.has(dir) || this.timeQueue.includes(dir);
+						if (!known && inside(this.tree.root, dir)) this.timeQueue.push(dir);
+						this.host.invalidate();
+					}
+					if (!this.disposed) this.pumpTimes();
+				});
+		}
+	}
+
+	/** Newest file time of `dir` and of every folder below it (pruned names skipped, links not followed). */
+	private async newestUnder(dir: string): Promise<Map<string, number>> {
+		const out = new Map<string, number>([[dir, 0]]);
+		if (rootOfDisk(dir)) return out;
+		const fold = (file: string, ms: number) => {
+			for (let d = dirname(file); d.length >= dir.length; d = dirname(d)) {
+				if ((out.get(d) ?? 0) < ms) out.set(d, ms);
+				if (d === dir) break;
+			}
+		};
+		if (this.host.platform === "win32") {
+			let seen = 0;
+			let level = [dir];
+			while (level.length) {
+				const next: string[] = [];
+				for (const d of level) {
+					const entries = await this.host.list(d);
+					out.set(d, out.get(d) ?? 0);
+					for (const e of entries) {
+						if (++seen > SIZE_WALK_LIMIT) throw new Error("walk limit");
+						if (e.kind === "dir" && !e.isLink && !PRUNE.includes(e.name)) next.push(join(d, e.name));
+						else if (e.kind === "file") fold(join(d, e.name), e.mtimeMs);
+					}
+				}
+				level = next;
+			}
+			return out;
+		}
+		// A pruned folder itself (node_modules, .git, ...) is dated by the files directly in it only.
+		const shallow = PRUNE.includes(dir.split("/").pop() ?? "");
+		const run = await this.host.run(
+			[
+				"sh",
+				"-c",
+				NEWEST_SH,
+				"sh",
+				dir,
+				this.host.platform === "darwin" ? "-f%m %N" : "-c%Y %n",
+				...(shallow ? ["-maxdepth", "1"] : this.pruneArgs(this.tree.root)),
+			],
+			{ timeoutMs: SIZE_TIMEOUT_MS },
+		);
+		if (run.exitCode !== 0) throw new Error(run.stderr || "find failed");
+		const lines = run.stdout.split("\n");
+		if (run.isStdoutTruncated) lines.pop();
+		for (const line of lines) {
+			const at = line.indexOf(" ");
+			const secs = Number(line.slice(0, at));
+			if (at > 0 && Number.isFinite(secs)) out.set(line.slice(at + 1), secs * 1000);
+		}
+		return out;
 	}
 
 	// ---------------------------------------------------------------- flash / follow

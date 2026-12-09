@@ -29,6 +29,14 @@ export const HOME_PRUNE = ["Library", "AppData", ".Trash"];
 export const SIZE_TIMEOUT_MS = 15_000;
 export const SIZE_JOBS = 2;
 export const SIZE_WALK_LIMIT = 50_000;
+/** Upstream v0.8.3: a folder whose newest-file scan failed this many times shows no date. */
+export const TIME_TRIES = 3;
+/**
+ * Upstream v0.8.3 `NEWEST_SH`: `sh -c NEWEST_SH sh <dir> <stat format> <find args...>` prints one `<secs> <folder>` line
+ * per folder under `<dir>` (itself included) with the modification time of the newest file below it.
+ */
+export const NEWEST_SH =
+	'd=$1; s=$2; shift 2; find "$d" "$@" -type f -exec stat "$s" {} + 2>/dev/null | awk -v d="$d" \'{ t = $1 + 0; p = substr($0, index($0, " ") + 1); while (1) { i = match(p, /\\/[^\\/]*$/); if (!i) break; p = substr(p, 1, i - 1); if (length(p) < length(d)) break; if (t > m[p]) m[p] = t; if (p == d) break } } END { for (k in m) print m[k], k }\'';
 export const AGE_TICK_MS = 60_000;
 export const PREVIEW_CHARS = 90_000;
 export const PREVIEW_LINE = 2_000;

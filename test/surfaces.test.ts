@@ -1,6 +1,7 @@
 // Ported from data-goblin/claude-code-filetree v0.2.26 (MIT, Copyright (c) 2026 Kurt Buhler): tests/surfaces.test.tsx
 // (terminal surface) rebuilt on the host-agnostic controller + view data.
 import { afterEach, expect, test } from "bun:test";
+import { NEWEST_SH } from "../src/constants";
 import { LINUX_LAUNCH, TMUX_OPEN } from "../src/open";
 import { useDrives } from "../src/paths";
 import {
@@ -8,6 +9,7 @@ import {
 	makeWorld,
 	mount,
 	NERD,
+	type Pane,
 	paneSize,
 	STAMP,
 	shimmerText,
@@ -1527,6 +1529,127 @@ test("by default the right column says how long ago a file changed, also next to
 	expect(right).toContain(" 4d");
 	expect(right).toContain(" +3");
 	expect(texts(ui)).not.toMatch(STAMP);
+});
+
+const NEWEST = (ran: string[][]) => ran.filter(a => a[0] === "sh" && a[2] === NEWEST_SH);
+const rightOf = (ui: Pane, id: string) =>
+	(ui.tree().rows.rows.find(r => r.id === id)?.right ?? []).map(s => s.t).join("");
+
+test("a folder's date is its newest file underneath, one scan dates the folders below it, and a write moves it on", async () => {
+	const root = "/home/k/proj";
+	const now = 1_800_000_000_000;
+	const world = makeWorld({
+		os: "linux",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: {
+			[root]: [["src", "dir"]],
+			[`${root}/src`]: [
+				["a.ts", "file"],
+				["lib", "dir"],
+			],
+			[`${root}/src/lib`]: [["b.ts", "file"]],
+		},
+		mtimes: { [`${root}/src/a.ts`]: now - 2 * 86_400_000, [`${root}/src/lib/b.ts`]: now - 5 * 3_600_000 },
+		status: "## main\0",
+		numstat: "",
+	});
+	const { clock, ran } = world;
+	await start(world);
+	const ui = mount(world);
+	await clock.settle();
+	expect(rightOf(ui, `${root}/src`)).toContain(" 5h");
+	expect(NEWEST(ran)).toHaveLength(1);
+	await ui.post({ press: `${root}/src` });
+	await clock.settle();
+	expect(rightOf(ui, `${root}/src/lib`)).toContain(" 5h");
+	expect(NEWEST(ran)).toHaveLength(1);
+	world.w.mtimes = { ...world.w.mtimes, [`${root}/src/a.ts`]: now };
+	await tool(world, { tool: "Edit", file_path: `${root}/src/a.ts`, old_string: "a", new_string: "b" });
+	await clock.settle();
+	expect(rightOf(ui, `${root}/src`)).toContain(" now");
+	expect(rightOf(ui, `${root}/src/lib`)).toContain(" 5h");
+});
+
+test("folder date scans skip heavy folders: node_modules is pruned below and dated only by its own files", async () => {
+	const root = "/home/k/proj";
+	const world = makeWorld({
+		os: "darwin",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: {
+			[root]: [
+				["node_modules", "dir"],
+				["src", "dir"],
+			],
+			[`${root}/node_modules`]: [["dep", "dir"]],
+			[`${root}/node_modules/dep`]: [["index.js", "file"]],
+			[`${root}/src`]: [["a.ts", "file"]],
+		},
+		status: "## main\0",
+		numstat: "",
+	});
+	const { clock, ran } = world;
+	await start(world);
+	const ui = mount(world);
+	await clock.settle();
+	const scans = NEWEST(ran);
+	expect(scans.map(a => a[4])).toEqual([`${root}/src`, `${root}/node_modules`]);
+	expect(scans[0]?.slice(5, 9)).toEqual(["-f%m %N", "(", "-name", ".git"]);
+	expect(scans[0]).toContain("node_modules");
+	expect(scans[1]?.slice(5)).toEqual(["-f%m %N", "-maxdepth", "1"]);
+	expect(rightOf(ui, `${root}/node_modules`)).not.toMatch(/\d/);
+	expect(rightOf(ui, `${root}/src`)).toContain(" 2023");
+});
+
+test("a folder whose date scan keeps failing is tried three times, then stays blank without more scans", async () => {
+	const root = "/home/k/proj";
+	const world = makeWorld({
+		os: "linux",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: { [root]: [["src", "dir"]], [`${root}/src`]: [["a.ts", "file"]] },
+		status: "## main\0",
+		numstat: "",
+		newestExit: 1,
+	});
+	const { clock, ran } = world;
+	await start(world);
+	const ui = mount(world);
+	await clock.settle();
+	await clock.advance(5 * 60_000);
+	expect(NEWEST(ran)).toHaveLength(3);
+	expect(rightOf(ui, `${root}/src`)).not.toMatch(/\d/);
+	expect(ran.some(a => a[0] === "toast")).toBe(false);
+});
+
+test("on Windows a folder's date comes from listing it, without a shell", async () => {
+	const root = "C:/Users/k/proj";
+	const now = 1_800_000_000_000;
+	const world = makeWorld({
+		os: "win32",
+		env: { OS: "Windows_NT", USERPROFILE: "C:\\Users\\k" },
+		cwd: root,
+		top: "",
+		dirs: {
+			[root]: [["src", "dir"]],
+			[`${root}/src`]: [
+				["a.ts", "file"],
+				["node_modules", "dir"],
+			],
+			[`${root}/src/node_modules`]: [["new.js", "file"]],
+		},
+		mtimes: { "/Users/k/proj/src/a.ts": now - 3 * 3_600_000, "/Users/k/proj/src/node_modules/new.js": now },
+		...base,
+	});
+	await start(world);
+	const ui = mount(world);
+	await world.clock.settle();
+	expect(rightOf(ui, `${root}/src`)).toContain(" 3h");
+	expect(NEWEST(world.ran)).toHaveLength(0);
 });
 
 for (const hints of ["on", "off"] as const) {

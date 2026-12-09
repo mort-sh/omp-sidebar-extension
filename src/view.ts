@@ -247,10 +247,9 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	}
 	c.viewport = { from, max };
 	const shown = rows.slice(from, from + room - pinned.length);
-	if (t.showSize)
-		c.wantSizes(
-			[...pinned, ...shown].filter(r => r.node.kind === "dir" && !(r.node.id in t.dirSizes)).map(r => r.node.id),
-		);
+	const onScreenDirs = [...pinned, ...shown].filter(r => r.node.kind === "dir").map(r => r.node.id);
+	if (t.showSize) c.wantSizes(onScreenDirs.filter(id => !(id in t.dirSizes)));
+	else c.wantTimes(onScreenDirs);
 	const totals: [number, number] = t.top ? (t.diff[t.root] ?? [0, 0]) : [0, 0];
 	const countSegs = (n: [number, number, number] | undefined): Seg[] => {
 		if (!n) return [];
@@ -301,6 +300,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			: (gitColor ?? (n.hidden ? theme.muted : n.kind === "dir" ? theme.accent : theme.muted));
 		const nameColor = isIgnored ? theme.muted : (gitColor ?? (n.hidden ? theme.muted : theme.fg || undefined));
 		const loc = t.diff[n.id];
+		const changed = n.kind === "dir" ? c.dirTime(n.id) : n.mtime;
 		const meta = t.showSize
 			? n.kind === "dir"
 				? n.id in t.dirSizes
@@ -309,10 +309,10 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				: n.kind === "file" || (n.kind === "link" && n.size > 0)
 					? formatSize(n.size)
 					: ""
-			: n.kind === "file"
+			: n.kind === "file" || n.kind === "dir"
 				? c.showAge
-					? age(n.mtime, now)
-					: stamp(n.mtime)
+					? age(changed, now)
+					: stamp(changed)
 				: "";
 		const locText = loc ? `${loc[0] ? ` +${loc[0]}` : ""}${loc[1] ? ` -${loc[1]}` : ""}` : "";
 		const dirCounts = n.kind === "dir" ? countSegs(t.counts[n.id]) : [];
