@@ -1,25 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="406" height="390" viewBox="0 0 406 390" role="img" aria-label="File Tree">
-<rect width="406" height="390" rx="10" fill="#18181e"/>
-<path d="M0 10a10 10 0 0 1 10-10h386a10 10 0 0 1 10 10v24H0z" fill="#121212"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="423" height="390" viewBox="0 0 423 390" role="img" aria-label="File Tree">
+<rect width="423" height="390" rx="10" fill="#18181e"/>
+<path d="M0 10a10 10 0 0 1 10-10h403a10 10 0 0 1 10 10v24H0z" fill="#121212"/>
 <circle cx="20" cy="17" r="5.5" fill="#ff5f57"/><circle cx="38" cy="17" r="5.5" fill="#febc2e"/><circle cx="56" cy="17" r="5.5" fill="#28c840"/>
-<text x="203" y="21" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="12" fill="#8f97a5">File Tree</text>
+<text x="211.5" y="21" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="12" fill="#8f97a5">File Tree</text>
+<defs><path id="nf-f08e" transform="matrix(0.00048828125 0 0 0.00048828125 0 0.2998046875)" d="M1280-1638L1920-1638Q1972-1638 2010-1600Q2048-1562 2048-1510L2048-869Q2048-817 2010-779Q1972-742 1920-742Q1867-742 1830-779Q1792-817 1792-869L1792-1201L988-395Q950-358 897-358Q844-358 807-395Q769-432 769-485Q769-538 806-576L1612-1382L1280-1382Q1228-1382 1190-1420Q1152-1458 1152-1510Q1152-1562 1190-1600Q1228-1638 1280-1638M320-1510L768-1510Q821-1510 859-1472Q896-1434 896-1382Q896-1330 859-1292Q821-1254 768-1254L320-1254Q294-1254 275-1235Q256-1216 256-1190L256 91Q256 117 275 136Q294 155 320 155L1600 155Q1627 155 1646 136Q1664 117 1664 91L1664-358Q1664-411 1702-448Q1739-486 1792-486Q1844-486 1882-448Q1920-410 1920-358L1920 91Q1920 224 1827 317Q1733 410 1600 410L320 410Q188 410 94 317Q0 224 0 91L0-1190Q0-1323 94-1416Q188-1510 320-1510"/><path id="nf-f0045" transform="matrix(0.00048828125 0 0 0.00048828125 0 0.2998046875)" d="M896-87L896-1638L1152-1638L1152-87L1866-796L2048-614L1024 410L0-614L182-796"/><path id="nf-f004d" transform="matrix(0.00048828125 0 0 0.00048828125 0 0.2998046875)" d="M498-742L2048-742L2048-487L498-487L1206 228L1024 410L0-614L1024-1638L1206-1457"/><path id="nf-f005d" transform="matrix(0.00048828125 0 0 0.00048828125 0 0.2998046875)" d="M1152-1141L1152 410L896 410L896-1141L182-432L0-614L1024-1638L2048-614L1866-432"/></defs>
 <g font-family="ui-monospace, SFMono-Regular, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="14">
-<text x="370.8" y="66" textLength="8.4" fill="#808a96">X</text>
+<text x="387.6" y="66" textLength="8.4" fill="#808a96">X</text>
 <text x="18" y="86" textLength="16.8" fill="#d7dae0">h:</text>
-<text x="43.2" y="86" textLength="8.4" fill="#d7dae0">←</text>
 <text x="60" y="86" textLength="42" fill="#d7dae0">files</text>
 <text x="110.4" y="86" textLength="109.2" fill="#d7dae0">src/server.ts</text>
-<text x="379.2" y="86" textLength="8.4" fill="#d7dae0">↗</text>
 <text x="18" y="106" textLength="16.8" fill="#d7dae0">j:</text>
-<text x="43.2" y="106" textLength="8.4" fill="#d7dae0">↓</text>
 <text x="68.4" y="106" textLength="16.8" fill="#d7dae0">k:</text>
-<text x="93.6" y="106" textLength="8.4" fill="#d7dae0">↑</text>
 <text x="118.8" y="106" textLength="16.8" fill="#d7dae0">f:</text>
-<text x="144" y="106" textLength="33.6" fill="#d7dae0">page</text>
-<text x="186" y="106" textLength="8.4" fill="#d7dae0">↓</text>
+<text x="160.8" y="106" textLength="33.6" fill="#d7dae0">page</text>
 <text x="211.2" y="106" textLength="16.8" fill="#d7dae0">b:</text>
-<text x="236.4" y="106" textLength="33.6" fill="#d7dae0">page</text>
-<text x="278.4" y="106" textLength="8.4" fill="#d7dae0">↑</text>
+<text x="253.2" y="106" textLength="33.6" fill="#d7dae0">page</text>
 <text x="26.4" y="126" textLength="8.4" fill="#808a96">1</text>
 <text x="43.2" y="126" textLength="50.4" fill="#d7dae0">import</text>
 <text x="102" y="126" textLength="58.8" fill="#d7dae0">express</text>
@@ -68,11 +63,17 @@
 <text x="286.8" y="306" textLength="8.4" fill="#d7dae0">{</text>
 <text x="18" y="326" textLength="16.8" fill="#808a96">11</text>
 <text x="60" y="326" textLength="218.4" fill="#d7dae0">console.log(`${req.method}</text>
-<text x="286.8" y="326" textLength="100.8" fill="#d7dae0">${req.url}`…</text>
+<text x="286.8" y="326" textLength="109.2" fill="#d7dae0">${req.url}`);</text>
 <text x="18" y="346" textLength="16.8" fill="#808a96">12</text>
 <text x="60" y="346" textLength="58.8" fill="#d7dae0">next();</text>
 <text x="18" y="366" textLength="16.8" fill="#808a96">13</text>
 <text x="43.2" y="366" textLength="25.2" fill="#d7dae0">});</text>
+<use href="#nf-f004d" transform="translate(43.2 82) scale(10.9)" fill="#d7dae0"/>
+<use href="#nf-f08e" transform="translate(396 82) scale(8.4)" fill="#d7dae0"/>
+<use href="#nf-f0045" transform="translate(43.2 102) scale(10.9)" fill="#d7dae0"/>
+<use href="#nf-f005d" transform="translate(93.6 102) scale(10.9)" fill="#d7dae0"/>
+<use href="#nf-f0045" transform="translate(144 102) scale(10.9)" fill="#d7dae0"/>
+<use href="#nf-f005d" transform="translate(236.4 102) scale(10.9)" fill="#d7dae0"/>
 </g>
-<rect x="0.5" y="0.5" width="405" height="389" rx="10" fill="none" stroke="#3d424a"/>
+<rect x="0.5" y="0.5" width="422" height="389" rx="10" fill="none" stroke="#3d424a"/>
 </svg>
