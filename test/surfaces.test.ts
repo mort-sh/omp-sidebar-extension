@@ -864,6 +864,19 @@ test("a search jump into a folder the agent opened keeps it open under auto-coll
 	expect(world.ctl.tree.cursor).toBe(`${DEEP}/y.ts`);
 });
 
+test("a search with no hit moves nothing, so the agent's folders around the cursor still auto-collapse", async () => {
+	const world = deepWorld({ collapse: "on" });
+	await start(world);
+	mount(world);
+	await world.ctl.promptSubmit("look at @src/deep/x.ts");
+	await world.clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/x.ts`);
+	await world.ctl.searchSubmit("no-such-file");
+	await world.clock.settle();
+	await world.clock.advance(11_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+});
+
 test("a cancelled timer is let go: turning auto-collapse off and on again does not pile up timers", async () => {
 	const world = deepWorld({ collapse: "on" });
 	await start(world);
