@@ -25,6 +25,8 @@ export type World = {
 	numstat: string;
 	exits?: Record<string, [number, string]>;
 	delays?: Record<string, number[]>;
+	/** Milliseconds each successive read of a file waits before returning (the text it read before waiting). */
+	readDelays?: Record<string, number[]>;
 	denied?: string[];
 	heads?: string[];
 	tool?: (e: any) => unknown;
@@ -161,7 +163,13 @@ export class TestHost implements Host {
 		const w = this.w;
 		if (w.theme && this.isTheme(path)) return w.theme.toml;
 		const file = this.norm(path).replace(/^[A-Za-z]:/, "");
-		if (w.files && file in w.files) return w.files[file] as string;
+		if (w.files && file in w.files) {
+			// The text is read now; a delay only holds it back, as a slow disk read returns what it read.
+			const text = w.files[file] as string;
+			const delay = w.readDelays?.[file]?.shift();
+			if (delay) await this.clock.sleep(delay);
+			return text;
+		}
 		throw new Error("no theme file");
 	}
 

@@ -244,6 +244,8 @@ export class FileTreeController {
 	private previewLoading: string | null = null;
 	private peekPath = "";
 	private peekLoading: string | null = null;
+	/** Bumped when a write invalidates the split's text, so a read started before it is dropped. */
+	private peekEpoch = 0;
 	private disposed = false;
 	private dirTimes = new Map<string, number>();
 	private timeQueue: string[] = [];
@@ -1157,7 +1159,11 @@ export class FileTreeController {
 		if (tone !== "purple") {
 			const changed = new Set(paths.map(posix));
 			if (this.previewed && changed.has(this.previewed.path)) this.previewed = null;
-			if (this.peeked && changed.has(this.peeked.path)) this.peeked = null;
+			if (changed.has(this.peekPath)) {
+				this.peeked = null;
+				this.peekLoading = null;
+				this.peekEpoch++;
+			}
 		}
 		if (await this.followCwd()) return;
 		const t = this.tree;
@@ -1434,7 +1440,10 @@ export class FileTreeController {
 		}
 		if (this.peeked || this.peekLoading === path) return;
 		this.peekLoading = path;
+		const epoch = this.peekEpoch;
 		void this.readText(path).then(p => {
+			// A write landed while this read was in flight: its text may be the old one, and a newer read follows.
+			if (epoch !== this.peekEpoch) return;
 			if (this.peekLoading === path) this.peekLoading = null;
 			if (this.peekPath === path) this.peeked = p;
 			this.host.invalidate();

@@ -324,6 +324,23 @@ describe("split preview", () => {
 		expect(frameText(b).some(l => l.startsWith("1 wasp"))).toBe(false);
 		expect(b.app.ctl?.tree.split).toBe(true);
 	});
+
+	test("a write while the split is still reading the file shows the written text, not the older read", async () => {
+		const w = small({ files: { ...files }, readDelays: { [`${root}/b.txt`]: [500] } });
+		const b = await boot(w);
+		await clickRow(b, "b.txt");
+		await type(b, "p");
+		await flush(b);
+		expect(w.readDelays?.[`${root}/b.txt`]).toEqual([]);
+		w.files = { ...w.files, [`${root}/b.txt`]: "wasp" };
+		b.transport.emit({ t: "toolStart", call: { id: "w", kind: "write", path: `${root}/b.txt` }, cwd: root });
+		await flush(b);
+		b.transport.emit({ t: "toolEnd", id: "w", result: { isError: false }, cwd: root });
+		await b.clock.advance(1_000);
+		await flush(b);
+		expect(frameText(b).some(l => l.startsWith("1 wasp"))).toBe(true);
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(false);
+	});
 });
 
 describe("auto-sizing (tmux)", () => {
