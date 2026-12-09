@@ -326,10 +326,16 @@ export class FileTreeController {
 	}
 
 	private after(ms: number, fn: () => void): Timer {
-		const timer: Timer = this.host.after(ms, () => {
+		const inner = this.host.after(ms, () => {
 			this.timers.delete(timer);
 			if (!this.disposed) fn();
 		});
+		const timer: Timer = {
+			cancel: () => {
+				this.timers.delete(timer);
+				inner.cancel();
+			},
+		};
 		this.timers.add(timer);
 		return timer;
 	}

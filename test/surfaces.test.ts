@@ -848,6 +848,24 @@ for (const [edit, env, expected] of [
 	});
 }
 
+test("a cancelled timer is let go: turning auto-collapse off and on again does not pile up timers", async () => {
+	const world = deepWorld({ collapse: "on" });
+	await start(world);
+	const ui = mount(world);
+	await world.ctl.promptSubmit("look at @src/deep/x.ts");
+	await world.clock.settle();
+	// The live timer count is private state with no observable symptom short of memory, so the test reads it directly.
+	const ctl: unknown = world.ctl;
+	const timers = () =>
+		ctl && typeof ctl === "object" && "timers" in ctl && ctl.timers instanceof Set ? ctl.timers.size : -1;
+	const before = timers();
+	expect(before).toBeGreaterThan(0);
+	for (let i = 0; i < 50; i++) for (const _ of [0, 1]) await ui.press({ key: "autocollapse" });
+	expect(timers()).toBe(before);
+	await world.clock.advance(11_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+});
+
 test("keys that do not move the cursor leave the agent's folders to auto-collapse: `a` turns it on and they close", async () => {
 	const world = deepWorld();
 	await start(world);
