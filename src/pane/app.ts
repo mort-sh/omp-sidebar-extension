@@ -99,8 +99,8 @@ export class PaneApp {
 	private windowColumns = 0;
 	/** Columns the tree wants (from the last view). */
 	private want = 0;
-	/** The width the pane asked for last, and when; its resize is not the user's. */
-	private pending: { columns: number; at: number } | null = null;
+	/** The pane's own resize request in flight: asked width, width when asked, and when. */
+	private pending: { columns: number; from: number; at: number } | null = null;
 	private fitTimer: { cancel(): void } | null = null;
 
 	constructor(opts: AppOptions) {
@@ -344,24 +344,33 @@ export class PaneApp {
 	}
 
 	/**
-	 * A resize settled. A change of height only says nothing (no width to save, nothing to fit), and neither does the
-	 * pane's own request. While auto-sizing, a new window width means fit again; at the same window width, a resize
-	 * within a second of the pane's request is that request settling (tmux may clamp it), and any other column change
-	 * was the user's: auto-sizing stops for good and the width is reported once. Without auto-sizing every settled
-	 * column change is reported, as before.
+	 * A resize settled. The rules, in order:
+	 * - Same column count as the last settle (height only): no width to save and `pending` stays, since the pane's own
+	 *   request has not landed yet. While fitting, a new window width still refits.
+	 * - Otherwise the settle consumes `pending`. Exactly the asked width: the pane's own request (any clamp is over).
+	 * - While fitting, a new window width refits and forgets any clamp (the pane's own width follows the window).
+	 * - While fitting, a settle within a second of the pane's request that lands strictly between the width at request
+	 *   time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is not asked again
+	 *   until the window changes. tmux never overshoots or goes the other way, so anything else is the user's.
+	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`).
+	 * The pane never asks while a resize is settling, so a drag is never fought mid-way.
 	 */
 	private async resized(): Promise<void> {
 		const columns = this.term.columns;
 		const changed = columns !== this.settledColumns;
 		this.settledColumns = columns;
+		if (!changed) {
+			if (this.fit) await this.refitOnWindowChange();
+			return;
+		}
 		const asked = this.pending;
 		this.pending = null;
 		if (asked?.columns === columns) {
 			this.clamped = null;
+			// One tmux query per own resize: a window change landing in the same settle must still refit.
+			if (this.fit) await this.refitOnWindowChange();
 			return;
 		}
-		if (!changed && !this.fit) return;
-		const recent = asked !== null && this.host.now() - asked.at <= 1_000;
 		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
 		if (this.fit) {
 			if (window !== null && window !== this.windowColumns) {
@@ -370,14 +379,26 @@ export class PaneApp {
 				this.scheduleFit(0);
 				return;
 			}
-			if (!changed) return;
-			if (recent && asked) {
+			const short =
+				asked !== null &&
+				this.host.now() - asked.at <= 1_000 &&
+				Math.min(asked.from, asked.columns) < columns &&
+				columns < Math.max(asked.from, asked.columns);
+			if (asked && short) {
 				this.clamped = { asked: asked.columns, got: columns };
 				return;
 			}
 			this.stopFit();
 		}
 		this.send({ t: "width", columns, of: window ?? this.ompColumns });
+	}
+
+	private async refitOnWindowChange(): Promise<void> {
+		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
+		if (!this.fit || window === null || window === this.windowColumns) return;
+		this.windowColumns = window;
+		this.clamped = null;
+		this.scheduleFit(0);
 	}
 
 	// ---------------------------------------------------------------- auto-sizing (tmux)
@@ -389,6 +410,7 @@ export class PaneApp {
 		if (window === null || this.closed) return;
 		this.fit = { size };
 		this.windowColumns = window;
+		this.clamped = null;
 		this.scheduleFit(0);
 	}
 
@@ -411,14 +433,20 @@ export class PaneApp {
 	private async applyFit(): Promise<void> {
 		const sizer = this.sizer;
 		if (!this.fit || !sizer || !this.want || this.closed) return;
+		// Never resize in the middle of a resize (the user may be dragging): try again once it settles.
+		if (this.resizeTimer) {
+			this.scheduleFit();
+			return;
+		}
 		const cap = Math.max(1, Math.round(this.windowColumns * this.fit.size));
 		const target = Math.max(Math.min(FIT_MIN_COLUMNS, cap), Math.min(cap, this.want));
 		const columns = this.term.columns;
 		if (target === columns || target === this.pending?.columns) return;
 		if (target < columns && columns - target < FIT_SHRINK_COLUMNS) return;
-		// tmux settled an earlier request at fewer columns: it cannot grant more until the window changes.
-		if (this.clamped && this.clamped.got === columns && target > columns && this.clamped.asked > columns) return;
-		this.pending = { columns: target, at: this.host.now() };
+		// tmux settled an earlier request short of it: it cannot go further that way until the window changes.
+		const c = this.clamped;
+		if (c && c.got === columns && Math.sign(target - columns) === Math.sign(c.asked - columns)) return;
+		this.pending = { columns: target, from: columns, at: this.host.now() };
 		if (!(await sizer.resize(target).catch(() => false))) this.stopFit();
 	}
 

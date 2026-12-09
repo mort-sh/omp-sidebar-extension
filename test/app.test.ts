@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ENTER } from "../src/pane/app";
 import { stripSgr } from "../src/pane/render";
-import { type Booted, boot, frameText, mouse, rowWith } from "./pane-harness";
+import { type Booted, boot, frameText, mouse, rowWith, type SizerOpts } from "./pane-harness";
 import { NERD, type World } from "./world";
 
 const root = "/w/proj";
@@ -383,6 +383,74 @@ describe("auto-sizing (tmux)", () => {
 		await clickRow(b, "sub");
 		await b.clock.advance(600);
 		expect(b.sizer?.resizes.at(-1)).toBe(30);
+	});
+
+	const widths = (b: Booted) => b.transport.of("width").map(m => m.columns);
+	const fitted = async (opts: SizerOpts = {}) => {
+		const b = await boot(deep(), { autosize: { size: 0.2, window: 200, ...opts } });
+		await b.clock.advance(1_000);
+		expect(b.term.columns).toBe(30);
+		if (!b.sizer) throw new Error("no sizer");
+		return { b, sizer: b.sizer };
+	};
+
+	test("a drag 50 ms after the pane's own resize is the user's: saved once, and fitting stops", async () => {
+		const { b, sizer } = await fitted();
+		await clickRow(b, "sub");
+		await b.clock.advance(500);
+		expect(sizer.resizes).toEqual([30, 40]);
+		await b.clock.advance(50);
+		b.term.resize(50, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([50]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		expect(b.term.columns).toBe(50);
+	});
+
+	test("a drag the other way while tmux has not applied the pane's request is the user's", async () => {
+		const { b, sizer } = await fitted();
+		sizer.opts.ignore = true;
+		await clickRow(b, "sub");
+		await b.clock.advance(500);
+		expect(sizer.resizes).toEqual([30, 40]);
+		await b.clock.advance(300);
+		b.term.resize(25, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([25]);
+		sizer.opts.ignore = false;
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		expect(b.term.columns).toBe(25);
+	});
+
+	test("a request tmux ignores is not repeated, and a later drag is still the user's", async () => {
+		const { b, sizer } = await fitted();
+		sizer.opts.ignore = true;
+		await clickRow(b, "sub");
+		await b.clock.advance(5_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		expect(widths(b)).toEqual([]);
+		b.term.resize(35, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([35]);
+	});
+
+	test("a height-only settle before tmux applies the pane's request leaves the request the pane's own", async () => {
+		const { b, sizer } = await fitted({ delay: 300 });
+		await clickRow(b, "sub");
+		await b.clock.advance(500);
+		expect(sizer.resizes).toEqual([30, 40]);
+		await b.clock.advance(10);
+		b.term.resize(30, 20);
+		await b.clock.advance(1_500);
+		expect(b.term.columns).toBe(40);
+		expect(widths(b)).toEqual([]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes.at(-1)).toBe(30);
 	});
 
 	test("a resize by hand stops auto-sizing for this pane and is saved once, against the window width", async () => {
