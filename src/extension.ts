@@ -300,7 +300,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				host === "tmux" ? tmuxRequest({ command, cwd, focus }) : zellijRequest({ command, cwd, focus });
 			try {
 				const result = await ctx.ui.openTerminal(request);
-				if (host === "tmux" && result?.id) {
+				// With autosize on the pane sizes itself from the start (and tells its own resizes from the user's).
+				if (host === "tmux" && result?.id && settings.autosize !== "on") {
 					const columns = deps.columns();
 					if (columns > 0) await deps.spawn(tmuxResizeArgv(result.id, columns, settings.size), cwd);
 				}
@@ -350,6 +351,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			sessionId,
 			light: !ctx.ui.theme.dark,
 			columns: deps.columns(),
+			...(settings.autosize === "on" ? { autosize: { size: settings.size } } : {}),
 		});
 		const launched = await launch(ctx, settings, bridge, focus);
 		if (!launched.ok) {

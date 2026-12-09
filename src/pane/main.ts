@@ -3,6 +3,7 @@
 // Runs under plain bun in a terminal split pane next to omp; imports nothing from @oh-my-pi/*.
 import net from "node:net";
 import { resolve } from "node:path";
+import { DEFAULT_SIZE } from "../constants";
 import { encode, LineDecoder, type OmpMessage, type PaneMessage } from "../protocol";
 import { PaneApp, type Terminal, type Transport } from "./app";
 
@@ -154,7 +155,14 @@ export async function main(argv: string[]): Promise<number> {
 		app = new PaneApp({
 			terminal,
 			transport,
-			demo: args.demo !== undefined ? { dir: resolve(args.demo === true ? process.cwd() : args.demo) } : undefined,
+			// The demo runs with the default settings, auto-sizing included (in tmux).
+			demo:
+				args.demo !== undefined
+					? {
+							dir: resolve(args.demo === true ? process.cwd() : args.demo),
+							autosize: { size: DEFAULT_SIZE },
+						}
+					: undefined,
 			onExit: code => exit(failure ? 1 : code),
 		});
 		const a = app;

@@ -44,3 +44,13 @@ export const PREVIEW_CHARS = 90_000;
 export const PREVIEW_LINE = 2_000;
 /** Upstream's `/filetree` needs at least this many terminal columns. */
 export const MIN_COLUMNS = 110;
+/** Fraction of the terminal window the pane takes (`size` setting): bounds and default. */
+export const SIZE_MIN = 0.1;
+export const SIZE_MAX = 0.6;
+export const DEFAULT_SIZE = 0.25;
+/** Auto-sizing: quiet time after the tree changed before the pane asks for a new width (ms). */
+export const FIT_MS = 500;
+/** Auto-sizing: the pane never fits itself narrower than this (or than its `size` limit, when that is smaller). */
+export const FIT_MIN_COLUMNS = 30;
+/** Auto-sizing: the pane shrinks only when it would free at least this many columns. */
+export const FIT_SHRINK_COLUMNS = 4;

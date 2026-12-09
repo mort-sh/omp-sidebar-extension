@@ -299,6 +299,87 @@ describe("split preview", () => {
 	});
 });
 
+describe("auto-sizing (tmux)", () => {
+	const longName = "a-file-name-long-enough-to-need-more-room.txt";
+	const deep = () =>
+		small({
+			dirs: {
+				[root]: [
+					["sub", "dir"],
+					["a.txt", "file"],
+				],
+				[`${root}/sub`]: [[longName, "file"]],
+			},
+		});
+
+	test("the pane fits the tree at start, grows when a long name shows, within its size, asking only on changes", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(1);
+		expect(b.sizer?.resizes).toEqual([30]);
+		expect(b.term.columns).toBe(30);
+		await b.clock.advance(2_000);
+		expect(b.sizer?.resizes).toEqual([30]);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		const wide = b.sizer?.resizes.at(-1) ?? 0;
+		expect(wide).toBeGreaterThan(longName.length + 2);
+		expect(wide).toBeLessThanOrEqual(60);
+		expect(frameText(b).some(l => l.includes(longName))).toBe(true);
+		await b.clock.advance(5_000);
+		expect(b.sizer?.resizes).toHaveLength(2);
+		expect(b.transport.of("width")).toEqual([]);
+	});
+
+	test("the size limit caps the width; folding the long name away shrinks it again", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.2, window: 200 } });
+		await b.clock.advance(1);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes.at(-1)).toBe(40);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes.at(-1)).toBe(30);
+	});
+
+	test("a resize by hand stops auto-sizing for this pane and is saved once, against the window width", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(2_000);
+		b.term.resize(44, 30);
+		b.term.resize(45, 30);
+		await b.clock.advance(1_500);
+		expect(b.transport.of("width")).toEqual([{ t: "width", columns: 45, of: 200 }]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(b.sizer?.resizes).toEqual([30]);
+		expect(b.term.columns).toBe(45);
+	});
+
+	test("a window resize fits the pane again without saving a width", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(1);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		const sizer = b.sizer as NonNullable<typeof b.sizer>;
+		sizer.window = 100;
+		b.term.resize(40, 30);
+		await b.clock.advance(1_500);
+		expect(sizer.resizes.at(-1)).toBe(30);
+		expect(b.transport.of("width")).toEqual([]);
+	});
+
+	test("where the pane cannot resize itself, or a resize fails, auto-sizing stays quiet", async () => {
+		const none = await boot(deep(), { autosize: { size: 0.3, window: null } });
+		await none.clock.advance(1_000);
+		expect(none.term.columns).toBe(48);
+		const failing = await boot(deep(), { autosize: { size: 0.3, window: 200, failResize: true } });
+		await failing.clock.advance(1);
+		await clickRow(failing, "sub");
+		await failing.clock.advance(2_000);
+		expect(failing.sizer?.resizes).toEqual([30]);
+		for (const b of [none, failing]) expect(b.transport.of("toast")).toEqual([]);
+	});
+});
+
 describe("search", () => {
 	test("s focuses the search box, typing filters live, Backspace edits, Enter jumps and leaves the box", async () => {
 		const b = await boot(many());

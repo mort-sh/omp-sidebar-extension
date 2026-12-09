@@ -1,21 +1,19 @@
 /**
  * Persisted settings: the upstream options this port carries (same allowed values and defaults, except `column`), the
- * pane `size` and the `launch` command template. Stored as tab-indented JSON in omp's agent dir; a missing, unreadable
- * or malformed file falls back to defaults field by field.
+ * pane `size`, `autosize` and the `launch` command template. Stored as tab-indented JSON in omp's agent dir; a missing,
+ * unreadable or malformed file falls back to defaults field by field.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
+import { DEFAULT_SIZE, SIZE_MAX, SIZE_MIN } from "./constants";
 import { DEFAULT_OPTIONS, type Options } from "./host";
 
-/** Fraction of the terminal window the pane takes. */
-export const SIZE_MIN = 0.1;
-export const SIZE_MAX = 0.6;
-export const DEFAULT_SIZE = 0.25;
-
 export interface Settings extends Omit<Options, "nerdHint"> {
-	/** Fraction of the window the pane takes, clamped to `SIZE_MIN`–`SIZE_MAX`. */
+	/** Fraction of the window the pane takes, clamped to `SIZE_MIN`–`SIZE_MAX`; the upper limit while auto-sizing. */
 	size: number;
+	/** `on`: in tmux the pane fits itself to the tree (at most `size`) until the user resizes it by hand. */
+	autosize: "on" | "off";
 	/** `""` = auto-detect Windows Terminal / tmux / Zellij; else a command template with `{command}` and `{cwd}`. */
 	launch: string;
 }
@@ -33,6 +31,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	open: DEFAULT_OPTIONS.open,
 	edit: DEFAULT_OPTIONS.edit,
 	size: DEFAULT_SIZE,
+	autosize: "on",
 	launch: "",
 };
 
@@ -49,6 +48,7 @@ export const ENUM_VALUES = {
 	headers: ["on", "off"],
 	collapse: ["on", "off"],
 	split: ["bottom", "top"],
+	autosize: ["on", "off"],
 } as const;
 
 /** Keys taking free text (or a number for `size`). */
@@ -67,6 +67,7 @@ export const SETTING_KEYS: SettingKey[] = [
 	"open",
 	"edit",
 	"size",
+	"autosize",
 	"launch",
 ];
 
@@ -84,6 +85,7 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	open: 'what a double-click/Enter does with a file: "" (default app) | editor | preview | a command with {path}/{dir}',
 	edit: 'what `e` does in the preview: "" ($VISUAL/$EDITOR/vi in tmux) | a command with {path}/{line}',
 	size: `fraction of the window the pane takes (${SIZE_MIN}-${SIZE_MAX}, default ${DEFAULT_SIZE})`,
+	autosize: "tmux: fit the pane to the tree, at most `size` of the window, until you resize it by hand: on | off",
 	launch:
 		'pane launch command, "" = auto; template with {command} and {cwd}, e.g. wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}',
 };
@@ -116,6 +118,7 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		open: typeof data.open === "string" ? data.open : d.open,
 		edit: typeof data.edit === "string" ? data.edit : d.edit,
 		size: typeof data.size === "number" ? clampSize(data.size) : d.size,
+		autosize: isEnum("autosize", data.autosize) ? data.autosize : d.autosize,
 		launch: typeof data.launch === "string" ? data.launch : d.launch,
 	};
 }

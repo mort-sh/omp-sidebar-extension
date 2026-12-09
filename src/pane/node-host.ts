@@ -26,6 +26,31 @@ export interface PaneHost extends Host {
 	setSessionId(id: string): void;
 }
 
+/** Resizes the pane's own terminal pane while auto-sizing. Only tmux can (see docs/omp19-findings.md). */
+export interface PaneSizer {
+	/** Columns of the window the pane is in; null when it cannot be read. */
+	windowColumns(): Promise<number | null>;
+	/** Ask for `columns` columns; false when the request failed. */
+	resize(columns: number): Promise<boolean>;
+}
+
+/** The tmux sizer for the pane `TMUX_PANE` names, or null outside tmux. One `tmux` call per question. */
+export function tmuxSizer(env: Record<string, string | undefined>, run: Host["run"]): PaneSizer | null {
+	const pane = env.TMUX_PANE;
+	if (!env.TMUX || !pane) return null;
+	return {
+		async windowColumns() {
+			const r = await run(["tmux", "display-message", "-p", "-t", pane, "#{window_width}"], { timeoutMs: 3_000 });
+			const n = Number(r.stdout.trim());
+			return r.exitCode === 0 && Number.isInteger(n) && n > 0 ? n : null;
+		},
+		async resize(columns) {
+			const r = await run(["tmux", "resize-pane", "-t", pane, "-x", String(columns)], { timeoutMs: 3_000 });
+			return r.exitCode === 0;
+		},
+	};
+}
+
 /** Timer primitives, injectable for tests. */
 export interface Clock {
 	now(): number;

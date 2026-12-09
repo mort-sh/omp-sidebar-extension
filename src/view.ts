@@ -114,6 +114,11 @@ export type TreeView = Common & {
 	footer: { selected: string | null; selectedDim: boolean; selectedColor: string; chip: Chip | null } | null;
 	/** Split preview of the file under the cursor (`p`), or null when hidden. */
 	split: SplitView | null;
+	/**
+	 * Columns that show every visible name whole beside all of its columns, and every header button (auto-sizing).
+	 * Names count one column per code point.
+	 */
+	want: number;
 };
 
 /**
@@ -403,6 +408,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		}
 	const maxDepth = drawnRows.reduce((m, r) => Math.max(m, r.depth), 0);
 	const tailSum = () => COLS.reduce((w, col) => w + (widths[col] ? (widths[col] ?? 0) + 1 : 0), 0);
+	const fullTail = tailSum();
 	if (width - 6 - maxDepth * 2 - tailSum() - 2 < NAME_MIN) delete widths.metric;
 	if (width - 6 - maxDepth * 2 - tailSum() - 2 < NAME_MIN) for (const col of GIT_COLS) delete widths[col];
 	const tailCells = tailSum();
@@ -601,6 +607,11 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		headerRow: columnHeaders,
 		rows: { rows: specs, active: t.cursor, ...rowColors, pointer: c.pointer, ...(bar ? { bar } : {}) },
 		split,
+		want: Math.max(
+			24,
+			header.length + 4 + toolWidth(buttons),
+			rows.reduce((m, r) => Math.max(m, r.depth * 2 + 8 + fullTail + [...r.node.name].length), 0) + (bar ? 1 : 0),
+		),
 		footer:
 			t.selected || latest
 				? {
