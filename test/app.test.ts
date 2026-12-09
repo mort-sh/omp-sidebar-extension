@@ -438,6 +438,21 @@ describe("auto-sizing (tmux)", () => {
 		expect(widths(b)).toEqual([35]);
 	});
 
+	test("a width tmux ignored is asked again once the window changes", async () => {
+		const { b, sizer } = await fitted();
+		sizer.opts.ignore = true;
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		sizer.opts.ignore = false;
+		sizer.window = 201; // still a 40-column cap
+		b.term.resize(30, 20);
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40, 40]);
+		expect(b.term.columns).toBe(40);
+		expect(b.transport.of("width")).toEqual([]);
+	});
+
 	test("a height-only settle before tmux applies the pane's request leaves the request the pane's own", async () => {
 		const { b, sizer } = await fitted({ delay: 300 });
 		await clickRow(b, "sub");

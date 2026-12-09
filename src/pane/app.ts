@@ -401,6 +401,8 @@ export class PaneApp {
 		if (!this.fit || window === null || window === this.windowColumns) return;
 		this.windowColumns = window;
 		this.clamped = null;
+		// A request tmux never applied belonged to the old window: let the new one ask for that width again.
+		this.pending = null;
 		this.scheduleFit(0);
 	}
 
