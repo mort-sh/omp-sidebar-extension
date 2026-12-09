@@ -45,7 +45,7 @@ bun run install-extension
 change. To try the extension once without installing it:
 
 ```bash
-omp --extension path/to/omp-sidebar-extension
+omp --extension path/to/omp-sidebar-extension/src/extension.ts
 ```
 
 > [!NOTE]
@@ -69,11 +69,11 @@ From top to bottom:
 
 - **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `↑` parent folder, `⌂` back to the
   session's working directory (dim once the tree has moved away from it: after `↑`, opening a folder as the root, or
-  `/filetree <path>`), `↻` reload tree and git, `◉` / `○` show or hide hidden files, `Σ` show sizes instead of the date
-  or age column, and back, `⊟` collapse all, and `⊘` clear the selection (only while a file is selected).
+  `/filetree <path>`), `↻` reload tree and git, `◉` / `○` show or hide hidden files, `Σ` switch the right-hand column
+  to sizes and back, `⊟` collapse all, and `⊘` clear the selection (only while a file is selected).
 - **Git line.** Branch, commits ahead (`↑`) and behind (`↓`) the upstream, the upstream name, lines added and removed
   against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
-- **Search box and key hints.** `/ : search`, then the keys for moving around.
+- **Search box and key hints.** A box labelled `/`, then clickable hints for `j` `k` `h` `l`, `o` open and `s` search.
 - **Rows.** A caret and icon per folder or file, the name, then on the right the line counts (`+14 -3`), the folder's
   change counts or the file's date, age or size, and the git mark (`M`, `?`, `D`, ...). Ignored paths are grey with `⊘`.
   A folder row also rolls up the counts of everything below it.
@@ -117,17 +117,21 @@ query) clears it. Folders that hold a match open automatically.
 | Input | Effect |
 |---|---|
 | `j` `k` or arrow keys | Move down and up. |
+| PgUp, PgDn, Home, End | Move ten rows, or to the first or last row. |
 | `l` / `h` | Expand a folder / collapse it, or step to the parent. |
-| Enter | Open a file, or toggle a folder. |
-| Space | Toggle a folder. |
+| Enter or `o` | Open a file (what `open` says), or toggle a folder. |
+| Space | Toggle a folder, or select a file. |
 | `y` / `Y` | Copy the relative / absolute path. |
-| `s` or `/` | Search. |
-| `X` or Ctrl+C | Close the pane. |
-| Click | Select. |
-| Double-click | Open a file (what `open` says). |
-| Right-click | Copy the path. |
+| `s` | Search. |
+| Ctrl+C | Close the pane. Clicking the `X` in the top row does the same. |
+| Click | Select a file, or toggle a folder. |
+| Double-click | Open a file (what `open` says), or make a folder the tree's root. |
+| Right-click | Copy the relative path (absolute with Shift). |
 | Wheel, scrollbar drag | Scroll. |
 | Header buttons | Act as described above. |
+
+In the preview, `j` and `k` scroll a line, `f` and `b` a page, `h` goes back to the tree and `e` edits the file (see
+`edit` under [Settings](#settings)).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -144,7 +148,7 @@ query) clears it. Folders that hold a match open automatically.
 Keys and enumerated values complete with Tab. Settings are saved in `sidebar-extension.json` in omp's agent directory.
 
 Without a pane host, `/filetree` says so instead of opening anything. In a terminal narrower than 110 columns it asks
-you to widen it first.
+you to widen it first, and without Bun on `PATH` it says that the pane needs Bun.
 
 <p align="center">
   <img src="docs/images/no-host.svg" alt="The /filetree command followed by omp's warning that filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij, or a launch command" width="809">
@@ -164,8 +168,8 @@ you to widen it first.
 | `start` | `on`, `off` | `on` | Open the pane when a session starts (only in a wide enough, supported terminal). |
 | `column` | `date`, `age`, `size` | `date` | The right-hand column. |
 | `hints` | `on`, `off` | `on` | Show the git-init hint outside a repo. |
-| `open` | `""`, `editor`, `preview`, or a command with `{path}` / `{dir}` | `""` | What double-click and Enter do to a file (`""` is the default app). |
-| `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. |
+| `open` | `""`, `editor`, `preview`, or a command with `{path}` / `{dir}` | `""` | What double-click and Enter do to a file (`""` is the default app). `editor` runs `$VISUAL`, `$EDITOR` or `vi` in a tmux window, and works only inside tmux on Linux and macOS. |
+| `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes; updated when you drag the pane wider or narrower. |
 | `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
 
@@ -177,8 +181,8 @@ For example, in WezTerm:
 /filetree-config launch wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}
 ```
 
-On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>` and focus goes back to
-omp. tmux and Zellij panes go through omp's own terminal launcher.
+On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
+omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -253,10 +257,11 @@ docs/               omp19-findings.md and the generated pictures in images/
 
 The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
 terminal with a fake host and a manual clock, and converts the terminal's cells to SVG. The script itself draws only the
-window frame, the omp stand-in on the left of the hero and the `/filetree` prompt line. Two runs give identical files.
+window frame, the omp stand-in on the left of the hero, the `/filetree` prompt line and the `Warning:` prefix and colour
+of the extension's own no-host message. Two runs give identical files.
 
-Contributor and agent guidelines are in [AGENTS.md](AGENTS.md); the verified omp 19 facts behind the design, and what is
-still unverified, are in [docs/omp19-findings.md](docs/omp19-findings.md).
+Contributor and agent guidelines, including the full source map, are in [AGENTS.md](AGENTS.md); the verified omp 19
+facts behind the design, and what is still unverified, are in [docs/omp19-findings.md](docs/omp19-findings.md).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
