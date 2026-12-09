@@ -154,7 +154,8 @@ In the preview, `j` and `k` scroll a line, `f` and `b` a page, `h` goes back to 
 `p` (or `⊡`) shows the file under the cursor in a split under the tree (or under the header, with `split top`): its
 lines numbered, `a–b/N` beside the name, and `partial` when the file was too long to read whole. While it shows, `f`
 and `b` (or PgUp and PgDn) page it and the wheel over it scrolls it. It hides on a folder, when the pane is too short
-for it, and on `p` again; a write to the file reloads it.
+for it, and on `p` again. The agent's `write`, `edit` and `ast_edit` calls on the file reload it; a change made any
+other way (a bash command, your editor) shows once the cursor moves to another file and back.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -197,7 +198,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
-| `autosize` | `on`, `off` | `on` | tmux only: the pane fits its width to the tree (at least 30 columns, at most `size`), until you resize it by hand. Elsewhere it does nothing. |
+| `autosize` | `on`, `off` | `on` | tmux only: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Elsewhere it does nothing. |
 | `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
@@ -232,10 +233,11 @@ shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a cl
 **The preview has no syntax highlighting.** The split preview (`p`) shows text files only: upstream's treemap of a
 folder, images, video frames and PDF or Office pages are not ported, so on a folder the split stays hidden.
 
-**The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. The
-column cycles only between that and sizes (no lines-of-code or file-count columns), the column headers do not sort,
-and there are no `dates` / `clock` formats or z-jump folder list (upstream's "Last accessed" column belongs to that
-list; no file access times are read).
+**The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. A
+settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`.
+The column cycles only between that and sizes (no lines-of-code or file-count columns), the column headers do not
+sort, and there are no `dates` / `clock` formats or z-jump folder list (upstream's "Last accessed" column belongs to
+that list; no file access times are read).
 
 **Auto-collapse keeps a folder only when you go there.** Moving the cursor onto or into a folder the agent opened, or
 toggling it, keeps it open. Upstream also keeps every such folder around the cursor after any tree key, including
