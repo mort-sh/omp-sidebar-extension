@@ -353,7 +353,10 @@ export class PaneApp {
 	 *   time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is not asked again
 	 *   until the window changes. tmux never overshoots or goes the other way, so anything else is the user's.
 	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`).
-	 * The pane never asks while a resize is settling, so a drag is never fought mid-way.
+	 * The pane never asks while a resize is settling, so a drag is never fought mid-way. The one case it cannot tell
+	 * apart: a drag that ends within a second of a request, strictly between the old and the asked width, reads as a
+	 * clamp; fitting then continues from the user's width (the next refit may move it).
+	 * `hello` again stops fitting and drops `pending`; the new `autosize` starts afresh (window read, clamp forgotten).
 	 */
 	private async resized(): Promise<void> {
 		const columns = this.term.columns;
