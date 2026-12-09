@@ -44,9 +44,12 @@ scripts/wt-smoke.ts   manual: opens the real pane in Windows Terminal through wt
 scripts/host-smoke.ts manual, spends one model turn: real omp in a PTY, one prompt (read + git branch), pane grid + read colours + git footer
 scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real glue, pane in a logged PTY)
 scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
-scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, cells drawn as SVG
+scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, cells drawn as SVG, Nerd Font icons as outlines
+scripts/nerd-glyphs.ts  pure lookup of the committed icon outlines (scripts/nerd-glyphs.json) for the pictures
+scripts/extract-nerd-glyphs.ts `bun run nerd-glyphs`: re-extracts nerd-glyphs.json from the pinned, sha256-checked Symbols Nerd Font
+scripts/opentype.d.ts minimal types for opentype.js (extraction only)
 docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
-docs/images/         generated README pictures (hero, tree-activity, column-*, search, preview, no-host): never hand-edit
+docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, search, preview, no-host): never hand-edit
 test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
 ```
 
@@ -62,6 +65,7 @@ test/                 bun:test suites; world.ts = fake Host + manual clock, pane
 | `bun run verify` | check + lint + test. **"Done" means you ran this and it passed.** |
 | `bun run install-extension` | Register this checkout in `~/.omp/agent/config.yml` (edits the user config; `--dry-run` previews) |
 | `bun run screenshots` | Regenerate `docs/images/*.svg` from the real pane program (deterministic; commit the result) |
+|`bun run nerd-glyphs`|Re-extract `scripts/nerd-glyphs.json` after adding or changing a Nerd Font icon in `src/` (downloads the pinned font; `--font <ttf>` uses a local copy)|
 
 ## Conventions
 

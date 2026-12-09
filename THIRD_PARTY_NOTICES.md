@@ -32,3 +32,52 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Nerd Fonts Symbols Only
+
+- Project: Nerd Fonts (ryanoasis/nerd-fonts)
+- URL: https://github.com/ryanoasis/nerd-fonts
+- Version: v3.5.1, release asset `NerdFontsSymbolsOnly.tar.xz`, file `SymbolsNerdFontMono-Regular.ttf`
+  (sha256 `fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749`)
+- Used in: `scripts/nerd-glyphs.json` holds the outlines of the icons `src/` uses, extracted from that font by
+  `scripts/extract-nerd-glyphs.ts`; `scripts/screenshots.ts` draws them as SVG paths in `docs/images/*.svg`. The font
+  itself is not included. The pane prints the codepoints only; the user's terminal font draws them.
+
+Nerd Fonts patches icons from several projects into the font. The extracted outlines come from these sets, under their
+own licences. Licences are from Nerd Fonts' [`license-audit.md`](https://github.com/ryanoasis/nerd-fonts/blob/v3.5.1/license-audit.md)
+and codepoint ranges from the headers of [`bin/scripts/lib/i_*.sh`](https://github.com/ryanoasis/nerd-fonts/tree/v3.5.1/bin/scripts/lib),
+both at tag v3.5.1.
+
+| Icon set | Codepoints (`i_*.sh`) | Licence (`license-audit.md`) | In the pictures |
+|---|---|---|---|
+| [Material Design Icons](https://github.com/Templarian/MaterialDesign) | `U+F0001`–`U+F1AF0` (`i_md.sh`) | Apache 2.0 | yes |
+| [Octicons](https://github.com/primer/octicons) | `U+2665`–`U+F533` with gaps (`i_oct.sh`) | MIT | yes |
+| [Font Awesome](https://github.com/FortAwesome/Font-Awesome) | `U+ED00`–`U+F2FF` with gaps (`i_fa.sh`) | CC BY 4.0 | yes |
+| [Codicons](https://github.com/microsoft/vscode-codicons) | `U+EA60`–`U+EC84` with gaps (`i_cod.sh`) | CC BY 4.0 | yes |
+| Seti-UI + Custom ([Seti-UI](https://github.com/jesseweed/seti-ui), modified) | `U+E5FA`–`U+E6BB` (`i_seti.sh`) | MIT | yes |
+| [Devicons](https://github.com/vorillaz/devicons) | `U+E700`–`U+E958` (`i_dev.sh`) | MIT | no (outlines only) |
+| [Font Logos](https://github.com/Lukas-W/font-logos) | `U+F300`–`U+F385` (`i_logos.sh`) | Unlicensed | no (outlines only) |
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2014 Ryan L McIntyre
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

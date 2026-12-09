@@ -61,11 +61,18 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 
 ## The pane
 
-<p align="center">
-  <img src="docs/images/tree-activity.svg" alt="The pane alone: users.ts in purple, server.ts in orange, git line with branch, ahead count and totals, and a footer with the selected file and a committed chip" width="540">
-</p>
+<table>
+<tr>
+<td width="50%"><img src="docs/images/tree-activity.svg" alt="The pane alone with Nerd Font icons: users.ts in purple, server.ts in orange, git line with branch, ahead count and totals, and a footer with the selected file and a committed chip"></td>
+<td width="50%"><img src="docs/images/tree-activity-plain.svg" alt="The same pane with glyphs plain: triangles, squares and dots instead of Nerd Font icons"></td>
+</tr>
+<tr><td align="center"><code>glyphs nerd</code></td><td align="center"><code>glyphs plain</code></td></tr>
+</table>
 
-From top to bottom:
+The pictures show the Nerd Font icon set (left). In a terminal without a Nerd Font, `glyphs plain` (or `auto`, which
+picks one of the two) shows Unicode symbols instead (right).
+
+From top to bottom (symbols as in the `glyphs plain` picture):
 
 - **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `⊘` clear the selection (only while
   a file is selected), `↑` parent folder, `⌂` back to the session's working directory (dim once the tree has moved away
@@ -96,11 +103,11 @@ and off:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/column-age.svg" alt="The pane with an age column: 2d, 8m, 1d, 6d and 5h next to the files"></td>
+<td width="50%"><img src="docs/images/column-date.svg" alt="The pane with a date column: 2026-12-08 14:52 for users.ts, and each folder dated by its newest file"></td>
 <td width="50%"><img src="docs/images/column-size.svg" alt="The pane with a size column: 412 B, 427 B, 2.2 K and folder totals such as 41.0 M for node_modules"></td>
 </tr>
 <tr>
-<td align="center"><code>/filetree-config column age</code></td>
+<td align="center"><code>/filetree-config column date</code></td>
 <td align="center"><code>/filetree-config column size</code></td>
 </tr>
 </table>
@@ -250,6 +257,7 @@ find). Subagent activity is forwarded into the same tree. A denied or failed cal
 bun run verify                   # tsc --noEmit, biome check, bun test
 bun run fix                      # biome check --write
 bun run screenshots              # regenerate docs/images/*.svg
+bun run nerd-glyphs              # re-extract icon outlines after changing a Nerd Font icon in src/
 bun src/pane/main.ts --demo .    # try the pane on a directory
 ```
 
@@ -285,7 +293,10 @@ docs/               omp19-findings.md and the generated pictures in images/
 The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
 terminal with a fake host and a manual clock, and converts the terminal's cells to SVG. The script itself draws only the
 window frame, the omp stand-in on the left of the hero, the `/filetree` prompt line and the `Warning:` prefix and colour
-of the extension's own no-host message. Two runs give identical files.
+of the extension's own no-host message. Two runs give identical files. Nerd Font icons are drawn as vector outlines
+taken from the pinned Symbols Nerd Font Mono (v3.5.1, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed
+as `scripts/nerd-glyphs.json`, so they look right on GitHub and in viewers without the font; a test fails when `src/`
+uses an icon that file lacks, and `bun run nerd-glyphs` re-extracts it (it downloads the font and checks its sha256).
 
 Contributor and agent guidelines, including the full source map, are in [AGENTS.md](AGENTS.md); the verified omp 19
 facts behind the design, and what is still unverified, are in [docs/omp19-findings.md](docs/omp19-findings.md).
