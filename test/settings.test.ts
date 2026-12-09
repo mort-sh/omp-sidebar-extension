@@ -1,32 +1,68 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DEFAULT_SETTINGS, loadSettings, saveSettings } from "../src/settings";
+import {
+	DEFAULT_SETTINGS,
+	loadSettings,
+	normalizeSettings,
+	saveSettings,
+	setSetting,
+	toOptions,
+} from "../src/settings";
 
-const tmpFile = path.join(os.tmpdir(), `sidebar-extension-settings-${process.pid}.json`);
-
+const dirs: string[] = [];
+const tmp = async () => {
+	const d = await fs.mkdtemp(path.join(os.tmpdir(), "ft-settings-"));
+	dirs.push(d);
+	return path.join(d, "nested", "sidebar-extension.json");
+};
 afterEach(async () => {
-	await fs.rm(tmpFile, { force: true });
+	for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true });
 });
 
-describe("loadSettings", () => {
-	test("falls back to defaults when the file is missing", async () => {
-		expect(await loadSettings(tmpFile)).toEqual(DEFAULT_SETTINGS);
-	});
+test("round trip writes tab-indented JSON and reads it back", async () => {
+	const file = await tmp();
+	const s = {
+		...DEFAULT_SETTINGS,
+		glyphs: "plain" as const,
+		size: 0.4,
+		launch: "wezterm cli split-pane -- {command}",
+	};
+	await saveSettings(s, file);
+	const text = await fs.readFile(file, "utf8");
+	expect(text).toContain('\n\t"glyphs": "plain"');
+	expect(text.endsWith("}\n")).toBe(true);
+	expect(await loadSettings(file)).toEqual(s);
+});
 
-	test("falls back to defaults when the file is malformed JSON", async () => {
-		await fs.writeFile(tmpFile, "not json", "utf8");
-		expect(await loadSettings(tmpFile)).toEqual(DEFAULT_SETTINGS);
-	});
+test("missing or corrupt files fall back to defaults; bad fields fall back one by one", async () => {
+	const file = await tmp();
+	expect(await loadSettings(file)).toEqual(DEFAULT_SETTINGS);
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	await fs.writeFile(file, "{nope");
+	expect(await loadSettings(file)).toEqual(DEFAULT_SETTINGS);
+	const mixed = normalizeSettings({ glyphs: "nerd", follow: "maybe", size: "big", launch: 3, column: "age" });
+	expect(mixed).toEqual({ ...DEFAULT_SETTINGS, glyphs: "nerd", column: "age" });
+});
 
-	test("falls back field-by-field when values are invalid", async () => {
-		await fs.writeFile(tmpFile, JSON.stringify({ runCount: "five" }), "utf8");
-		expect(await loadSettings(tmpFile)).toEqual(DEFAULT_SETTINGS);
-	});
+test("size is clamped to 0.1-0.6", () => {
+	expect(normalizeSettings({ size: 5 }).size).toBe(0.6);
+	expect(normalizeSettings({ size: 0.01 }).size).toBe(0.1);
+	expect(normalizeSettings({ size: Number.NaN }).size).toBe(0.25);
+	const r = setSetting(DEFAULT_SETTINGS, "size", "0.9");
+	expect(r.ok && r.settings.size).toBe(0.6);
+});
 
-	test("round-trips a saved value", async () => {
-		await saveSettings({ runCount: 3 }, tmpFile);
-		expect(await loadSettings(tmpFile)).toEqual({ runCount: 3 });
-	});
+test("setSetting validates keys and values", () => {
+	expect(setSetting(DEFAULT_SETTINGS, "glyphs", "bogus").ok).toBe(false);
+	expect(setSetting(DEFAULT_SETTINGS, "nope", "x").ok).toBe(false);
+	expect(setSetting(DEFAULT_SETTINGS, "size", "wide").ok).toBe(false);
+	const ok = setSetting(DEFAULT_SETTINGS, "open", " editor ");
+	expect(ok.ok && ok.settings.open).toBe("editor");
+});
+
+test("pane options carry the host's nerd hint", () => {
+	expect(toOptions(DEFAULT_SETTINGS, true).nerdHint).toBe(true);
+	expect("size" in toOptions(DEFAULT_SETTINGS, false)).toBe(false);
 });

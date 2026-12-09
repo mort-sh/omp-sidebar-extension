@@ -1,0 +1,514 @@
+// The pane program's logic, written against small injectable interfaces so it runs without a real TTY or socket.
+import { FileTreeController } from "../controller";
+import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
+import type { OmpMessage, PaneMessage } from "../protocol";
+import { TICK_MS } from "../rows";
+import { view as makeView, type PaneView } from "../view";
+import { type InputEvent, InputParser, type KeyEvent, type MouseEvent } from "./input";
+import { type HostHooks, NodeHost, type PaneHost } from "./node-host";
+import { defaultUi, detectColor, type Frame, hasShimmer, type PaneUi, renderPane } from "./render";
+
+/** The terminal the pane draws on. */
+export interface Terminal {
+	write(s: string): void;
+	readonly columns: number;
+	readonly rows: number;
+	/** Subscribe to size changes; returns the unsubscribe function. */
+	onResize(cb: () => void): () => void;
+	/** Subscribe to raw input; returns the unsubscribe function. */
+	onInput(cb: (data: string | Uint8Array) => void): () => void;
+	/** Called once on exit, after the leave sequence was written (restore raw mode, stop reading). */
+	dispose?(): void;
+}
+
+/** One connection to the omp extension. */
+export interface Transport {
+	send(msg: PaneMessage): void;
+	onMessage(cb: (msg: OmpMessage) => void): void;
+	/** The peer went away. */
+	onClose(cb: () => void): void;
+	close(): void;
+}
+
+export interface AppOptions {
+	terminal: Terminal;
+	/** `null`/absent = demo mode (no IPC). */
+	transport?: Transport | null;
+	/** Build the host; default `NodeHost`. Tests pass a fake. */
+	makeHost?: (hooks: HostHooks) => PaneHost;
+	onExit?: (code: number) => void;
+	/** Demo mode: show this directory with default options. */
+	demo?: { dir: string; options?: Partial<Options> };
+	/** Wait for the rest of an escape sequence before reporting a lone ESC (ms). */
+	escMs?: number;
+	/** Quiet time after the last resize before `{t:"width"}` is sent (ms). */
+	resizeMs?: number;
+	env?: Record<string, string | undefined>;
+}
+
+/** Alternate screen, hidden cursor, SGR mouse with any-motion, bracketed paste, focus reporting. */
+export const ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[?1004h";
+/** Undo everything `ENTER` did. */
+export const LEAVE =
+	"\x1b[?1004l\x1b[?2004l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?25h\x1b[?1049l";
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+const graphemeEdges = (s: string): number[] => {
+	const edges = [0];
+	for (const { index, segment } of segmenter.segment(s)) edges.push(index + segment.length);
+	return edges;
+};
+
+const isPrintable = (k: string): boolean => [...k].length === 1 && k.length <= 2 && !/^[\u0000-\u001f\u007f]$/.test(k);
+
+export class PaneApp {
+	readonly ui: PaneUi = defaultUi();
+	readonly host: PaneHost;
+	ctl: FileTreeController | null = null;
+	/** The last frame written (for hit testing). */
+	frame: Frame | null = null;
+	private view: PaneView | null = null;
+	private rowIndex = new Map<string, number>();
+	private prevLines: string[] | null = null;
+	private prevCursor = "";
+	private parser = new InputParser();
+	private tick: { cancel(): void } | null = null;
+	private escTimer: { cancel(): void } | null = null;
+	private resizeTimer: { cancel(): void } | null = null;
+	private lastSelected: string | null = null;
+	private ompColumns = 0;
+	private closed = false;
+	private queue: Promise<void> = Promise.resolve();
+	private unsub: (() => void)[] = [];
+	private readonly term: Terminal;
+	private readonly transport: Transport | null;
+	private readonly opts: AppOptions;
+	private painting = false;
+
+	constructor(opts: AppOptions) {
+		this.opts = opts;
+		this.term = opts.terminal;
+		this.transport = opts.transport ?? null;
+		const hooks: HostHooks = {
+			repaint: () => this.paint(),
+			toast: text => this.send({ t: "toast", text }),
+			openPane: o => this.onOpenPane(o),
+			closePane: () => this.close(true),
+			focusPane: k => this.onFocusPane(k),
+			writeTerminal: s => this.term.write(s),
+		};
+		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
+	}
+
+	/** Enter the alternate screen, start listening and (demo) load the directory. */
+	async start(): Promise<void> {
+		this.term.write(ENTER);
+		this.unsub.push(this.term.onInput(d => this.onInput(d)));
+		this.unsub.push(this.term.onResize(() => this.onResize()));
+		if (this.transport) {
+			this.transport.onMessage(m => {
+				this.queue = this.queue.then(() => this.onMessage(m)).catch(err => this.fail(err));
+			});
+			this.transport.onClose(() => this.close(false));
+		} else if (this.opts.demo) {
+			await this.onHello({
+				t: "hello",
+				options: { ...DEFAULT_OPTIONS, ...this.opts.demo.options },
+				cwd: this.opts.demo.dir,
+				sessionId: "demo",
+				light: false,
+				columns: 0,
+			});
+		}
+	}
+
+	/** Leave the terminal as it was found. `user` = the user closed the pane (tells omp with `closed`). */
+	close(user: boolean): void {
+		if (this.closed) return;
+		this.closed = true;
+		if (user) this.send({ t: "closed" });
+		this.tick?.cancel();
+		this.escTimer?.cancel();
+		this.resizeTimer?.cancel();
+		this.ctl?.dispose();
+		(this.host as { dispose?: () => void }).dispose?.();
+		for (const u of this.unsub) u();
+		this.term.write(LEAVE);
+		this.transport?.close();
+		this.term.dispose?.();
+		this.opts.onExit?.(0);
+	}
+
+	get isClosed(): boolean {
+		return this.closed;
+	}
+
+	private send(msg: PaneMessage): void {
+		if (!this.closed || msg.t === "closed") this.transport?.send(msg);
+	}
+
+	private fail(err: unknown): void {
+		this.send({ t: "toast", text: `sidebar error: ${err instanceof Error ? err.message : String(err)}` });
+	}
+
+	private run(p: Promise<unknown> | undefined): void {
+		if (p) void p.catch(err => this.fail(err));
+	}
+
+	// ---------------------------------------------------------------- IPC
+
+	private async onHello(m: Extract<OmpMessage, { t: "hello" }>): Promise<void> {
+		this.ctl?.dispose();
+		this.host.setCwd(m.cwd);
+		this.host.setSessionId(m.sessionId);
+		this.host.setLight(m.light);
+		this.ompColumns = m.columns;
+		this.lastSelected = null;
+		const ctl = new FileTreeController(this.host, m.options);
+		this.ctl = ctl;
+		await ctl.sessionStart();
+		await ctl.sessionRestart("startup", m.cwd);
+		this.send({ t: "ready" });
+		this.host.invalidate();
+	}
+
+	private async onMessage(m: OmpMessage): Promise<void> {
+		if (this.closed) return;
+		if (m.t === "hello") return this.onHello(m);
+		if (m.t === "bye") return this.close(false);
+		const ctl = this.ctl;
+		if (!ctl) return;
+		switch (m.t) {
+			case "toolStart":
+				this.host.setCwd(m.cwd);
+				return ctl.toolStart(m.call);
+			case "toolEnd":
+				this.host.setCwd(m.cwd);
+				return ctl.toolEnd(m.id, m.result);
+			case "toolFailed":
+				return ctl.toolFailed(m.id);
+			case "prompt":
+				this.host.setCwd(m.cwd);
+				await ctl.promptSubmit(m.text);
+				return;
+			case "cwd":
+				this.host.setCwd(m.cwd);
+				return ctl.cwdChanged();
+			case "restart":
+				this.host.setCwd(m.cwd);
+				return ctl.sessionRestart(m.source, m.cwd);
+			case "command": {
+				this.ompColumns = m.columns;
+				const text = await ctl.command(m.args, m.columns);
+				this.send({ t: "reply", id: m.id, text });
+				return;
+			}
+			case "light":
+				this.host.setLight(m.light);
+				return ctl.themeChanged();
+			case "focus":
+				return ctl.paneFocused();
+		}
+	}
+
+	// ---------------------------------------------------------------- pane state (host hooks)
+
+	private onOpenPane(o: { title: string; focus?: boolean }): void {
+		// The pane is its own terminal pane: opening only sets the title and, when asked, the focus.
+		this.term.write(`\x1b]2;${o.title.replace(/[\u0000-\u001f]/g, "")}\x07`);
+		if (o.focus) this.ui.focus = "nav";
+	}
+
+	private onFocusPane(key: FocusKey): void {
+		if (key === "q") {
+			this.ui.focus = "search";
+			this.ui.caret = this.ctl?.tree.query.length ?? 0;
+		} else if (key === "nav-o") this.ui.focus = "nav";
+		else this.ui.focus = "preview";
+		this.host.invalidate();
+	}
+
+	// ---------------------------------------------------------------- painting
+
+	private effectiveFocus(): PaneUi["focus"] {
+		if (this.ctl?.tree.preview) return "preview";
+		return this.ui.focus === "preview" ? "nav" : this.ui.focus;
+	}
+
+	private checkSelected(): void {
+		const sel = this.ctl?.tree.selected || null;
+		if (sel !== this.lastSelected) {
+			this.lastSelected = sel;
+			this.send({ t: "selected", path: sel });
+		}
+	}
+
+	/** Compute and draw a frame (`cached`: reuse the last view, e.g. for shimmer ticks). */
+	private paint(cached = false): void {
+		const ctl = this.ctl;
+		if (!ctl || this.closed || this.painting) return;
+		this.painting = true;
+		try {
+			this.checkSelected();
+			const size = { columns: Math.max(1, this.term.columns), rows: Math.max(1, this.term.rows) };
+			const v =
+				cached && this.view
+					? this.view
+					: makeView(ctl, { columns: size.columns, rows: Math.max(1, size.rows - 1) });
+			this.view = v;
+			this.rowIndex = new Map(v.rows.rows.map((r, i) => [r.id, i]));
+			this.ui.caret = Math.max(0, Math.min(this.ui.caret, ctl.tree.query.length));
+			const color = detectColor(this.opts.env ?? process.env);
+			const frame = renderPane(v, { ...this.ui, focus: this.effectiveFocus() }, size, { color });
+			this.frame = frame;
+			this.write(frame, size);
+			this.updateTick(hasShimmer(v));
+		} finally {
+			this.painting = false;
+		}
+	}
+
+	private write(frame: Frame, size: { columns: number; rows: number }): void {
+		const full = !this.prevLines || this.prevLines.length !== size.rows;
+		let out = "";
+		frame.lines.forEach((line, y) => {
+			if (full || this.prevLines?.[y] !== line) out += `\x1b[${y + 1};1H${line}`;
+		});
+		const cursor = frame.cursor ? `\x1b[${frame.cursor.y + 1};${frame.cursor.x + 1}H\x1b[?25h` : "\x1b[?25l";
+		if (out || cursor !== this.prevCursor || full) {
+			this.term.write(`\x1b[?2026h${full ? "\x1b[2J" : ""}${out}${cursor}\x1b[?2026l`);
+			this.prevCursor = cursor;
+		}
+		this.prevLines = frame.lines;
+	}
+
+	private updateTick(lit: boolean): void {
+		if (lit && !this.tick) {
+			this.tick = this.host.every(TICK_MS, () => {
+				this.ui.phase++;
+				this.paint(true);
+			});
+		} else if (!lit && this.tick) {
+			this.tick.cancel();
+			this.tick = null;
+		}
+	}
+
+	private repaint(): void {
+		this.host.invalidate();
+	}
+
+	// ---------------------------------------------------------------- resize
+
+	private onResize(): void {
+		this.prevLines = null;
+		this.paint();
+		this.resizeTimer?.cancel();
+		this.resizeTimer = this.host.after(this.opts.resizeMs ?? 150, () => {
+			this.send({ t: "width", columns: this.term.columns, of: this.ompColumns });
+		});
+	}
+
+	// ---------------------------------------------------------------- input
+
+	private onInput(data: string | Uint8Array): void {
+		if (this.closed) return;
+		this.escTimer?.cancel();
+		this.escTimer = null;
+		for (const e of this.parser.feed(data)) this.handle(e);
+		if (this.parser.pending && !this.closed) {
+			this.escTimer = this.host.after(this.opts.escMs ?? 50, () => {
+				this.escTimer = null;
+				for (const e of this.parser.flush()) this.handle(e);
+			});
+		}
+	}
+
+	private handle(e: InputEvent): void {
+		if (this.closed) return;
+		if (e.type === "focus") {
+			this.ui.paneFocused = e.focused;
+			if (e.focused) this.ctl?.paneFocused();
+			this.repaint();
+		} else if (e.type === "key") this.onKey(e);
+		else if (e.type === "paste") this.onPaste(e.text);
+		else this.onMouse(e);
+	}
+
+	/** Search box editing. There is no upstream spec for the host Input: Enter jumps, Escape leaves it keeping the
+	 * query, arrows/Home/End/Backspace/Delete edit, Ctrl+U clears, Tab or Down leave it. */
+	private editSearch(e: KeyEvent): void {
+		const ctl = this.ctl;
+		if (!ctl) return;
+		const q = ctl.tree.query;
+		const caret = Math.max(0, Math.min(this.ui.caret, q.length));
+		const edges = graphemeEdges(q);
+		const prev = [...edges].reverse().find(x => x < caret) ?? 0;
+		const next = edges.find(x => x > caret) ?? q.length;
+		const set = (text: string, at: number) => {
+			this.ui.caret = at;
+			this.run(ctl.searchInput(text));
+		};
+		switch (e.key) {
+			case "return":
+				this.ui.focus = "nav";
+				this.run(ctl.searchSubmit(q));
+				return;
+			case "escape":
+			case "tab":
+			case "down":
+				this.ui.focus = "nav";
+				break;
+			case "backspace":
+				if (caret > 0) set(q.slice(0, prev) + q.slice(caret), prev);
+				break;
+			case "delete":
+				if (caret < q.length) set(q.slice(0, caret) + q.slice(next), caret);
+				break;
+			case "left":
+				this.ui.caret = prev;
+				break;
+			case "right":
+				this.ui.caret = next;
+				break;
+			case "home":
+				this.ui.caret = 0;
+				break;
+			case "end":
+				this.ui.caret = q.length;
+				break;
+			case "space":
+				if (!e.ctrl && !e.alt) set(`${q.slice(0, caret)} ${q.slice(caret)}`, caret + 1);
+				break;
+			default:
+				if (e.ctrl && e.key === "u") set("", 0);
+				else if (e.ctrl && e.key === "a") this.ui.caret = 0;
+				else if (e.ctrl && e.key === "e") this.ui.caret = q.length;
+				else if (!e.ctrl && !e.alt && isPrintable(e.key))
+					set(q.slice(0, caret) + e.key + q.slice(caret), caret + e.key.length);
+		}
+		this.repaint();
+	}
+
+	private onKey(e: KeyEvent): void {
+		const ctl = this.ctl;
+		if (e.ctrl && e.key === "c") return this.close(true);
+		if (!ctl) return;
+		const focus = this.effectiveFocus();
+		if (focus === "search") return this.editSearch(e);
+		if (e.alt) return;
+		const k = e.key;
+		if (focus === "preview") {
+			if (k === "h") this.run(ctl.previewButton("back"));
+			else if (k === "j" || k === "k" || k === "f" || k === "b") this.run(ctl.previewButton(`pv-${k}`));
+			else this.run(ctl.rowsKey(k, e));
+			return;
+		}
+		// Tree focus: the hint hotkeys act like their buttons; every other key goes to the rows.
+		if (k === "j" || k === "k" || k === "h" || k === "l" || k === "o" || k === "s") this.run(ctl.navButton(k));
+		else this.run(ctl.rowsKey(k, e));
+	}
+
+	private onPaste(text: string): void {
+		if (this.effectiveFocus() !== "search" || !this.ctl) return;
+		const ctl = this.ctl;
+		const q = ctl.tree.query;
+		const caret = Math.max(0, Math.min(this.ui.caret, q.length));
+		const clean = text.replace(/[\r\n]+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "");
+		this.ui.caret = caret + clean.length;
+		this.run(ctl.searchInput(q.slice(0, caret) + clean + q.slice(caret)));
+		this.repaint();
+	}
+
+	private targetAt(x: number, y: number): string | undefined {
+		return this.frame?.hits.find(h => h.y === y && x >= h.x0 && x < h.x1)?.target;
+	}
+
+	private scrollBarTo(y: number): void {
+		const frame = this.frame;
+		const v = this.view;
+		if (!frame || !v || !this.ctl) return;
+		const span = Math.max(1, v.rows.rows.length - 1);
+		this.ctl.rowsScrollTo(Math.max(0, Math.min(1, (y - frame.rowsTop) / span)));
+	}
+
+	private hover(target: string | undefined, y: number): void {
+		const ctl = this.ctl;
+		const frame = this.frame;
+		if (!ctl || !frame) return;
+		const isRow = target !== undefined && this.rowIndex.has(target);
+		const element =
+			target && !isRow && target !== "q" && target !== "bar" && target !== "#branch" && !target.startsWith("tab:")
+				? target
+				: "";
+		const row = isRow ? y - frame.rowsTop : -1;
+		const prev = this.ui.hoveredElement;
+		if (element === prev && row === this.ui.hoverRow) return;
+		if (prev.startsWith("button-") && prev !== element) ctl.headerHover(prev.slice(7), false);
+		if (element.startsWith("button-") && prev !== element) ctl.headerHover(element.slice(7), true);
+		this.ui.hoveredElement = element;
+		this.ui.hoverRow = row;
+		this.repaint();
+	}
+
+	private onMouse(e: MouseEvent): void {
+		const ctl = this.ctl;
+		if (!ctl || !this.frame) return;
+		if (e.kind === "wheel") {
+			this.run(ctl.scroll(e.by ?? 0));
+			return;
+		}
+		if (e.kind === "up") {
+			if (this.ui.drag) {
+				this.ui.drag = false;
+				this.repaint();
+			}
+			return;
+		}
+		if (e.kind === "move") {
+			if (this.ui.drag && e.button === "left") {
+				this.scrollBarTo(e.y);
+				return;
+			}
+			if (!e.button) this.hover(this.targetAt(e.x, e.y), e.y);
+			return;
+		}
+		const target = this.targetAt(e.x, e.y);
+		if (e.button === "right") {
+			if (target && this.rowIndex.has(target)) this.run(ctl.rowsCopy(target, e.shift));
+			return;
+		}
+		if (e.button !== "left") return;
+		if (this.ui.focus === "search" && target !== "q" && target !== "clear") this.ui.focus = "nav";
+		if (!target) return this.repaint();
+		if (target === "close") return this.close(true);
+		if (target === "q") {
+			this.ui.focus = "search";
+			this.ui.caret = ctl.tree.query.length;
+			return this.repaint();
+		}
+		if (target === "clear") {
+			this.ui.caret = 0;
+			return this.run(ctl.searchClear());
+		}
+		if (target.startsWith("button-")) {
+			const id = target.slice(7);
+			return this.run(id === "external" ? ctl.previewButton("external") : ctl.pressHeader(id));
+		}
+		if (target.startsWith("nav-")) return this.run(ctl.navButton(target.slice(4) as "j"));
+		if (target === "back" || target === "edit" || target.startsWith("pv-"))
+			return this.run(ctl.previewButton(target as "back"));
+		if (target === "bar") {
+			this.ui.drag = true;
+			this.ui.hoverRow = -1;
+			this.scrollBarTo(e.y);
+			return;
+		}
+		if (target.startsWith("tab:") && !this.rowIndex.has(target)) return ctl.rowsTab(target.slice(4));
+		if (this.rowIndex.has(target)) {
+			this.ui.focus = "nav";
+			this.run(ctl.rowsPress(target, e));
+		}
+	}
+}

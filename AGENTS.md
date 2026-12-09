@@ -3,19 +3,48 @@
 Harness-neutral guide: Claude Code, Oh My Pi (omp), Codex and Hermes all read this file.
 `CLAUDE.md` imports it and adds only Claude Code specifics.
 
-An [omp](https://omp.sh) coding-agent extension. Right now it holds the starter example: a `greet`
-tool, a `/greet` slash command and a `session_start` hook that keep a run count in
-`sidebar-extension.json` (in omp's agent dir). `README.md` has setup and usage. The example is a
-placeholder: when you replace it, update this intro and the Layout below in the same commit.
+An [omp](https://omp.sh) coding-agent extension that gives omp a file-tree sidebar (file tree, git status, Claude/omp
+activity), ported from the Claude Code mod [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree)
+v0.2.26 (MIT, see `THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
+**standalone TUI program** (`src/pane/main.ts`) that runs under plain `bun` in a terminal split pane next to omp (Windows
+Terminal, tmux, Zellij or a user `launch` command); a thin omp extension (`src/extension.ts`) launches it and feeds it over
+local IPC (`src/protocol.ts`). One bridge + pane per omp process; subagent sessions only forward tool events.
+`README.md` has setup and usage; `docs/omp19-findings.md` logs the verified omp 19 facts (with `path:line`) and what is still UNVERIFIED.
 
 ## Layout
 
 ```
-src/extension.ts     entry point (package.json omp.extensions): `greet` tool, `/greet` command, `session_start` hook
-src/settings.ts      settings persisted as JSON in omp's agent dir: load (per-field fallback), save
-src/render.ts        pure theme-aware render helpers, unit-testable without any ExtensionAPI wiring
-scripts/install.ts   `bun run install-extension`: idempotently adds this checkout to ~/.omp/agent/config.yml
-test/                bun:test suites for settings and render
+src/paths.ts          path helpers (posix, drives, join/dirname/resolve/inside/relative)         ported, pure
+src/tree.ts           tree model, git status/numstat parsing, rollups, visibleRows, formatting   ported, pure
+src/icons.ts          Nerd Font icons, git colours, status priority                             ported, pure
+src/shell.ts          Bash command classifier (git/gh actions, read-only, read targets)          ported, pure
+src/open.ts           open/edit command builders (xdg-open, tmux, PowerShell, {path}/{line})     ported, pure
+src/host.ts           the `Host` contract (fs, run, clock, clipboard, pane control...) and `Options`
+src/constants.ts      upstream constants (timeouts, limits, colours, FONT_SCRIPT)
+src/rows.ts           row/segment data types, shimmer, row-cut rule, faint()
+src/controller.ts     FileTreeController: all upstream state and behaviour (register.tsx), host-agnostic
+src/view.ts           view(controller, size) -> PaneView: pure data of what the pane shows
+src/protocol.ts       JSON-lines IPC between the omp glue and the pane (message unions, encode, LineDecoder)
+src/pane/input.ts     terminal input parser (keys, paste, SGR mouse, focus)
+src/pane/render.ts    PaneView -> terminal lines + hit rectangles (colour modes, wide chars, scrollbar)
+src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch)
+src/pane/app.ts       pane program logic over injectable Terminal/Transport (input mapping, painting, resize)
+src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t]` or `--demo [dir]`
+src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /filetree-config
+src/settings.ts       settings persisted as JSON in omp's agent dir (eight upstream options + size + launch)
+src/launch.ts         pure: pane host detection (wt/tmux/zellij), wt argv, custom launch template, openTerminal requests
+src/bridge.ts         IPC server for one pane (named pipe / 0700 unix socket, token first line, queue until ready)
+src/tool-map.ts       pure: omp tool_call/tool_result events -> the pane's ToolCall/ToolResult (path normalisation)
+scripts/install.ts    `bun run install-extension`: idempotently adds this checkout to ~/.omp/agent/config.yml
+scripts/pane-smoke.ts manual PTY check of the pane at 48x30 through @xterm/headless (not in `bun test`)
+scripts/e2e-smoke.ts  manual: real bridge + real pane in a PTY over a real pipe
+scripts/omp-smoke.ts  manual: the installed omp in a PTY with this extension, `/filetree` without a pane host
+scripts/wt-smoke.ts   manual: opens the real pane in Windows Terminal through wtArgv for a few seconds
+scripts/host-smoke.ts manual, spends one model turn: real omp in a PTY, one prompt (read + git branch), pane grid + read colours + git footer
+scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real glue, pane in a logged PTY)
+scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
+docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
+test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
 ```
 
 ## Commands
@@ -37,16 +66,19 @@ test/                bun:test suites for settings and render
   `bun run fix`). omp does not: a project `.omp/config.yml` cannot enable `lsp.formatOnWrite`
   (tested; only the user config or a `--config` overlay does), so run `bun run fix` before
   `bun run verify`.
-- Peer dependency: `@oh-my-pi/pi-coding-agent ^18` (pinned in devDependencies). Re-check the
+- Peer dependency: `@oh-my-pi/pi-coding-agent ^19` (pinned in devDependencies). Re-check the
   API surface against the installed version after an upgrade.
 - Registration happens in the factory body; anything that acts (`pi.sendMessage`, `ctx.ui`)
   runs inside `pi.on(...)` / `execute(...)` / command callbacks. Calling an action method
   during factory execution throws `ExtensionRuntimeNotInitializedError`.
-- Every behavior change ships with `bun test` coverage. Prefer real behavior over mocking
-  `ExtensionAPI`: the settings tests use a real temp file, the render tests a hand-written fake theme.
+- Every behavior change ships with `bun test` coverage. Prefer real behavior over mocking: the settings tests use a
+  real temp file, the bridge tests a real pipe/socket; the extension tests drive `createExtension(deps)` through a
+  hand-written fake `ExtensionAPI` and an injected bridge/launcher.
 - Settings live in `sidebar-extension.json` under `getAgentDir()`; tests always pass an explicit
   temp file, never the real one. `scripts/install.ts` edits the real `~/.omp/agent/config.yml`: use
   `--dry-run`, or point `OMP_CONFIG_PATH` at a scratch file, when exercising it.
+- Import host values and types only from the package root `@oh-my-pi/pi-coding-agent` (deep paths break when files
+  move; `validate.ts` is deep-imported in a test only). Never import `@oh-my-pi/pi-tui`. Pane code imports nothing from `@oh-my-pi/*`.
 - Extension API reference: `../docs/omp-extension-kb/` when this repo sits inside the `omp-extensions`
   meta-repo (optional; index in its `README.md`).
 - Commits: descriptive imperative subjects (`Add ...`, `Fix ...`). Commit when a task is done;
@@ -81,7 +113,7 @@ own project). Use it for structure and callers, grep for literals and prose.
 
 ```bash
 cbm search --name-pattern '.*Settings.*'
-cbm trace_path renderGreeting --direction inbound --depth 1
+cbm trace_path openPane --direction inbound --depth 1
 cbm get_code_snippet <qualified_name>
 cbm index_repository        # full mode: fast mode skips test files
 ```

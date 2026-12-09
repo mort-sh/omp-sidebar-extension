@@ -1,0 +1,112 @@
+// Contract between the host-agnostic file-tree core and whatever TUI host drives it.
+// Derived from the engine surface used by data-goblin/claude-code-filetree v0.2.26 (MIT, Copyright (c) 2026 Kurt Buhler).
+
+/** One directory entry as returned by {@link Host.list}. `isLink` marks a symlink (not followed by `list`). */
+export interface HostEntry {
+	name: string;
+	kind: "file" | "dir" | "other";
+	mtimeMs: number;
+	size: number;
+	isLink: boolean;
+}
+
+/** Result of {@link Host.stat}: link targets are followed. */
+export interface HostStat {
+	kind: "file" | "dir" | "other";
+	size: number;
+	mtimeMs: number;
+	isLink?: boolean;
+}
+
+/** Result of {@link Host.run}. A non-zero `exitCode` is a result, not an exception. */
+export interface RunResult {
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+	/** True when stdout was cut short by the host's output cap. */
+	isStdoutTruncated?: boolean;
+}
+
+/** A cancellable timer handle. */
+export interface Timer {
+	cancel(): void;
+}
+
+/** Keys of the elements the controller may ask the host to focus inside the pane. */
+export type FocusKey = "nav-o" | "q" | "edit" | "back";
+
+/** Everything the controller needs from the outside world. All paths are the host's native paths. */
+export interface Host {
+	/** Operating system the commands run on. */
+	readonly platform: "win32" | "darwin" | "linux";
+	/** List a directory (does not follow links). Throws on failure. */
+	list(dir: string): Promise<HostEntry[]>;
+	/** Stat a path, following links. Throws when it does not exist. */
+	stat(path: string): Promise<HostStat>;
+	/** Read a file as text. Throws on failure. */
+	read(path: string): Promise<string>;
+	/** Run a program without a shell. Resolves with the exit code, rejects only when it cannot be run. */
+	run(argv: string[], init?: { timeoutMs?: number; env?: Record<string, string> }): Promise<RunResult>;
+	/** Environment variable, if set. */
+	env(name: string): string | undefined;
+	/** The session's current working directory (native path). */
+	cwd(): string;
+	/** Stable id of the session; used in temp file names. */
+	sessionId(): string;
+	/** Current time in epoch milliseconds. */
+	now(): number;
+	/** Run `fn` once after `ms`. */
+	after(ms: number, fn: () => void): Timer;
+	/** Run `fn` every `ms` until cancelled. */
+	every(ms: number, fn: () => void): Timer;
+	/** Show a short notice to the user. */
+	toast(text: string): void;
+	/** Copy text to the clipboard; resolves with whether it worked. */
+	copy(text: string): Promise<boolean>;
+	/** The controller's state changed: repaint the pane (cheap; may be called often). */
+	invalidate(): void;
+	/** True when the host runs a light colour scheme (upstream: host `theme` setting starting with `light`). */
+	isLight(): boolean;
+	/** Watch files (git `index`/`HEAD`); `onChange` gets the changed path. Returns a dispose function. */
+	watch(paths: string[], onChange: (path: string) => void): () => void;
+	/** Show the pane (focused when `focus`). */
+	openPane(opts: { title: string; focus?: boolean }): Promise<void>;
+	/** Hide the pane. */
+	closePane(): Promise<void>;
+	/** Move keyboard focus to a keyed element of the pane. */
+	focusPane(key: FocusKey): Promise<void>;
+}
+
+/** The eight upstream `userConfig` options (plugin.json:16-93), same allowed values and defaults. */
+export interface Options {
+	/** Which Claude activity shimmers: `reads and writes` | `writes` | `reads` | `none`. */
+	activity: "reads and writes" | "writes" | "reads" | "none";
+	/** Icon set: `auto` | `nerd` | `plain`. */
+	glyphs: "auto" | "nerd" | "plain";
+	/** `on`: the tree scrolls to what Claude touches. */
+	follow: "on" | "off";
+	/** `on`: open the pane at session start. */
+	start: "on" | "off";
+	/** Default right column: `date` | `age` | `size`. */
+	column: "date" | "age" | "size";
+	/** `on`: show the git hint line outside a repo. */
+	hints: "on" | "off";
+	/** Open-with: `""` default app, `editor`, `preview`, or a command with `{path}`/`{dir}`. */
+	open: string;
+	/** Edit-with command (`{path}`/`{line}`), `""` = `$VISUAL`/`$EDITOR`/`vi` in tmux. */
+	edit: string;
+	/** Extra input (not upstream): host already uses a Nerd Font; with `glyphs: auto` this overrides the probe. */
+	nerdHint?: boolean;
+}
+
+/** Upstream defaults. */
+export const DEFAULT_OPTIONS: Options = {
+	activity: "reads and writes",
+	glyphs: "auto",
+	follow: "on",
+	start: "on",
+	column: "date",
+	hints: "on",
+	open: "",
+	edit: "",
+};

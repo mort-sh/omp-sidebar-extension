@@ -1,23 +1,110 @@
 /**
- * Example persisted settings: how many times the example command has been run. Stored as
- * JSON in omp's agent dir so they survive across sessions. Replace `Settings` with whatever
- * this extension actually needs to remember.
+ * Persisted settings: the eight upstream options (same allowed values and defaults), the pane `size` and the `launch`
+ * command template. Stored as tab-indented JSON in omp's agent dir; a missing, unreadable or malformed file falls back
+ * to defaults field by field.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
+import { DEFAULT_OPTIONS, type Options } from "./host";
 
-export interface Settings {
-	runCount: number;
+/** Fraction of the terminal window the pane takes. */
+export const SIZE_MIN = 0.1;
+export const SIZE_MAX = 0.6;
+export const DEFAULT_SIZE = 0.25;
+
+export interface Settings extends Omit<Options, "nerdHint"> {
+	/** Fraction of the window the pane takes, clamped to `SIZE_MIN`–`SIZE_MAX`. */
+	size: number;
+	/** `""` = auto-detect Windows Terminal / tmux / Zellij; else a command template with `{command}` and `{cwd}`. */
+	launch: string;
 }
 
-export const DEFAULT_SETTINGS: Settings = { runCount: 0 };
+export const DEFAULT_SETTINGS: Settings = {
+	activity: DEFAULT_OPTIONS.activity,
+	glyphs: DEFAULT_OPTIONS.glyphs,
+	follow: DEFAULT_OPTIONS.follow,
+	start: DEFAULT_OPTIONS.start,
+	column: DEFAULT_OPTIONS.column,
+	hints: DEFAULT_OPTIONS.hints,
+	open: DEFAULT_OPTIONS.open,
+	edit: DEFAULT_OPTIONS.edit,
+	size: DEFAULT_SIZE,
+	launch: "",
+};
+
+export type SettingKey = keyof Settings;
+
+/** Keys with a fixed set of values, in the order `/filetree-config` offers them. */
+export const ENUM_VALUES = {
+	activity: ["reads and writes", "writes", "reads", "none"],
+	glyphs: ["auto", "nerd", "plain"],
+	follow: ["on", "off"],
+	start: ["on", "off"],
+	column: ["date", "age", "size"],
+	hints: ["on", "off"],
+} as const;
+
+/** Keys taking free text (or a number for `size`). */
+export const FREE_KEYS = ["open", "edit", "launch", "size"] as const;
+
+export const SETTING_KEYS: SettingKey[] = [
+	"activity",
+	"glyphs",
+	"follow",
+	"start",
+	"column",
+	"hints",
+	"open",
+	"edit",
+	"size",
+	"launch",
+];
+
+/** One line per key for `/filetree-config` help. */
+export const SETTING_HELP: Record<SettingKey, string> = {
+	activity: "which Claude activity shimmers: reads and writes | writes | reads | none",
+	glyphs: "icon set: auto | nerd | plain",
+	follow: "the tree scrolls to what Claude touches: on | off",
+	start: "open the pane when a session starts: on | off",
+	column: "right column: date | age | size",
+	hints: "git-init hint line outside a repo: on | off",
+	open: 'what a double-click/Enter does with a file: "" (default app) | editor | preview | a command with {path}/{dir}',
+	edit: 'what `e` does in the preview: "" ($VISUAL/$EDITOR/vi in tmux) | a command with {path}/{line}',
+	size: `fraction of the window the pane takes (${SIZE_MIN}-${SIZE_MAX}, default ${DEFAULT_SIZE})`,
+	launch:
+		'pane launch command, "" = auto; template with {command} and {cwd}, e.g. wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}',
+};
+
+export function clampSize(size: number): number {
+	if (!Number.isFinite(size)) return DEFAULT_SIZE;
+	return Math.min(SIZE_MAX, Math.max(SIZE_MIN, size));
+}
 
 export function defaultSettingsPath(): string {
 	return path.join(getAgentDir(), "sidebar-extension.json");
 }
 
-/** Missing, unreadable, or malformed files fall back to defaults field by field. */
+const isEnum = <K extends keyof typeof ENUM_VALUES>(key: K, value: unknown): value is (typeof ENUM_VALUES)[K][number] =>
+	(ENUM_VALUES[key] as readonly unknown[]).includes(value);
+
+/** Per-field validation of untyped data (a parsed file or user input already split into fields). */
+export function normalizeSettings(data: Record<string, unknown>): Settings {
+	const d = DEFAULT_SETTINGS;
+	return {
+		activity: isEnum("activity", data.activity) ? data.activity : d.activity,
+		glyphs: isEnum("glyphs", data.glyphs) ? data.glyphs : d.glyphs,
+		follow: isEnum("follow", data.follow) ? data.follow : d.follow,
+		start: isEnum("start", data.start) ? data.start : d.start,
+		column: isEnum("column", data.column) ? data.column : d.column,
+		hints: isEnum("hints", data.hints) ? data.hints : d.hints,
+		open: typeof data.open === "string" ? data.open : d.open,
+		edit: typeof data.edit === "string" ? data.edit : d.edit,
+		size: typeof data.size === "number" ? clampSize(data.size) : d.size,
+		launch: typeof data.launch === "string" ? data.launch : d.launch,
+	};
+}
+
 export async function loadSettings(file = defaultSettingsPath()): Promise<Settings> {
 	let raw: unknown;
 	try {
@@ -25,16 +112,48 @@ export async function loadSettings(file = defaultSettingsPath()): Promise<Settin
 	} catch {
 		return { ...DEFAULT_SETTINGS };
 	}
-	const data = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-	return {
-		runCount:
-			typeof data.runCount === "number" && Number.isFinite(data.runCount)
-				? data.runCount
-				: DEFAULT_SETTINGS.runCount,
-	};
+	return normalizeSettings(
+		raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {},
+	);
 }
 
 export async function saveSettings(settings: Settings, file = defaultSettingsPath()): Promise<void> {
 	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, `${JSON.stringify(settings, null, "\t")}\n`, "utf8");
+	await fs.writeFile(file, `${JSON.stringify(normalizeSettings({ ...settings }), null, "\t")}\n`, "utf8");
+}
+
+export type SettingResult = { ok: true; settings: Settings } | { ok: false; error: string };
+
+/** Validate and apply one `key value` pair (the value is the raw text the user typed or picked). */
+export function setSetting(settings: Settings, key: string, raw: string): SettingResult {
+	if (!(SETTING_KEYS as string[]).includes(key))
+		return { ok: false, error: `Unknown setting "${key}". Keys: ${SETTING_KEYS.join(", ")}.` };
+	const k = key as SettingKey;
+	const value = raw.trim();
+	if (k === "size") {
+		const n = Number(value);
+		if (value === "" || !Number.isFinite(n))
+			return { ok: false, error: `size must be a number between ${SIZE_MIN} and ${SIZE_MAX}.` };
+		return { ok: true, settings: { ...settings, size: clampSize(n) } };
+	}
+	if (k === "open" || k === "edit" || k === "launch")
+		return { ok: true, settings: { ...settings, [k]: k === "edit" ? value : raw.trim() } };
+	const allowed = ENUM_VALUES[k] as readonly string[];
+	if (!allowed.includes(value)) return { ok: false, error: `${k} must be one of: ${allowed.join(" | ")}.` };
+	return { ok: true, settings: { ...settings, [k]: value } };
+}
+
+/** The pane's `Options` for these settings; `nerdHint` comes from the host theme's symbol preset. */
+export function toOptions(settings: Settings, nerdHint: boolean): Options {
+	return {
+		activity: settings.activity,
+		glyphs: settings.glyphs,
+		follow: settings.follow,
+		start: settings.start,
+		column: settings.column,
+		hints: settings.hints,
+		open: settings.open,
+		edit: settings.edit,
+		nerdHint,
+	};
 }

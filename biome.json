@@ -37,7 +37,32 @@
 		}
 	},
 	"files": {
-		"includes": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "!**/node_modules/**/*"]
+		"includes": [
+			"src/**/*.ts",
+			"test/**/*.ts",
+			"scripts/**/*.ts",
+			"!**/node_modules/**/*"
+		]
 	},
-	"assist": { "actions": { "source": { "organizeImports": "on" } } }
+	"assist": {
+		"actions": {
+			"source": {
+				"organizeImports": "on"
+			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": [
+				"src/open.ts"
+			],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noTemplateCurlyInString": "off"
+					}
+				}
+			}
+		}
+	]
 }

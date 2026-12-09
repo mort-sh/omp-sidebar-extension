@@ -1,0 +1,482 @@
+import { describe, expect, test } from "bun:test";
+import { ENTER } from "../src/pane/app";
+import { stripSgr } from "../src/pane/render";
+import { type Booted, boot, frameText, mouse, rowWith } from "./pane-harness";
+import { NERD, type World } from "./world";
+
+const root = "/w/proj";
+const small = (extra: Partial<World> = {}): World => ({
+	os: "linux",
+	env: { HOME: "/home/k" },
+	cwd: root,
+	top: "",
+	dirs: {
+		[root]: [
+			["sub", "dir"],
+			["a.txt", "file"],
+			["b.txt", "file"],
+		],
+		[`${root}/sub`]: [["x.txt", "file"]],
+	},
+	status: "",
+	numstat: "",
+	...extra,
+});
+const many = (n = 60): World => {
+	const names = Array.from({ length: n }, (_, i) => `file${String(i).padStart(2, "0")}.txt`);
+	return small({
+		dirs: { [root]: names.map(name => [name, "file"] as [string, "file"]) },
+		find: names.map(name => `${root}/${name}`).join("\0"),
+	});
+};
+
+const flush = (b: Booted) => b.clock.settle();
+const type = async (b: Booted, data: string) => {
+	b.term.send(data);
+	await flush(b);
+};
+const click = async (b: Booted, x: number, y: number, button = 0) => {
+	await type(b, mouse.down(x, y, button));
+	await type(b, mouse.up(x, y, button));
+};
+const clickRow = async (b: Booted, needle: string, button = 0) => click(b, 6, rowWith(b, needle), button);
+const cursorHidden = (b: Booted) => {
+	const all = b.term.writes.join("");
+	return all.lastIndexOf("\x1b[?25l") > all.lastIndexOf("\x1b[?25h");
+};
+
+describe("startup", () => {
+	test("hello enters the alternate screen, draws the first frame and answers ready", async () => {
+		const b = await boot(small());
+		expect(b.term.writes[0]).toBe(ENTER);
+		expect(b.term.alternate).toBe(true);
+		expect(b.term.modes.mouseTrackingMode).toBe("any");
+		expect(b.term.modes.bracketedPasteMode).toBe(true);
+		expect(b.term.modes.sendFocusMode).toBe(true);
+		const screen = await b.term.screen();
+		expect(screen[0]?.trimEnd().endsWith("X")).toBe(true);
+		expect(screen[1]).toContain("proj");
+		expect(screen.join("\n")).toContain("a.txt");
+		expect(b.transport.sent).toEqual([{ t: "ready" }]);
+	});
+
+	test("frames are written inside synchronized-output brackets and only changed lines are repainted", async () => {
+		const b = await boot(small());
+		const first = b.term.writes.at(-1) ?? "";
+		expect(first.startsWith("\x1b[?2026h")).toBe(true);
+		expect(first.endsWith("\x1b[?2026l")).toBe(true);
+		const before = b.term.writes.length;
+		await type(b, "j");
+		const delta = b.term.writes.slice(before).join("");
+		const rewritten = [...delta.matchAll(/\x1b\[(\d+);1H/g)].map(m => Number(m[1]));
+		expect(rewritten.length).toBeGreaterThan(0);
+		expect(rewritten.length).toBeLessThan(6);
+	});
+
+	test("nerdHint switches to Nerd Font glyphs", async () => {
+		expect(NERD.test((await (await boot(small())).term.screen()).join("\n"))).toBe(false);
+		const hinted = await boot(small(), { options: { nerdHint: true } });
+		expect(NERD.test((await hinted.term.screen()).join("\n"))).toBe(true);
+	});
+});
+
+describe("selection and opening", () => {
+	test("a click selects and emits `selected` once per change", async () => {
+		const b = await boot(small());
+		await clickRow(b, "a.txt");
+		expect(b.transport.of("selected")).toEqual([{ t: "selected", path: `${root}/a.txt` }]);
+		expect((await b.term.screen()).at(-1)).toContain("selected: a.txt");
+		await clickRow(b, "a.txt");
+		await clickRow(b, "b.txt");
+		expect(b.transport.of("selected").map(m => m.path)).toEqual([`${root}/a.txt`, `${root}/b.txt`]);
+		const unselect = frameText(b)[1]?.indexOf("⊘") ?? -1;
+		await click(b, unselect, 1);
+		expect(b.transport.of("selected").at(-1)).toEqual({ t: "selected", path: null });
+	});
+
+	test("a double click opens the file with the system opener", async () => {
+		const b = await boot(small());
+		await clickRow(b, "a.txt");
+		await clickRow(b, "a.txt");
+		expect(b.ran.some(a => a[0] === "sh" && a[2]?.includes("setsid -f -w") && a.at(-1) === `${root}/a.txt`)).toBe(
+			true,
+		);
+	});
+
+	test("a failing opener is reported as a toast message", async () => {
+		const b = await boot(small({ exits: { sh: [7, ""] } }));
+		await clickRow(b, "a.txt");
+		await clickRow(b, "a.txt");
+		expect(
+			b.transport
+				.of("toast")
+				.some(m => m.text.includes(`could not open ${root}/a.txt`) && m.text.includes("exit 7")),
+		).toBe(true);
+	});
+
+	test("right click copies the relative path, shift+right click the absolute one", async () => {
+		const b = await boot(small());
+		await clickRow(b, "a.txt", 2);
+		await clickRow(b, "a.txt", 6);
+		expect(b.host.copied).toEqual(["a.txt", `${root}/a.txt`]);
+	});
+
+	test("keys: k + l expands a folder, y copies the cursor's path", async () => {
+		const b = await boot(small());
+		await type(b, "k");
+		await type(b, "l");
+		expect(frameText(b).join("\n")).toContain("x.txt");
+		await type(b, "y");
+		expect(b.host.copied).toEqual(["sub"]);
+		await type(b, "H");
+		await type(b, "h");
+		expect(frameText(b).join("\n")).not.toContain("x.txt");
+	});
+});
+
+describe("tools and messages from omp", () => {
+	test("a read shimmers the file, animates on the 90 ms tick and stops when the flash ends", async () => {
+		const b = await boot(small());
+		b.transport.emit({ t: "toolStart", call: { id: "1", kind: "read", path: `${root}/b.txt` }, cwd: root });
+		b.transport.emit({ t: "toolEnd", id: "1", result: { isError: false }, cwd: root });
+		await flush(b);
+		const y = rowWith(b, "b.txt");
+		const raw = () => b.app.frame?.lines[y] as string;
+		const a = raw();
+		expect(new Set([...a.matchAll(/38;2;(\d+;\d+;\d+)/g)].map(m => m[1])).size).toBeGreaterThan(1);
+		await b.clock.advance(90);
+		const c = raw();
+		expect(stripSgr(c)).toBe(stripSgr(a));
+		expect(c).not.toBe(a);
+		await b.clock.advance(3000);
+		const still = raw();
+		await b.clock.advance(180);
+		expect(raw()).toBe(still);
+	});
+
+	test("a tool that throws marks its git activity failed in the footer", async () => {
+		const b = await boot(small({ top: root, status: "## main\0" }));
+		b.transport.emit({ t: "toolStart", call: { id: "g", kind: "shell", command: "git push" }, cwd: root });
+		await flush(b);
+		expect((await b.term.screen()).at(-1)).toContain("pushing…");
+		b.transport.emit({ t: "toolFailed", id: "g" });
+		await flush(b);
+		expect((await b.term.screen()).at(-1)).toContain("push failed");
+	});
+
+	test("/filetree is answered with a reply carrying the command id", async () => {
+		const b = await boot(small());
+		b.transport.emit({ t: "command", args: "", columns: 100, id: 7 });
+		b.transport.emit({ t: "command", args: "", columns: 150, id: 8 });
+		await flush(b);
+		const replies = b.transport.of("reply");
+		expect(replies[0]).toEqual({
+			t: "reply",
+			id: 7,
+			text: "filetree shows in the sidebar, which needs a terminal at least 110 columns wide. Widen it, then run /filetree.",
+		});
+		expect(replies[1]).toEqual({ t: "reply", id: 8, text: "File tree on /w/proj (follows the cwd)." });
+	});
+
+	test("cwd and restart messages move the tree", async () => {
+		const other = "/w/other";
+		const b = await boot(small({ dirs: { [root]: [["a.txt", "file"]], [other]: [["z.txt", "file"]] } }));
+		b.transport.emit({ t: "cwd", cwd: other });
+		await flush(b);
+		expect(frameText(b).join("\n")).toContain("z.txt");
+		b.w.cwd = root;
+		b.transport.emit({ t: "restart", source: "clear", cwd: root });
+		await flush(b);
+		expect(frameText(b).join("\n")).toContain("a.txt");
+	});
+
+	test("a light colour scheme message repaints with the light palette", async () => {
+		const b = await boot(small());
+		expect(b.app.frame?.lines[1]).toContain("38;2;91;155;213");
+		b.transport.emit({ t: "light", light: true });
+		await flush(b);
+		expect(b.app.frame?.lines[1]).toContain("38;2;30;58;138");
+	});
+
+	test("a prompt message is accepted and the selected file stays reported", async () => {
+		const b = await boot(small());
+		await clickRow(b, "a.txt");
+		b.transport.emit({ t: "prompt", text: "look at @b.txt", cwd: root });
+		await flush(b);
+		expect(b.transport.of("selected")).toHaveLength(1);
+		expect(b.app.ctl?.tree.cursor).toBe(`${root}/b.txt`);
+	});
+});
+
+describe("scrolling", () => {
+	test("the wheel scrolls three rows per notch", async () => {
+		const b = await boot(many());
+		expect(frameText(b)[5]).toContain("file00.txt");
+		await type(b, mouse.wheel(5, 10));
+		expect(frameText(b)[5]).toContain("file03.txt");
+		await type(b, mouse.wheel(5, 10));
+		expect(frameText(b)[5]).toContain("file06.txt");
+		await type(b, mouse.wheel(5, 10, false));
+		expect(frameText(b)[5]).toContain("file03.txt");
+	});
+
+	test("dragging the scrollbar follows the pointer and stops on release", async () => {
+		const b = await boot(many());
+		const last = b.term.columns - 1;
+		await type(b, mouse.down(last, 29));
+		expect(frameText(b)[5]).toContain("file35.txt");
+		await type(b, mouse.move(last, 5, 32));
+		expect(frameText(b)[5]).toContain("file00.txt");
+		await type(b, mouse.up(last, 5));
+		await type(b, mouse.move(last, 29, 35));
+		expect(frameText(b)[5]).toContain("file00.txt");
+	});
+
+	test("a click does not move the view", async () => {
+		const b = await boot(many());
+		await type(b, mouse.wheel(5, 10));
+		const first = frameText(b)[5];
+		await clickRow(b, "file10.txt");
+		expect(frameText(b)[5]).toBe(first);
+	});
+});
+
+describe("search", () => {
+	test("s focuses the search box, typing filters live, Backspace edits, Enter jumps and leaves the box", async () => {
+		const b = await boot(many());
+		await type(b, "s");
+		expect(cursorHidden(b)).toBe(false);
+		await b.term.screen();
+		expect([b.term.x.buffer.active.cursorX, b.term.x.buffer.active.cursorY]).toEqual([4, 3]);
+		await type(b, "e1");
+		expect((await b.term.screen())[3]).toContain("/ : e1");
+		expect(frameText(b)[5]).toContain("file10.txt");
+		expect(b.term.x.buffer.active.cursorX).toBe(6);
+		await type(b, "2");
+		await type(b, "\x7f");
+		expect(b.app.ctl?.tree.query).toBe("e1");
+		await type(b, "\x1b[D");
+		await type(b, "x");
+		expect(b.app.ctl?.tree.query).toBe("ex1");
+		await type(b, "\x1b[3~");
+		await type(b, "\x7f");
+		expect(b.app.ctl?.tree.query).toBe("e");
+		await type(b, "\r");
+		expect(b.app.ctl?.tree.query).toBe("");
+		expect(b.app.ctl?.tree.cursor).toBe(`${root}/file00.txt`);
+		expect(cursorHidden(b)).toBe(true);
+		expect(b.app.ui.focus).toBe("nav");
+	});
+
+	test("typing letters in the tree are keys, not search text; Escape leaves the box keeping the query", async () => {
+		const b = await boot(many());
+		await type(b, "ff");
+		expect(b.app.ctl?.tree.query).toBe("");
+		await click(b, 3, 3);
+		await type(b, "file0");
+		expect(b.app.ctl?.tree.query).toBe("file0");
+		await type(b, "\x1b");
+		expect(b.app.ui.focus).toBe("search");
+		await b.clock.advance(50);
+		expect(b.app.ui.focus).toBe("nav");
+		expect(b.app.ctl?.tree.query).toBe("file0");
+		expect(cursorHidden(b)).toBe(true);
+	});
+
+	test("an escape sequence split over chunks is not an Escape key", async () => {
+		const b = await boot(many());
+		await click(b, 3, 3);
+		await type(b, "ab");
+		await type(b, "\x1b");
+		await type(b, "[D");
+		await b.clock.advance(100);
+		expect(b.app.ui.focus).toBe("search");
+		expect(b.app.ui.caret).toBe(1);
+	});
+
+	test("bracketed paste inserts text with newlines folded; Ctrl+U clears; the clear button empties the query", async () => {
+		const b = await boot(many());
+		await type(b, "s");
+		await type(b, "\x1b[200~fi\nle\x1b[201~");
+		expect(b.app.ctl?.tree.query).toBe("fi le");
+		await type(b, "\x15");
+		expect(b.app.ctl?.tree.query).toBe("");
+		await type(b, "file2");
+		const x = frameText(b)[3]?.indexOf("×") ?? -1;
+		expect(x).toBeGreaterThan(0);
+		await click(b, x, 3);
+		expect(b.app.ctl?.tree.query).toBe("");
+		expect(frameText(b)[3]).not.toContain("×");
+	});
+
+	test("clicking the tree while searching returns the focus to the tree", async () => {
+		const b = await boot(many());
+		await click(b, 3, 3);
+		expect(b.app.ui.focus).toBe("search");
+		await clickRow(b, "file03.txt");
+		expect(b.app.ui.focus).toBe("nav");
+	});
+});
+
+describe("hover and header", () => {
+	test("hovering a header button shows what it does and leaving removes it", async () => {
+		const b = await boot(small());
+		const x = frameText(b)[1]?.indexOf("↻") ?? -1;
+		await type(b, mouse.move(x, 1));
+		expect((await b.term.screen())[1]).toContain("reload tree and git");
+		await type(b, mouse.move(3, 8));
+		expect((await b.term.screen())[1]).not.toContain("reload tree and git");
+	});
+
+	test("header buttons act: hidden toggles dotfiles, size swaps the column", async () => {
+		const b = await boot(
+			small({
+				dirs: {
+					[root]: [
+						[".env", "file"],
+						["a.txt", "file"],
+					],
+				},
+			}),
+		);
+		expect(frameText(b).join("\n")).toContain(".env");
+		await click(b, frameText(b)[1]?.indexOf("◉") ?? 0, 1);
+		expect(frameText(b).join("\n")).not.toContain(".env");
+		await click(b, frameText(b)[1]?.indexOf("Σ") ?? 0, 1);
+		expect(frameText(b).join("\n")).toContain(" 1 B");
+	});
+
+	test("hover highlights the row under the pointer; the active row wins", async () => {
+		const b = await boot(small());
+		await type(b, mouse.move(6, rowWith(b, "b.txt")));
+		expect(b.app.frame?.lines[rowWith(b, "b.txt")]).toContain("48;2;59;61;65");
+		await clickRow(b, "b.txt");
+		expect(b.app.frame?.lines[rowWith(b, "b.txt")]).toContain("48;2;107;114;128");
+	});
+
+	test("terminal focus out dims the active row; focus in syncs the tree", async () => {
+		const b = await boot(small());
+		await clickRow(b, "a.txt");
+		await type(b, "\x1b[O");
+		expect(b.app.ui.paneFocused).toBe(false);
+		expect(b.app.frame?.lines[rowWith(b, "a.txt")]).toContain("48;2;59;61;65");
+		await type(b, "\x1b[I");
+		expect(b.app.ui.paneFocused).toBe(true);
+		expect(b.app.frame?.lines[rowWith(b, "a.txt")]).toContain("48;2;107;114;128");
+	});
+
+	test("without fine pointer support the rows ignore the mouse but buttons still work", async () => {
+		const b = await boot(small({ env: { HOME: "/home/k", HERDR_ENV: "1" } }));
+		expect(b.app.ctl?.pointer).toBe(false);
+		await clickRow(b, "a.txt");
+		expect(b.transport.of("selected")).toEqual([]);
+		await click(b, frameText(b)[1]?.indexOf("⊟") ?? 0, 1);
+		expect(b.app.ctl?.tree.expanded).toEqual([]);
+	});
+});
+
+describe("preview", () => {
+	const doc = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join("\n");
+	const world = () => small({ dirs: { [root]: [["a.ts", "file"]] }, files: { [`${root}/a.ts`]: doc } });
+
+	test("Enter-less: a double click previews, j scrolls, h goes back to the tree", async () => {
+		const b = await boot(world(), { options: { open: "preview" } });
+		await clickRow(b, "a.ts");
+		await clickRow(b, "a.ts");
+		let screen = frameText(b);
+		expect(screen[1]).toContain("h: ← files a.ts");
+		expect(screen[3]).toMatch(/^ ?1 line 1/);
+		await type(b, "j");
+		await type(b, "j");
+		screen = frameText(b);
+		expect(screen[3]).toMatch(/^ ?3 line 3/);
+		await type(b, "f");
+		expect(frameText(b)[3]).not.toMatch(/^ ?3 line 3/);
+		await type(b, "h");
+		await b.clock.advance(100);
+		expect(frameText(b).join("\n")).toContain("a.ts");
+		expect(frameText(b)[1]).not.toContain("files");
+	});
+
+	test("the back button and the external button are clickable", async () => {
+		const b = await boot(world(), { options: { open: "preview" } });
+		await clickRow(b, "a.ts");
+		await clickRow(b, "a.ts");
+		await click(b, b.term.columns - 1, 1);
+		expect(b.ran.some(a => a.at(-1) === `${root}/a.ts` && a[0] === "sh")).toBe(true);
+		await click(b, 2, 1);
+		expect(frameText(b)[1]).not.toContain("files");
+	});
+});
+
+describe("closing and resizing", () => {
+	test("the X button tells omp, restores the terminal completely and exits", async () => {
+		const b = await boot(small());
+		await click(b, b.term.columns - 2, 0);
+		expect(b.transport.of("closed")).toHaveLength(1);
+		expect(b.app.isClosed).toBe(true);
+		await b.term.screen();
+		expect(b.term.alternate).toBe(false);
+		expect(b.term.modes.mouseTrackingMode).toBe("none");
+		expect(b.term.modes.bracketedPasteMode).toBe(false);
+		expect(b.term.modes.sendFocusMode).toBe(false);
+		expect(b.term.disposed).toBe(true);
+		expect(b.transport.closed).toBe(true);
+		expect(b.exit()).toBe(0);
+		expect(cursorHidden(b)).toBe(false);
+		const written = b.term.writes.length;
+		await type(b, "j");
+		expect(b.term.writes.length).toBe(written);
+	});
+
+	test("Ctrl+C closes like the X button", async () => {
+		const b = await boot(small());
+		await type(b, "\x03");
+		expect(b.transport.of("closed")).toHaveLength(1);
+		await b.term.screen();
+		expect(b.term.alternate).toBe(false);
+	});
+
+	test("bye and a dropped connection close without a `closed` message", async () => {
+		const bye = await boot(small());
+		bye.transport.emit({ t: "bye" });
+		await flush(bye);
+		expect(bye.app.isClosed).toBe(true);
+		expect(bye.transport.of("closed")).toEqual([]);
+		await bye.term.screen();
+		expect(bye.term.alternate).toBe(false);
+		const gone = await boot(small());
+		gone.transport.disconnect();
+		await flush(gone);
+		expect(gone.app.isClosed).toBe(true);
+		expect(gone.transport.of("closed")).toEqual([]);
+		await gone.term.screen();
+		expect(gone.term.alternate).toBe(false);
+	});
+
+	test("a resize reflows at once and reports the width once it settles", async () => {
+		const b = await boot(small(), { ompColumns: 120 });
+		b.term.resize(30, 20);
+		await flush(b);
+		const screen = await b.term.screen();
+		expect(screen).toHaveLength(20);
+		expect(screen[0]?.trimEnd().endsWith("X")).toBe(true);
+		expect(Math.max(...screen.map(l => Bun.stringWidth(l)))).toBeLessThanOrEqual(30);
+		expect(b.transport.of("width")).toEqual([]);
+		await b.clock.advance(100);
+		b.term.resize(32, 20);
+		await b.clock.advance(100);
+		expect(b.transport.of("width")).toEqual([]);
+		await b.clock.advance(100);
+		expect(b.transport.of("width")).toEqual([{ t: "width", columns: 32, of: 120 }]);
+	});
+
+	test("messages sent before the pane is ready to draw are processed in order", async () => {
+		const b = await boot(small());
+		b.transport.emit({ t: "toolStart", call: { id: "1", kind: "read", path: `${root}/b.txt` }, cwd: root });
+		b.transport.emit({ t: "toolEnd", id: "1", result: { isError: false }, cwd: root });
+		b.transport.emit({ t: "focus" });
+		await flush(b);
+		expect(b.app.ctl?.tree.flashOn).toBe(true);
+	});
+});

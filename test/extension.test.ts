@@ -1,0 +1,383 @@
+import { afterEach, expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { Bridge, BridgeEvents } from "../src/bridge";
+import { createExtension, type Deps, NARROW_TEXT, NO_HOST_TEXT, selectionSentence } from "../src/extension";
+import type { OmpMessage, PaneMessage } from "../src/protocol";
+import { loadSettings } from "../src/settings";
+
+type Handler = (event: any, ctx: any) => unknown;
+
+interface Rig {
+	handlers: Map<string, Handler>;
+	commands: Map<string, any>;
+	sent: OmpMessage[];
+	notes: string[];
+	spawned: string[][];
+	opened: any[];
+	events: BridgeEvents[];
+	closed: number;
+	deps: Deps;
+	settingsFile: string;
+	ctx(kind?: "main" | "sub"): any;
+	emit(name: string, event: any, ctx?: any): Promise<any>;
+	pane(m: PaneMessage): void;
+	selectAnswers: string[];
+	inputAnswers: string[];
+}
+
+const dirs: string[] = [];
+afterEach(async () => {
+	for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true });
+});
+
+async function rig(over: Partial<Deps> = {}): Promise<Rig> {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ft-ext-"));
+	dirs.push(dir);
+	const r = {
+		handlers: new Map<string, Handler>(),
+		commands: new Map<string, any>(),
+		sent: [] as OmpMessage[],
+		notes: [] as string[],
+		spawned: [] as string[][],
+		opened: [] as any[],
+		events: [] as BridgeEvents[],
+		closed: 0,
+		selectAnswers: [] as string[],
+		inputAnswers: [] as string[],
+		settingsFile: path.join(dir, "sidebar-extension.json"),
+	} as unknown as Rig;
+	const deps: Deps = {
+		env: { WT_SESSION: "x", LOCALAPPDATA: "C:\\L" },
+		platform: "win32",
+		columns: () => 140,
+		mainTs: "/ext/main.ts",
+		settingsFile: r.settingsFile,
+		bun: () => "bun",
+		async startBridge(events) {
+			r.events.push(events);
+			await Bun.sleep(5); // the bridge is not assigned until it listens: widens the open race
+			const bridge: Bridge = {
+				address: "pipe",
+				token: "tok",
+				ready: true,
+				connected: true,
+				send: m => void r.sent.push(m),
+				close: async () => void r.closed++,
+			};
+			return bridge;
+		},
+		spawn: async argv => {
+			r.spawned.push(argv);
+			return { ok: true };
+		},
+		exists: async f => f.endsWith("exists.ts"),
+		onThemeChange: () => () => {},
+		connectTimeout: 60_000,
+		saveDelay: 5,
+		...over,
+	};
+	r.deps = deps;
+	const shared = {
+		bridge: null,
+		opening: null,
+		settings: null,
+		selected: null,
+		lastCwd: "",
+		inflight: new Map(),
+		replies: new Map(),
+		nextReply: 1,
+		bunWarned: false,
+		unsubTheme: null,
+		ctx: null,
+		saveTimer: null,
+		connectTimer: null,
+		generation: 0,
+	};
+	createExtension(
+		deps,
+		shared as any,
+	)({
+		on: (name: string, h: Handler) => void r.handlers.set(name, h),
+		registerCommand: (name: string, c: unknown) => void r.commands.set(name, c),
+	} as never);
+	r.ctx = (kind = "main") => ({
+		// Subagent sessions are initialised without a mode, so omp reports "print" (runtime-init.ts:62-67).
+		mode: kind === "sub" ? "print" : "tui",
+		cwd: "C:/w",
+		agent: { kind },
+		sessionManager: { getSessionId: () => "sess" },
+		setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+		clearTimer: (t: any) => clearTimeout(t),
+		ui: {
+			notify: (t: string) => void r.notes.push(t),
+			theme: { dark: true, symbols: { preset: "nerd" } },
+			select: async () => r.selectAnswers.shift(),
+			input: async () => r.inputAnswers.shift(),
+			openTerminal: async (req: unknown) => {
+				r.opened.push(req);
+				return { id: "%1" };
+			},
+		},
+	});
+	r.emit = async (name, event, ctx = r.ctx()) => r.handlers.get(name)?.(event, ctx);
+	r.pane = m => r.events.at(-1)?.onMessage(m);
+	return r;
+}
+
+test("session_start launches the pane without focus and sends hello", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	expect(r.spawned).toHaveLength(1);
+	expect(r.spawned[0]?.slice(-3)).toEqual([";", "move-focus", "left"]);
+	expect(r.sent[0]).toMatchObject({ t: "hello", cwd: "C:/w", sessionId: "sess", light: false, columns: 140 });
+	expect((r.sent[0] as any).options.nerdHint).toBe(true);
+});
+
+test("start off, narrow terminals and unsupported terminals stay silent", async () => {
+	for (const over of [{ columns: () => 100 }, { env: {} }] as Partial<Deps>[]) {
+		const r = await rig(over);
+		await r.emit("session_start", {});
+		expect(r.spawned).toHaveLength(0);
+		expect(r.notes).toEqual([]);
+	}
+	const r = await rig();
+	await fs.writeFile(r.settingsFile, JSON.stringify({ start: "off" }));
+	await r.emit("session_start", {});
+	expect(r.spawned).toHaveLength(0);
+});
+
+test("tool events reach the pane in order, with subagents forwarded and denied calls failed", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.sent.length = 0;
+	const sub = r.ctx("sub");
+	await r.emit("tool_call", { toolCallId: "a", toolName: "read", input: { path: "src/x.ts:1-5" } });
+	await r.emit("tool_call", { toolCallId: "b", toolName: "bash", input: { command: "ls" } }, sub);
+	await r.emit("tool_result", {
+		toolCallId: "a",
+		toolName: "read",
+		input: {},
+		content: [],
+		details: undefined,
+		isError: false,
+	});
+	await r.emit("tool_call", { toolCallId: "d", toolName: "write", input: { path: "n.ts", content: "" } });
+	await r.emit("tool_execution_end", { toolCallId: "d", toolName: "write", result: {}, isError: true });
+	await r.emit("tool_execution_end", { toolCallId: "a", toolName: "read", result: {}, isError: false });
+	expect(
+		r.sent.map(m =>
+			m.t === "toolStart"
+				? `start ${m.call.id}`
+				: m.t === "toolEnd"
+					? `end ${m.id}`
+					: m.t === "toolFailed"
+						? `fail ${m.id}`
+						: m.t,
+		),
+	).toEqual(["start a", "start b", "end a", "start d", "fail d"]);
+	expect(r.sent[0]).toMatchObject({ call: { kind: "read", path: "C:/w/src/x.ts" }, cwd: "C:/w" });
+});
+
+test("a changed cwd is announced before the tool start", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.sent.length = 0;
+	const ctx = { ...r.ctx(), cwd: "C:/other" };
+	await r.emit("tool_call", { toolCallId: "a", toolName: "glob", input: {} }, ctx);
+	expect(r.sent.map(m => m.t)).toEqual(["cwd", "toolStart"]);
+});
+
+test("before_agent_start sends the prompt and adds the selection sentence only for an existing file", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.sent.length = 0;
+	expect(await r.emit("before_agent_start", { reason: "prompt", prompt: "fix it" })).toBeUndefined();
+	expect(r.sent[0]).toEqual({ t: "prompt", text: "fix it", cwd: "C:/w" });
+	r.pane({ t: "selected", path: "C:/w/gone.ts" });
+	expect(await r.emit("before_agent_start", { reason: "prompt", prompt: "p" })).toBeUndefined();
+	r.pane({ t: "selected", path: "C:/w/exists.ts" });
+	const out = await r.emit("before_agent_start", { reason: "prompt", prompt: "p" });
+	expect(out).toEqual({
+		message: {
+			customType: "com.mort-sh.filetree.selection",
+			content:
+				'The user has this file selected in the file tree; "this" or "it" in the prompt likely refers to it: C:/w/exists.ts',
+			display: false,
+		},
+	});
+	expect(out.message.content).toBe(selectionSentence("C:/w/exists.ts"));
+	expect(await r.emit("before_agent_start", { reason: "revive", prompt: "p" })).toBeUndefined();
+});
+
+test("session lifecycle events become restart messages", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.sent.length = 0;
+	await r.emit("session_switch", { reason: "new" });
+	await r.emit("session_switch", { reason: "resume" });
+	await r.emit("session_clear", {});
+	await r.emit("session_branch", { reason: "fork" });
+	expect(r.sent.map(m => (m.t === "restart" ? m.source : m.t))).toEqual(["clear", "resume", "clear", "fork"]);
+});
+
+test("/filetree refuses without a pane host and on narrow terminals", async () => {
+	const none = await rig({ env: {} });
+	await none.commands.get("filetree").handler("", none.ctx());
+	expect(none.notes).toEqual([NO_HOST_TEXT]);
+	const narrow = await rig({ columns: () => 109 });
+	await narrow.commands.get("filetree").handler("", narrow.ctx());
+	expect(narrow.notes).toEqual([NARROW_TEXT]);
+});
+
+test("/filetree opens the pane with focus, sends the command and shows the reply", async () => {
+	const r = await rig();
+	const done = r.commands.get("filetree").handler("src", r.ctx());
+	await Bun.sleep(20);
+	const cmd = r.sent.find(m => m.t === "command");
+	expect(cmd).toMatchObject({ t: "command", args: "src", columns: 140 });
+	expect(r.spawned[0]).not.toContain(";");
+	r.pane({ t: "reply", id: (cmd as any).id, text: "File tree on ~/src." });
+	await done;
+	expect(r.notes).toEqual(["File tree on ~/src."]);
+});
+
+test("tmux uses omp's openTerminal", async () => {
+	const r = await rig({ env: { TMUX: "1" }, platform: "linux" });
+	await r.emit("session_start", {});
+	expect(r.opened[0]).toMatchObject({ multiplexer: "tmux", placement: "pane", focus: false });
+	expect(r.spawned[0]?.slice(0, 3)).toEqual(["tmux", "resize-pane", "-t"]);
+});
+
+test("/filetree-config persists a value and restarts a running pane", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	await r.commands.get("filetree-config").handler("glyphs plain", r.ctx());
+	expect((await loadSettings(r.settingsFile)).glyphs).toBe("plain");
+	expect(r.closed).toBe(1);
+	expect(r.spawned).toHaveLength(2);
+	expect(r.sent.filter(m => m.t === "hello")).toHaveLength(2);
+	await r.commands.get("filetree-config").handler("glyphs nope", r.ctx());
+	expect(r.notes.at(-1)).toContain("glyphs must be one of");
+	r.selectAnswers.push("size: 0.25");
+	r.inputAnswers.push("0.4");
+	await r.commands.get("filetree-config").handler("", r.ctx());
+	expect((await loadSettings(r.settingsFile)).size).toBe(0.4);
+	const completions = r.commands.get("filetree-config").getArgumentCompletions("gl");
+	expect(completions).toEqual([{ label: "glyphs", value: "glyphs" }]);
+	expect(
+		r.commands
+			.get("filetree-config")
+			.getArgumentCompletions("glyphs n")
+			.map((c: any) => c.value),
+	).toEqual(["glyphs nerd"]);
+});
+
+test("the pane's width is remembered as a clamped fraction and saved", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.pane({ t: "width", columns: 70, of: 140 });
+	r.pane({ t: "width", columns: 30, of: 0 });
+	await Bun.sleep(60);
+	expect((await loadSettings(r.settingsFile)).size).toBe(0.5);
+});
+
+test("toast notifies; closed lets /filetree reopen; shutdown says bye", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.pane({ t: "toast", text: "hi" });
+	expect(r.notes).toEqual(["hi"]);
+	r.pane({ t: "closed" });
+	await Bun.sleep(10);
+	expect(r.closed).toBe(1);
+	const open = r.commands.get("filetree").handler("", r.ctx());
+	await Bun.sleep(20);
+	expect(r.spawned).toHaveLength(2);
+	r.pane({ t: "reply", id: 1, text: "ok" });
+	await open;
+	await r.emit("session_shutdown", {});
+	expect(r.closed).toBe(2);
+});
+
+test("subagent sessions do not open or close the pane", async () => {
+	const r = await rig();
+	await r.emit("session_start", {}, r.ctx("sub"));
+	expect(r.spawned).toHaveLength(0);
+	await r.emit("session_start", {});
+	await r.emit("session_shutdown", {}, r.ctx("sub"));
+	expect(r.closed).toBe(0);
+});
+
+test("a missing bun is reported once and the pane stays closed", async () => {
+	const r = await rig({ bun: () => null });
+	await r.emit("session_start", {});
+	await r.emit("session_start", {});
+	expect(r.notes.filter(n => n.includes("bun"))).toHaveLength(1);
+	await r.commands.get("filetree").handler("", r.ctx());
+	expect(r.notes.filter(n => n.includes("bun"))).toHaveLength(2);
+	expect(r.spawned).toHaveLength(0);
+});
+
+test("a throwing pane callback never escapes", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	const ctx = r.ctx();
+	ctx.ui.notify = () => {
+		throw new Error("boom");
+	};
+	await r.emit("session_start", {}, ctx);
+	expect(() => r.pane({ t: "toast", text: "x" })).not.toThrow();
+});
+
+test("concurrent opens (session_start and an early /filetree) launch one pane", async () => {
+	const r = await rig();
+	const start = r.emit("session_start", {});
+	const command = r.commands.get("filetree").handler("", r.ctx());
+	await Bun.sleep(30);
+	const cmd = r.sent.find(m => m.t === "command");
+	r.pane({ t: "reply", id: (cmd as any).id, text: "ok" });
+	await Promise.all([start, command]);
+	expect(r.spawned).toHaveLength(1);
+	expect(r.events).toHaveLength(1);
+	expect(r.sent.filter(m => m.t === "hello")).toHaveLength(1);
+	expect(r.sent.some(m => m.t === "focus")).toBe(true);
+});
+
+test("/filetree shows nothing when the pane goes away before it answers", async () => {
+	const r = await rig();
+	const done = r.commands.get("filetree").handler("", r.ctx());
+	await Bun.sleep(30);
+	r.pane({ t: "closed" });
+	await done;
+	expect(r.notes).toEqual([]);
+});
+
+test("session_clear and session_branch refresh the context used by later callbacks", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	const fresh = r.ctx();
+	fresh.ui.notify = (t: string) => void r.notes.push(`fresh:${t}`);
+	await r.emit("session_clear", {}, fresh);
+	r.pane({ t: "toast", text: "a" });
+	const fresher = r.ctx();
+	fresher.ui.notify = (t: string) => void r.notes.push(`fresher:${t}`);
+	await r.emit("session_branch", { reason: "fork" }, fresher);
+	r.pane({ t: "toast", text: "b" });
+	expect(r.notes).toEqual(["fresh:a", "fresher:b"]);
+});
+
+test("subagent sessions report mode print and still forward their tool events", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.sent.length = 0;
+	const sub = r.ctx("sub");
+	expect(sub.mode).toBe("print");
+	await r.emit("tool_call", { toolCallId: "s1", toolName: "read", input: { path: "deep.ts" } }, sub);
+	await r.emit(
+		"tool_result",
+		{ toolCallId: "s1", toolName: "read", input: {}, content: [], details: undefined, isError: false },
+		sub,
+	);
+	expect(r.sent.map(m => m.t)).toEqual(["toolStart", "toolEnd"]);
+});

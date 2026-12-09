@@ -1,63 +1,574 @@
 /**
- * Sidebar Extension — example extension; replace the example tool/command/hook below with
- * real behavior.
+ * File Tree Sidebar: omp 19 extensions cannot draw a sidebar, so the file tree runs as a separate pane program
+ * (`src/pane/main.ts`) in a terminal split pane (Windows Terminal, tmux, Zellij or a user `launch` command). This
+ * module launches it, feeds it omp's tool activity over a local socket (`bridge.ts`) and relays its answers.
  *
- * Registers:
- * - `greet` tool — same greeting, callable by the LLM
- * - `/greet` slash command — send a greeting into the conversation
- * - `session_start` hook — notify once per session and bump the persisted run count
+ * One bridge + pane per omp process, owned by the main agent's session. Subagent sessions (same process) load this
+ * extension too; they only forward their tool events. All state therefore lives in one object on `globalThis`.
+ * Subagent sessions report `ctx.mode === "print"` (the executor initialises their runner without a mode), so tool
+ * events are forwarded whenever a bridge exists, whatever the mode. Every callback that can run outside a dispatched handler is wrapped so a throw never reaches omp.
  */
-import type { Static } from "@oh-my-pi/pi-ai";
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { renderGreeting } from "./render";
-import { loadSettings, type Settings, saveSettings } from "./settings";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import {
+	type ExtensionAPI,
+	type ExtensionCommandContext,
+	type ExtensionContext,
+	onThemeChange,
+	unwrapHashlineHeaderPath,
+} from "@oh-my-pi/pi-coding-agent";
+import { type Bridge, startBridge } from "./bridge";
+import type { ToolCall } from "./controller";
+import {
+	customArgv,
+	detectPaneHost,
+	type Env,
+	findBun,
+	paneCommand,
+	tmuxRequest,
+	tmuxResizeArgv,
+	wtArgv,
+	wtExePath,
+	zellijRequest,
+} from "./launch";
+import type { OmpMessage, PaneMessage } from "./protocol";
+import {
+	clampSize,
+	defaultSettingsPath,
+	ENUM_VALUES,
+	loadSettings,
+	SETTING_HELP,
+	SETTING_KEYS,
+	type Settings,
+	saveSettings,
+	setSetting,
+	toOptions,
+} from "./settings";
+import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
-export default function sidebarExtension(pi: ExtensionAPI): void {
-	pi.setLabel("Sidebar Extension");
-	const z = pi.zod;
+/** Minimum omp terminal width for the sidebar (upstream's rule). */
+export const MIN_COLUMNS = 110;
+export const NO_HOST_TEXT =
+	'filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij (or a "launch" command in /filetree-config).';
+export const NARROW_TEXT =
+	"filetree shows in the sidebar, which needs a terminal at least 110 columns wide. Widen it, then run /filetree.";
+export const NO_BUN_TEXT = "filetree needs bun on PATH to run its pane; it was not found.";
+export const SELECTION_TYPE = "com.mort-sh.filetree.selection";
 
-	let settings: Settings = { runCount: 0 };
+/** Byte-identical to upstream's sentence. */
+export const selectionSentence = (file: string): string =>
+	`The user has this file selected in the file tree; "this" or "it" in the prompt likely refers to it: ${file}`;
 
-	pi.on("session_start", async (_event, ctx) => {
-		settings = await loadSettings();
-		ctx.ui.notify(`sidebar-extension loaded (run #${settings.runCount})`, "info");
-	});
+type Level = "info" | "warning" | "error";
 
-	const greetParams = z.object({ name: z.string().describe("Who to greet") });
-
-	pi.registerTool({
-		name: "greet",
-		label: "Greet",
-		description: "Return a greeting for the given name.",
-		parameters: greetParams,
-		loadMode: "discoverable",
-		approval: "read",
-		async execute(_toolCallId, params: Static<typeof greetParams>, _signal, _onUpdate, _ctx) {
-			settings = { runCount: settings.runCount + 1 };
-			await saveSettings(settings);
-			return {
-				content: [{ type: "text", text: `Hello, ${params.name}! (run #${settings.runCount})` }],
-				details: { name: params.name, runCount: settings.runCount },
-			};
-		},
-	});
-
-	pi.registerCommand("greet", {
-		description: "Send a greeting into the conversation",
-		handler: async (args, ctx) => {
-			const name = args.trim() || "there";
-			settings = { runCount: settings.runCount + 1 };
-			await saveSettings(settings);
-			pi.sendMessage(
-				{
-					customType: "sidebar-extension",
-					content: `Hello, ${name}! (run #${settings.runCount})`,
-					display: true,
-					attribution: "user",
-				},
-				{ triggerTurn: false },
-			);
-			ctx.ui.notify(renderGreeting(name, settings.runCount, ctx.ui.theme), "info");
-		},
-	});
+/** Everything the glue needs from the outside world; tests inject fakes. */
+export interface Deps {
+	env: Env;
+	platform: NodeJS.Platform;
+	columns(): number;
+	/** Absolute path of the pane entry point. */
+	mainTs: string;
+	settingsFile: string;
+	bun(): string | null;
+	startBridge: typeof startBridge;
+	/** Start a detached process without a shell (Windows Terminal / custom launch). */
+	spawn(argv: string[], cwd: string): Promise<{ ok: true } | { ok: false; error: string }>;
+	exists(file: string): Promise<boolean>;
+	onThemeChange(listener: () => void): () => void;
+	/** Milliseconds a launched pane may take to connect. */
+	connectTimeout: number;
+	/** Debounce for saving the remembered pane width. */
+	saveDelay: number;
 }
+
+export const defaultDeps = (): Deps => ({
+	env: process.env,
+	platform: process.platform,
+	columns: () => process.stdout.columns ?? 0,
+	mainTs: path.join(import.meta.dir, "pane", "main.ts"),
+	settingsFile: defaultSettingsPath(),
+	bun: () => findBun(),
+	startBridge,
+	async spawn(argv, cwd) {
+		try {
+			const proc = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+			proc.unref();
+			return { ok: true };
+		} catch (e) {
+			return { ok: false, error: e instanceof Error ? e.message : String(e) };
+		}
+	},
+	exists: async file => {
+		try {
+			await fs.access(file);
+			return true;
+		} catch {
+			return false;
+		}
+	},
+	onThemeChange: listener => onThemeChange(() => listener()),
+	connectTimeout: 20_000,
+	saveDelay: 800,
+});
+
+interface Shared {
+	bridge: Bridge | null;
+	/** The open that is in flight (the bridge is assigned only after it starts listening). */
+	opening: Promise<string | null> | null;
+	settings: Settings | null;
+	selected: string | null;
+	lastCwd: string;
+	inflight: Map<string, ToolCall[]>;
+	replies: Map<number, (text: string) => void>;
+	nextReply: number;
+	bunWarned: boolean;
+	unsubTheme: (() => void) | null;
+	/** Latest main-session context; refreshed on every main dispatch. */
+	ctx: ExtensionContext | null;
+	saveTimer: unknown;
+	connectTimer: unknown;
+	generation: number;
+}
+
+const newShared = (): Shared => ({
+	bridge: null,
+	opening: null,
+	settings: null,
+	selected: null,
+	lastCwd: "",
+	inflight: new Map(),
+	replies: new Map(),
+	nextReply: 1,
+	bunWarned: false,
+	unsubTheme: null,
+	ctx: null,
+	saveTimer: null,
+	connectTimer: null,
+	generation: 0,
+});
+
+const SHARED_KEY = Symbol.for("com.mort-sh.filetree.shared");
+const globalShared = (): Shared => {
+	const g = globalThis as unknown as Record<symbol, Shared | undefined>;
+	let s = g[SHARED_KEY];
+	if (!s) {
+		s = newShared();
+		g[SHARED_KEY] = s;
+	}
+	return s;
+};
+
+/** Contain anything a callback throws (sync or async). */
+function safe<A extends unknown[]>(fn: (...args: A) => unknown): (...args: A) => void {
+	return (...args) => {
+		try {
+			const r = fn(...args);
+			if (r instanceof Promise) r.catch(() => {});
+		} catch {}
+	};
+}
+
+const RESTART_SOURCE = { new: "clear", resume: "resume", fork: "fork" } as const;
+
+export function createExtension(deps: Deps = defaultDeps(), shared: Shared = globalShared()) {
+	const mapOpts = (): MapOptions => ({ win: deps.platform === "win32", unwrap: unwrapHashlineHeaderPath });
+
+	const notify = (text: string, level: Level = "info") => {
+		try {
+			shared.ctx?.ui.notify(text, level);
+		} catch {}
+	};
+
+	const settingsOf = async (): Promise<Settings> => {
+		shared.settings ??= await loadSettings(deps.settingsFile);
+		return shared.settings;
+	};
+
+	const send = (msg: OmpMessage) => {
+		try {
+			shared.bridge?.send(msg);
+		} catch {}
+	};
+
+	const sendCwd = (cwd: string) => {
+		if (cwd && cwd !== shared.lastCwd) {
+			shared.lastCwd = cwd;
+			send({ t: "cwd", cwd });
+		}
+	};
+
+	const clearTimers = (ctx: ExtensionContext | null) => {
+		for (const key of ["saveTimer", "connectTimer"] as const) {
+			if (shared[key] !== null) {
+				try {
+					ctx?.clearTimer(shared[key] as never);
+				} catch {}
+				shared[key] = null;
+			}
+		}
+	};
+
+	const dropBridge = async () => {
+		const bridge = shared.bridge;
+		shared.bridge = null;
+		shared.selected = null;
+		shared.inflight.clear();
+		for (const resolve of shared.replies.values()) resolve("");
+		shared.replies.clear();
+		if (shared.connectTimer !== null) {
+			try {
+				shared.ctx?.clearTimer(shared.connectTimer as never);
+			} catch {}
+			shared.connectTimer = null;
+		}
+		if (bridge) await bridge.close().catch(() => {});
+	};
+
+	const saveSoon = () => {
+		const ctx = shared.ctx;
+		if (!ctx) return;
+		if (shared.saveTimer !== null) ctx.clearTimer(shared.saveTimer as never);
+		shared.saveTimer = ctx.setTimeout(
+			safe(async () => {
+				shared.saveTimer = null;
+				if (shared.settings) await saveSettings(shared.settings, deps.settingsFile);
+			}),
+			deps.saveDelay,
+		);
+	};
+
+	const onPane = (generation: number) =>
+		safe((m: PaneMessage) => {
+			if (generation !== shared.generation) return;
+			switch (m.t) {
+				case "selected":
+					shared.selected = m.path;
+					break;
+				case "toast":
+					notify(m.text);
+					break;
+				case "reply": {
+					const resolve = shared.replies.get(m.id);
+					if (resolve) {
+						shared.replies.delete(m.id);
+						resolve(m.text);
+					} else notify(m.text);
+					break;
+				}
+				case "width":
+					if (m.of > 0 && m.columns > 0 && shared.settings) {
+						const size = clampSize(m.columns / m.of);
+						if (Math.abs(size - shared.settings.size) >= 0.005) {
+							shared.settings = { ...shared.settings, size };
+							saveSoon();
+						}
+					}
+					break;
+				case "closed":
+					void dropBridge();
+					break;
+			}
+		});
+
+	type Launched = { ok: true } | { ok: false; error: string };
+
+	/** Start the pane process next to omp. `bridge` is already listening. */
+	const launch = async (
+		ctx: ExtensionContext,
+		settings: Settings,
+		bridge: Bridge,
+		focus: boolean,
+	): Promise<Launched> => {
+		const bun = deps.bun();
+		if (!bun) return { ok: false, error: NO_BUN_TEXT };
+		const command = paneCommand({ bun, mainTs: deps.mainTs, address: bridge.address, token: bridge.token });
+		const cwd = path.resolve(ctx.cwd);
+		if (settings.launch.trim()) {
+			const argv = customArgv(settings.launch, command, cwd);
+			if (!argv) return { ok: false, error: "the launch command is empty" };
+			return deps.spawn(argv, cwd);
+		}
+		const host = detectPaneHost(deps.env, deps.platform);
+		if (host === "wt") {
+			const wtPath = wtExePath(deps.env);
+			if (!wtPath) return { ok: false, error: "LOCALAPPDATA is not set, cannot find wt.exe" };
+			return deps.spawn(wtArgv({ wtPath, size: settings.size, title: "File Tree", cwd, command, focus }), cwd);
+		}
+		if (host === "tmux" || host === "zellij") {
+			if (!ctx.ui.openTerminal) return { ok: false, error: "this omp cannot open a terminal pane" };
+			const request =
+				host === "tmux" ? tmuxRequest({ command, cwd, focus }) : zellijRequest({ command, cwd, focus });
+			try {
+				const result = await ctx.ui.openTerminal(request);
+				if (host === "tmux" && result?.id) {
+					const columns = deps.columns();
+					if (columns > 0) await deps.spawn(tmuxResizeArgv(result.id, columns, settings.size), cwd);
+				}
+				return { ok: true };
+			} catch (e) {
+				return { ok: false, error: e instanceof Error ? e.message : String(e) };
+			}
+		}
+		return { ok: false, error: NO_HOST_TEXT };
+	};
+
+	/** True when a pane could be started here at all. */
+	const hasHost = (settings: Settings) =>
+		settings.launch.trim() !== "" || detectPaneHost(deps.env, deps.platform) !== null;
+
+	const startPane = async (ctx: ExtensionContext, focus: boolean): Promise<string | null> => {
+		const settings = await settingsOf();
+		const generation = ++shared.generation;
+		const sessionId = ctx.sessionManager.getSessionId();
+		let bridge: Bridge;
+		try {
+			bridge = await deps.startBridge(
+				{
+					onMessage: onPane(generation),
+					onDisconnect: safe(() => {
+						if (generation === shared.generation) void dropBridge();
+					}),
+					onConnect: safe(() => {
+						if (generation !== shared.generation) return;
+						if (shared.connectTimer !== null) {
+							shared.ctx?.clearTimer(shared.connectTimer as never);
+							shared.connectTimer = null;
+						}
+					}),
+				},
+				{ sessionId },
+			);
+		} catch (e) {
+			return `filetree could not open its socket: ${e instanceof Error ? e.message : String(e)}`;
+		}
+		shared.bridge = bridge;
+		shared.lastCwd = ctx.cwd;
+		bridge.send({
+			t: "hello",
+			options: toOptions(settings, ctx.ui.theme.symbols.preset === "nerd"),
+			cwd: ctx.cwd,
+			sessionId,
+			light: !ctx.ui.theme.dark,
+			columns: deps.columns(),
+		});
+		const launched = await launch(ctx, settings, bridge, focus);
+		if (!launched.ok) {
+			if (generation === shared.generation) await dropBridge();
+			return launched.error;
+		}
+		shared.connectTimer = ctx.setTimeout(
+			safe(() => {
+				shared.connectTimer = null;
+				if (generation === shared.generation && shared.bridge && !shared.bridge.connected) {
+					void dropBridge();
+					notify("filetree: the pane did not start. Run /filetree to try again.", "warning");
+				}
+			}),
+			deps.connectTimeout,
+		);
+		return null;
+	};
+
+	/**
+	 * Open the pane (no-op when one is running). Concurrent callers share one in-flight open.
+	 * Resolves to an error text, or null on success.
+	 */
+	const openPane = (ctx: ExtensionContext, focus: boolean): Promise<string | null> => {
+		if (shared.bridge) return Promise.resolve(null);
+		shared.opening ??= startPane(ctx, focus).finally(() => {
+			shared.opening = null;
+		});
+		return shared.opening;
+	};
+
+	const restartPane = async (ctx: ExtensionContext) => {
+		if (!shared.bridge) return;
+		await dropBridge();
+		const err = await openPane(ctx, false);
+		if (err) notify(err, "warning");
+	};
+
+	const filetreeCommand = async (args: string, ctx: ExtensionCommandContext) => {
+		shared.ctx = ctx;
+		const settings = await settingsOf();
+		if (!hasHost(settings)) return notify(NO_HOST_TEXT, "warning");
+		if (deps.columns() < MIN_COLUMNS) return notify(NARROW_TEXT, "warning");
+		const fresh = !shared.bridge && !shared.opening;
+		const err = await openPane(ctx, true);
+		if (err) return notify(err, "error");
+		const bridge = shared.bridge as Bridge | null;
+		if (!bridge) return;
+		if (!fresh) send({ t: "focus" });
+		const id = shared.nextReply++;
+		const { promise: text, resolve } = Promise.withResolvers<string>();
+		shared.replies.set(id, resolve);
+		send({ t: "command", args: args.trim(), columns: deps.columns(), id });
+		const reply = await text;
+		// An empty reply means the pane went away before answering.
+		if (reply) notify(reply);
+	};
+
+	const settingValues = (key: string): string[] =>
+		key in ENUM_VALUES ? [...(ENUM_VALUES[key as keyof typeof ENUM_VALUES] as readonly string[])] : [];
+
+	const configCommand = async (args: string, ctx: ExtensionCommandContext) => {
+		shared.ctx = ctx;
+		let settings = await settingsOf();
+		const trimmed = args.trim();
+		let key: string | undefined;
+		let value: string | undefined;
+		if (trimmed) {
+			const space = trimmed.search(/\s/);
+			key = space < 0 ? trimmed : trimmed.slice(0, space);
+			value = space < 0 ? undefined : trimmed.slice(space + 1).trim();
+		} else {
+			key = await ctx.ui.select(
+				"filetree setting",
+				SETTING_KEYS.map(k => `${k}: ${JSON.stringify(settings[k])}`),
+			);
+			key = key?.split(":")[0];
+		}
+		if (!key) return;
+		if (!(SETTING_KEYS as string[]).includes(key))
+			return notify(`Unknown setting "${key}". Keys: ${SETTING_KEYS.join(", ")}`, "error");
+		if (value === undefined) {
+			const options = settingValues(key);
+			value =
+				options.length > 0
+					? await ctx.ui.select(`${key}: ${SETTING_HELP[key as keyof Settings]}`, options)
+					: await ctx.ui.input(
+							`${key}: ${SETTING_HELP[key as keyof Settings]}`,
+							String(settings[key as keyof Settings]),
+						);
+			if (value === undefined) return;
+		}
+		const result = setSetting(settings, key, value);
+		if (!result.ok) return notify(result.error, "error");
+		settings = result.settings;
+		shared.settings = settings;
+		await saveSettings(settings, deps.settingsFile);
+		notify(`filetree ${key} = ${JSON.stringify(settings[key as keyof Settings])}`);
+		await restartPane(ctx);
+	};
+
+	return function sidebarExtension(pi: ExtensionAPI): void {
+		const isMain = (ctx: ExtensionContext) => ctx.agent?.kind !== "sub";
+		const active = (ctx: ExtensionContext) => ctx.mode === "tui";
+
+		pi.on("session_start", async (_event, ctx) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			const settings = await settingsOf();
+			shared.unsubTheme?.();
+			shared.unsubTheme = deps.onThemeChange(
+				safe(() => {
+					const c = shared.ctx;
+					if (c && shared.bridge) send({ t: "light", light: !c.ui.theme.dark });
+				}),
+			);
+			if (settings.start !== "on" || deps.columns() < MIN_COLUMNS || !hasHost(settings) || shared.bridge) return;
+			const err = await openPane(ctx, false);
+			if (err && !(err === NO_BUN_TEXT && shared.bunWarned)) {
+				shared.bunWarned ||= err === NO_BUN_TEXT;
+				notify(err, "warning");
+			}
+		});
+
+		pi.on("tool_call", (event, ctx) => {
+			if (!shared.bridge) return;
+			try {
+				const calls = mapToolCall(event, ctx.cwd, mapOpts());
+				if (calls.length === 0) return;
+				shared.inflight.set(event.toolCallId, calls);
+				if (isMain(ctx)) sendCwd(ctx.cwd);
+				for (const call of calls) send({ t: "toolStart", call, cwd: ctx.cwd });
+			} catch {}
+		});
+
+		pi.on("tool_result", (event, ctx) => {
+			if (!shared.bridge) return;
+			try {
+				const started = shared.inflight.get(event.toolCallId) ?? [];
+				shared.inflight.delete(event.toolCallId);
+				for (const m of mapToolResult(event, ctx.cwd, started, mapOpts())) {
+					if (m.call) send({ t: "toolStart", call: m.call, cwd: ctx.cwd });
+					send({ t: "toolEnd", id: m.id, result: m.result, cwd: ctx.cwd });
+				}
+			} catch {}
+		});
+
+		// A denied, blocked or throwing call produces no `tool_result`, only `tool_execution_end`
+		// (pi-agent-core agent-loop.ts emitToolResult). Whatever is still in flight then failed.
+		pi.on("tool_execution_end", event => {
+			if (!shared.bridge) return;
+			const calls = shared.inflight.get(event.toolCallId);
+			if (!calls) return;
+			shared.inflight.delete(event.toolCallId);
+			for (const call of calls) send({ t: "toolFailed", id: call.id });
+		});
+
+		pi.on("before_agent_start", async (event, ctx) => {
+			if (!active(ctx) || !isMain(ctx) || event.reason !== "prompt" || !shared.bridge) return;
+			shared.ctx = ctx;
+			send({ t: "prompt", text: event.prompt, cwd: ctx.cwd });
+			const file = shared.selected;
+			if (!file || !(await deps.exists(file))) return;
+			return { message: { customType: SELECTION_TYPE, content: selectionSentence(file), display: false } };
+		});
+
+		pi.on("session_switch", (event, ctx) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			send({ t: "restart", source: RESTART_SOURCE[event.reason], cwd: ctx.cwd });
+		});
+		pi.on("session_clear", (_event, ctx) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			send({ t: "restart", source: "clear", cwd: ctx.cwd });
+		});
+		pi.on("session_branch", (_event, ctx) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			send({ t: "restart", source: "fork", cwd: ctx.cwd });
+		});
+
+		pi.on("session_shutdown", async (_event, ctx) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.unsubTheme?.();
+			shared.unsubTheme = null;
+			const pendingSave = shared.saveTimer !== null;
+			clearTimers(ctx);
+			if (pendingSave && shared.settings) await saveSettings(shared.settings, deps.settingsFile).catch(() => {});
+			await dropBridge();
+			shared.ctx = null;
+		});
+
+		pi.registerCommand("filetree", {
+			description: "Show the file tree; args: [path] (no path = cwd)",
+			handler: async (args, ctx) => {
+				if (!active(ctx)) return;
+				await filetreeCommand(args, ctx);
+			},
+		});
+
+		pi.registerCommand("filetree-config", {
+			description: "Configure the file tree sidebar; args: [key] [value]",
+			getArgumentCompletions: prefix => {
+				const [first = "", ...rest] = prefix.split(/\s+/);
+				if (rest.length === 0) {
+					const keys = SETTING_KEYS.filter(k => k.startsWith(first));
+					return keys.length ? keys.map(k => ({ label: k, value: k })) : null;
+				}
+				const typed = rest.join(" ");
+				const values = settingValues(first).filter(v => v.startsWith(typed));
+				return values.length ? values.map(v => ({ label: v, value: `${first} ${v}` })) : null;
+			},
+			handler: async (args, ctx) => {
+				if (!active(ctx)) return;
+				await configCommand(args, ctx);
+			},
+		});
+	};
+}
+
+export default createExtension();

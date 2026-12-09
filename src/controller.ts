@@ -1,0 +1,1688 @@
+// Ported from data-goblin/claude-code-filetree v0.2.26 (MIT, Copyright (c) 2026 Kurt Buhler).
+// Host-agnostic port of hooks/register.tsx: all state and behaviour, no rendering (see view.ts).
+import {
+	ACTIVITY_TTL_MS,
+	AGE_TICK_MS,
+	BRANCH_ROW,
+	DOUBLE_MS,
+	FIND_LIMIT,
+	FLASH_MS,
+	FONT_SCRIPT,
+	HOME_PRUNE,
+	MIN_COLUMNS,
+	NO_REPO_DEPTH,
+	PREVIEW_CHARS,
+	PREVIEW_LINE,
+	PRUNE,
+	READ_REVEAL_LIMIT,
+	SEARCH_REVEAL_LIMIT,
+	SIZE_JOBS,
+	SIZE_TIMEOUT_MS,
+	SIZE_WALK_LIMIT,
+	THEME_FILE,
+	THEME_POLL_MS,
+} from "./constants";
+import type { Host, Options, RunResult, Timer } from "./host";
+import { LINUX_LAUNCH, openCommand, openWithCommand, tmuxOpenCommand } from "./open";
+import { dirname, inside, isAbsolute, join, posix, relative, resolve, useDrives } from "./paths";
+import { chainOf, type GitAction, gitActions, readOnly, readTargets } from "./shell";
+import {
+	type Activity,
+	ancestorsOf,
+	type Change,
+	DEFAULT_THEME,
+	dropBelow,
+	type Entry,
+	emptyTree,
+	type FileNode,
+	type FileTree,
+	formatSize,
+	mapper,
+	type PaneTheme,
+	parseGit,
+	parseNumstat,
+	parseTheme,
+	replaceChildren,
+	rollCounts,
+	rollUp,
+	toNodes,
+	underAny,
+	visibleRows,
+} from "./tree";
+
+/** A tool call as the host reports it before it runs. `id` joins it with {@link ToolResult} later. */
+export type ToolCall =
+	/** Bash / PowerShell */
+	| { id: string; kind: "shell"; command: string }
+	/** Edit / Write / NotebookEdit: a file the tool changes. */
+	| { id: string; kind: "write"; path: string }
+	/** Read */
+	| { id: string; kind: "read"; path: string }
+	/** Grep / Glob: file names come with the result. */
+	| { id: string; kind: "search" };
+
+/** What the host's shell tool knows about git (upstream `BuiltinToolResults['Bash']['gitOperation']`). */
+export type GitOperation = {
+	commit?: { sha?: string };
+	push?: unknown;
+	branch?: { action?: string };
+	pr?: { action?: string };
+};
+
+/** A tool call's outcome. Absent optional fields mean "not reported". */
+export type ToolResult = {
+	isError: boolean;
+	/** The call was refused (permission) and did not run. */
+	denied?: boolean;
+	/** Shell: captured standard output. */
+	stdout?: string;
+	/** Search tools: matched file names (absolute or relative to the cwd). */
+	filenames?: string[];
+	/** Shell: set when the command was started in the background; its end arrives in prompt text. */
+	backgroundTaskId?: string;
+	gitOperation?: GitOperation;
+	/** The host classified the call as read-only. */
+	isReadOnly?: boolean;
+};
+
+type Pending = { actions: GitAction[]; ids: number[]; command: string; head: string };
+type Since = { ms: number; mark: string; os: "linux" | "darwin" | "win32" };
+type Job = { actions: GitAction[]; since: Since; initRepo: boolean; readOnly: boolean };
+type Background = { p: Pending | null; job: Job; reads: string[] };
+type Outcome = { state: "done" | "failed"; label: string; detail: string };
+type InFlight = { call: ToolCall; cwd: string; pending: Pending | null; since: Since; job: Job | null };
+
+const PROOF: Record<string, (op: GitOperation) => boolean> = {
+	push: op => Boolean(op.push),
+	merge: op => op.branch?.action === "merged",
+	rebase: op => op.branch?.action === "rebased",
+	"pr create": op => op.pr?.action === "created",
+	"pr merge": op => op.pr?.action === "merged",
+	"pr comment": op => op.pr?.action === "commented",
+};
+
+/** Preview text window and bookkeeping (upstream `previewed`). */
+export type Previewed = { path: string; text: string; note: string };
+
+/** Window of a previewed text (see {@link previewLines}). */
+export function previewLines(
+	text: string,
+	top: number,
+	rows: number,
+	markdown: boolean,
+): { text: string; top: number } {
+	const lines = text.split("\n");
+	const from = Math.max(0, Math.min(top, lines.length - 1));
+	let shown = lines.slice(from, from + rows);
+	if (markdown) {
+		// Reopen a code fence the window starts inside, so the rest is not read as prose.
+		let fence = "";
+		let opener = "";
+		for (const line of lines.slice(0, from)) {
+			const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+			if (!m) continue;
+			const mark = m[1] ?? "";
+			if (!fence) {
+				fence = mark;
+				opener = line.trimStart();
+			} else if (mark[0] === fence[0] && mark.length >= fence.length && !(m[2] ?? "").trim()) fence = "";
+		}
+		if (fence) shown = [opener, ...shown];
+	}
+	return { text: shown.join("\n"), top: from };
+}
+
+function fitSerialized(lines: string[], max: number): string[] {
+	let size = 0;
+	for (let i = 0; i < lines.length; i++) {
+		size += JSON.stringify(lines[i]).length;
+		if (size > max) return lines.slice(0, i);
+	}
+	return lines;
+}
+
+function taskEnds(text: string): [string, string][] {
+	return [...text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)].flatMap(m => {
+		const id = /<task-id>([^<]*)<\/task-id>/.exec(m[1] ?? "")?.[1]?.trim();
+		const status = /<status>([^<]*)<\/status>/.exec(m[1] ?? "")?.[1]?.trim();
+		return id && status ? [[id, status] as [string, string]] : [];
+	});
+}
+
+function failAll(p: Pending): Outcome[] {
+	return p.actions.map(a => ({ state: "failed", label: `${a.verb} failed`, detail: "" }));
+}
+
+function proven(p: Pending | null, results: Outcome[]): GitAction[] {
+	return p ? p.actions.filter((_, i) => results[i]?.state !== "failed") : [];
+}
+
+function pruneArgsFor(broadRoot: boolean, ignored: string[] = []): string[] {
+	const names = broadRoot ? [...PRUNE, ...HOME_PRUNE] : PRUNE;
+	return [
+		"(",
+		...names.flatMap((name, i) => (i === 0 ? ["-name", name] : ["-o", "-name", name])),
+		...ignored.flatMap(p => ["-o", "-path", p]),
+		")",
+		"-prune",
+		"-o",
+	];
+}
+
+function rootOfDisk(root: string): boolean {
+	return root === "/" || /^[A-Za-z]:\/$/.test(root);
+}
+
+/**
+ * The whole behaviour of the file-tree pane, driven by a {@link Host}. State lives in instance fields; every
+ * mutation calls `host.invalidate()`. The renderer reads the public fields through `view()`.
+ *
+ * Entry points by upstream event:
+ * - `session.start` → {@link sessionStart}; `classic.SessionStart` → {@link sessionRestart};
+ *   `classic.CwdChanged` → {@link cwdChanged}; `classic.FileChanged` (via `host.watch`) → {@link fileChanged}
+ * - `command.run filetree` → {@link command}; `prompt.submit` → {@link promptSubmit}; `prompt.attachment` →
+ *   {@link promptAttachment}; `config.set theme` → {@link themeChanged}
+ * - `tool.call` → {@link toolStart} + {@link toolEnd} / {@link toolFailed}
+ * - `ui.message`/`ui.focus`/`ui.scroll` → the pane methods (`pressHeader`, `headerHover`, `rows*`, `search*`,
+ *   `navButton`, `previewButton`, `paneFocused`, `scroll`)
+ */
+export class FileTreeController {
+	// --- upstream plugin state (types/index.d.ts PluginState) ---
+	tree: FileTree = emptyTree("");
+	theme: PaneTheme = DEFAULT_THEME;
+	activity: Activity[] = [];
+
+	// --- upstream module-level variables (register.tsx:76-123), view-facing ones are public ---
+	themeMtime: number | null = null;
+	lightTerminal = false;
+	noNerd = false;
+	inTmux = false;
+	previewLine = 1;
+	previewed: Previewed | null = null;
+	previewRows = 20;
+	/** Follow the session cwd (upstream `follow`; not the `follow` option, see `followClaude`). */
+	follow = true;
+	hovered = "";
+	viewport = { from: 0, max: 0 };
+	home = "";
+	pointer = true;
+	showAge: boolean;
+	showHints: boolean;
+	showReads: boolean;
+	showWrites: boolean;
+	followClaude: boolean;
+	readonly editWithSetting: string;
+	private openWithSetting: string;
+	private sizeDefault: boolean;
+	private noDock: boolean;
+	private blink: Timer | null = null;
+	private themePoll: Timer | null = null;
+	private ageTick: Timer | null = null;
+	private generation = 0;
+	private lastPress = { key: "", at: 0 };
+	private scanning: Promise<void> | null = null;
+	private scanJobs: Job[] = [];
+	private gitRun: Promise<void> | null = null;
+	private gitNext: Promise<void> | null = null;
+	private queuedReads: string[] = [];
+	private searchIndex: { root: string; paths: Promise<string[]> } | null = null;
+	private activityId = 0;
+	private lastSync = 0;
+	private dirty: { root: string; files: Record<string, Change> } = { root: "", files: {} };
+	private markId = 0;
+	private listSeq = 0;
+	private lastRoot = "";
+	private sizeEpoch = 0;
+	private sizeActive = 0;
+	private sizeQueue: string[] = [];
+	private sizing = new Set<string>();
+	private listLatest = new Map<string, number>();
+	private unreadable = new Set<string>();
+	private background = new Map<string, Background>();
+	private inflight = new Map<string, InFlight>();
+	private timers = new Set<Timer>();
+	private unwatch: (() => void) | null = null;
+	private previewLoading: string | null = null;
+	private disposed = false;
+
+	constructor(
+		readonly host: Host,
+		readonly options: Options,
+	) {
+		this.showReads = options.activity.includes("reads");
+		this.showWrites = options.activity.includes("writes");
+		this.followClaude = options.follow !== "off";
+		this.sizeDefault = options.column === "size";
+		this.showAge = options.column === "age";
+		this.showHints = options.hints !== "off";
+		this.openWithSetting = typeof options.open === "string" ? options.open : "";
+		this.editWithSetting = typeof options.edit === "string" ? options.edit.trim() : "";
+		this.noDock = options.start === "off";
+	}
+
+	// ---------------------------------------------------------------- view-facing helpers
+
+	/** True when the plain Unicode glyph set is in use (upstream `unicode`; no `desktop` branch here). */
+	get unicode(): boolean {
+		const g = this.options.glyphs;
+		// Host difference: `nerdHint` (the host already has a Nerd Font) overrides the probe when glyphs is auto.
+		return g === "plain" || (g === "auto" && this.options.nerdHint !== true && this.noNerd);
+	}
+
+	/** Light palette in use: no Omarchy theme loaded and the host is light. */
+	get light(): boolean {
+		return !this.themeMtime && this.lightTerminal;
+	}
+
+	shortPath(path: string): string {
+		return this.home && inside(this.home, path) ? `~${path.slice(this.home.length)}` : path;
+	}
+
+	/** Start loading the preview of `path` unless it is loaded or loading; invalidates when done. */
+	ensurePreview(path: string): void {
+		if (this.previewed?.path === path || this.previewLoading === path) return;
+		this.previewLoading = path;
+		void this.loadPreview(path).finally(() => {
+			if (this.previewLoading === path) this.previewLoading = null;
+			this.host.invalidate();
+		});
+	}
+
+	/** Queue size jobs for directories (view calls this for visible rows when sizes are shown). */
+	wantSizes(dirs: string[]): void {
+		for (const dir of dirs) if (!this.sizing.has(dir) && !this.sizeQueue.includes(dir)) this.sizeQueue.push(dir);
+		this.pumpSizes();
+	}
+
+	/** Header button hover state changed (upstream `{over}` message from the header button client). */
+	headerHover(id: string, over: boolean): void {
+		if (over || this.hovered === id) {
+			this.hovered = over ? id : "";
+			this.host.invalidate();
+		}
+	}
+
+	// ---------------------------------------------------------------- state plumbing
+
+	private patch(fn: (t: FileTree) => Partial<FileTree>): void {
+		this.tree = { ...this.tree, ...fn(this.tree) };
+		this.host.invalidate();
+	}
+
+	private setActivities(fn: (list: Activity[]) => Activity[]): void {
+		this.activity = fn(this.activity).slice(-6);
+		this.host.invalidate();
+	}
+
+	private after(ms: number, fn: () => void): Timer {
+		const timer: Timer = this.host.after(ms, () => {
+			this.timers.delete(timer);
+			if (!this.disposed) fn();
+		});
+		this.timers.add(timer);
+		return timer;
+	}
+
+	private cwdOf(): string {
+		return posix(this.host.cwd());
+	}
+
+	/** Cancel every timer and watch; the controller is unusable afterwards. */
+	dispose(): void {
+		this.disposed = true;
+		this.blink?.cancel();
+		this.blink = null;
+		this.themePoll?.cancel();
+		this.themePoll = null;
+		this.ageTick?.cancel();
+		this.ageTick = null;
+		for (const t of this.timers) t.cancel();
+		this.timers.clear();
+		this.unwatch?.();
+		this.unwatch = null;
+	}
+
+	// ---------------------------------------------------------------- listing
+
+	private async exists(path: string): Promise<boolean> {
+		try {
+			await this.host.stat(path);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	private async list(dir: string): Promise<FileNode[] | null> {
+		try {
+			const entries = await this.host.list(dir);
+			const resolved: Entry[] = await Promise.all(
+				entries.map(async (e): Promise<Entry> => {
+					if (!e.isLink) return { name: e.name, kind: e.kind, mtimeMs: e.mtimeMs, size: e.size, isLink: false };
+					try {
+						const target = await this.host.stat(join(dir, e.name));
+						return target.kind === "dir"
+							? { name: e.name, kind: "dir", mtimeMs: target.mtimeMs, size: 0, isLink: false }
+							: { name: e.name, kind: "file", mtimeMs: target.mtimeMs, size: target.size, isLink: true };
+					} catch {
+						return { name: e.name, kind: "other", mtimeMs: 0, size: 0, isLink: true };
+					}
+				}),
+			);
+			this.unreadable.delete(dir);
+			return toNodes(dir, resolved);
+		} catch (err) {
+			if (!(await this.exists(dir))) return [];
+			if (!this.unreadable.has(dir)) {
+				this.unreadable.add(dir);
+				this.host.toast(
+					`could not list ${this.shortPath(dir)}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+			return null;
+		}
+	}
+
+	private async loadDirs(dirs: string[]): Promise<Map<string, FileNode[]>> {
+		const root = this.tree.root;
+		const seq = ++this.listSeq;
+		for (const dir of dirs) this.listLatest.set(dir, seq);
+		const results = await Promise.all(dirs.map(async dir => [dir, await this.list(dir)] as const));
+		const listed = new Map<string, FileNode[]>();
+		for (const [dir, kids] of results) {
+			if (this.listLatest.get(dir) !== seq) continue;
+			this.listLatest.delete(dir);
+			if (kids) listed.set(dir, kids);
+		}
+		this.patch(t => (t.root === root ? { nodes: replaceChildren(t.nodes, listed) } : {}));
+		return listed;
+	}
+
+	// ---------------------------------------------------------------- git
+
+	private git(cwd: string, args: string[], timeoutMs = 20_000): Promise<RunResult> {
+		return this.host.run(["git", "--no-optional-locks", "-C", cwd, ...args], {
+			timeoutMs,
+			env: { GIT_OPTIONAL_LOCKS: "0" },
+		});
+	}
+
+	private async detectRepo(): Promise<void> {
+		const t = this.tree;
+		if (!t.root) return;
+		let top = "";
+		let prefix = "";
+		try {
+			const run = await this.git(t.root, ["rev-parse", "--show-prefix", "--show-toplevel"], 5_000);
+			const [p = "", tl = ""] = run.exitCode === 0 ? run.stdout.split("\n") : [];
+			prefix = p.trim();
+			top = tl.trim();
+		} catch {
+			top = "";
+		}
+		this.patch(cur => (cur.root === t.root ? { top, prefix } : {}));
+	}
+
+	private async readGit(): Promise<void> {
+		const t = this.tree;
+		if (!t.root || !t.top) return;
+		const root = t.root;
+		try {
+			const status = await this.git(root, [
+				"status",
+				"--porcelain=v1",
+				"-b",
+				"-z",
+				"--ignored=traditional",
+				"--untracked-files=normal",
+				"--",
+				".",
+			]);
+			if (status.exitCode !== 0) return;
+			const parsed = parseGit(status.stdout, root, t.prefix);
+			const diff: Record<string, [number, number]> = {};
+			const head = await this.git(root, ["diff", "HEAD", "--numstat", "-z", "--", "."]);
+			if (head.exitCode === 0) parseNumstat(head.stdout, root, t.prefix, diff);
+			const files = { ...parsed.files };
+			if (parsed.untrackedDirs.length) {
+				const others = await this.git(root, [
+					"ls-files",
+					"-o",
+					"--exclude-standard",
+					"-z",
+					"--",
+					...parsed.untrackedDirs.map(d => d.slice(root.length + 1) || "."),
+				]);
+				if (others.exitCode === 0)
+					for (const rel of others.stdout.split("\0").filter(Boolean)) files[join(root, rel)] = "new";
+			}
+			for (const path of Object.keys(diff)) if (files[path] === "new") delete diff[path];
+			this.dirty = { root, files };
+			this.patch(cur =>
+				cur.root === root
+					? {
+							git: parsed.git,
+							ignored: parsed.ignored,
+							untrackedDirs: parsed.untrackedDirs,
+							branch: parsed.branch,
+							counts: rollCounts(files, root),
+							diff: rollUp(diff, root),
+						}
+					: {},
+			);
+		} catch {
+			return;
+		}
+	}
+
+	/** Single-flight git refresh with one coalesced trailing run. */
+	private refreshGit(): Promise<void> {
+		if (!this.gitRun) {
+			this.gitRun = this.readGit().finally(() => {
+				this.gitRun = null;
+			});
+			return this.gitRun;
+		}
+		const rerun = () => {
+			this.gitNext = null;
+			return this.refreshGit();
+		};
+		this.gitNext ??= this.gitRun.then(rerun, rerun);
+		return this.gitNext;
+	}
+
+	/** Replace the tree by an empty one rooted at `root` (keeps the hidden and size toggles) and load it. */
+	async reset(root: string, focus = false): Promise<void> {
+		const prev = this.tree;
+		this.generation += 1;
+		this.blink?.cancel();
+		this.blink = null;
+		this.lastRoot = root;
+		this.searchIndex = null;
+		this.sizeEpoch += 1;
+		this.sizeQueue = [];
+		this.tree = {
+			...emptyTree(root),
+			showHidden: prev.showHidden,
+			showSize: prev.root ? prev.showSize : this.sizeDefault,
+		};
+		this.host.invalidate();
+		const title = `Files: ${root.split("/").pop() || root}`;
+		if (focus) await this.host.openPane({ title, focus: true });
+		else if (!this.noDock) await this.host.openPane({ title });
+		await this.loadDirs([root]);
+		await this.detectRepo();
+		await this.refreshGit();
+	}
+
+	private async revealPaths(paths: string[]): Promise<void> {
+		const tried = new Set<string>();
+		for (let pass = 0; pass < 32; pass++) {
+			const t = this.tree;
+			const loaded = new Set(t.nodes.filter(n => n.loaded).map(n => n.id));
+			if (t.nodes.some(n => n.parent === t.root)) loaded.add(t.root);
+			const need = new Set<string>();
+			for (const p of paths) {
+				for (const dir of [t.root, ...ancestorsOf(p, t.root).reverse()]) {
+					if (!loaded.has(dir)) {
+						if (!tried.has(dir)) need.add(dir);
+						break;
+					}
+				}
+			}
+			if (need.size === 0) return;
+			for (const dir of need) tried.add(dir);
+			await this.loadDirs([...need]);
+		}
+	}
+
+	private broad(root: string): boolean {
+		return root === this.home || root === "/" || /^[A-Za-z]:\/$/.test(root);
+	}
+
+	private pruneArgs(root: string, ignored: string[] = []): string[] {
+		return pruneArgsFor(this.broad(root), ignored);
+	}
+
+	private async newer(paths: string[], sinceMs: number): Promise<string[]> {
+		const stats = await Promise.all(
+			paths.map(async p => {
+				try {
+					return (await this.host.stat(p)).mtimeMs > sinceMs ? p : "";
+				} catch {
+					return "";
+				}
+			}),
+		);
+		return stats.filter(Boolean);
+	}
+
+	private async changedSince(root: string, since: Since, depth: number, ignored: string[] = []): Promise<string[]> {
+		if (rootOfDisk(root)) return [];
+		const test = since.mark ? ["-newer", since.mark] : ["-newermt", `@${(since.ms / 1000).toFixed(3)}`];
+		try {
+			const run = await this.host.run(
+				[
+					"find",
+					"-H",
+					root,
+					"-xdev",
+					...(depth ? ["-maxdepth", String(depth)] : []),
+					...this.pruneArgs(root, ignored.filter(p => inside(root, p)).slice(0, 40)),
+					...test,
+					"-print0",
+				],
+				{ timeoutMs: 8_000 },
+			);
+			return run.stdout.split("\0").filter(p => p && p !== root);
+		} catch {
+			return [];
+		}
+	}
+
+	private async changedInRepo(
+		root: string,
+		since: Since,
+		before: Record<string, Change>,
+		ignored: string[],
+	): Promise<{ hits: string[]; gone: string[] }> {
+		if (since.os !== "win32") return { hits: await this.changedSince(root, since, 0, ignored), gone: [] };
+		if (this.dirty.root !== root) return { hits: [], gone: [] };
+		const entries = Object.entries(this.dirty.files);
+		const gone = entries.filter(([p, c]) => c === "del" && before[p] !== "del").map(([p]) => p);
+		const live = entries.filter(([, c]) => c !== "del").map(([p]) => p);
+		return { hits: await this.newer(live.slice(0, 4_000), since.ms), gone };
+	}
+
+	private async sinceNow(writes: boolean): Promise<Since> {
+		const ms = this.host.now();
+		const os = this.host.platform;
+		if (os !== "darwin" || !writes) return { ms, mark: "", os };
+		const mark = `${(this.host.env("TMPDIR") || "/tmp").replace(/\/+$/, "")}/filetree-${this.host.sessionId()}-${++this.markId}.mark`;
+		try {
+			await this.host.run(["touch", mark], { timeoutMs: 3_000 });
+			return { ms, mark, os };
+		} catch {
+			return { ms, mark: "", os };
+		}
+	}
+
+	// ---------------------------------------------------------------- sizes
+
+	private async walkSize(dir: string): Promise<number> {
+		let total = 0;
+		let seen = 0;
+		let level = [dir];
+		while (level.length) {
+			const next: string[] = [];
+			for (const d of level) {
+				let entries: Awaited<ReturnType<Host["list"]>>;
+				try {
+					entries = await this.host.list(d);
+				} catch {
+					continue;
+				}
+				for (const e of entries) {
+					if (++seen > SIZE_WALK_LIMIT) return -1;
+					if (e.kind === "dir" && !e.isLink) next.push(join(d, e.name));
+					else if (e.kind === "file") total += e.size;
+				}
+			}
+			level = next;
+		}
+		return total;
+	}
+
+	private async dirSize(dir: string): Promise<number> {
+		if (rootOfDisk(dir)) return -1;
+		if (this.host.platform === "win32") return this.walkSize(dir);
+		try {
+			const run = await this.host.run(["du", "-skxH", dir], { timeoutMs: SIZE_TIMEOUT_MS });
+			const kb = Number(run.stdout.trim().split(/\s/)[0] || Number.NaN);
+			return Number.isFinite(kb) ? kb * 1024 : -1;
+		} catch {
+			return -1;
+		}
+	}
+
+	private pumpSizes(): void {
+		while (this.sizeActive < SIZE_JOBS && this.sizeQueue.length) {
+			const dir = this.sizeQueue.shift() ?? "";
+			const epoch = this.sizeEpoch;
+			this.sizing.add(dir);
+			this.sizeActive += 1;
+			void this.dirSize(dir)
+				.then(bytes => {
+					if (epoch === this.sizeEpoch)
+						return this.patch(cur =>
+							inside(cur.root, dir) ? { dirSizes: { ...cur.dirSizes, [dir]: bytes } } : {},
+						);
+					const cur = this.tree;
+					if (cur.showSize && inside(cur.root, dir) && !(dir in cur.dirSizes) && !this.sizeQueue.includes(dir))
+						this.sizeQueue.push(dir);
+				})
+				.catch(() => undefined)
+				.finally(() => {
+					this.sizing.delete(dir);
+					this.sizeActive -= 1;
+					this.pumpSizes();
+				});
+		}
+	}
+
+	private staleSizes(paths?: string[]): void {
+		this.sizeEpoch += 1;
+		this.sizeQueue = [];
+		this.patch(cur => {
+			if (!paths) return { dirSizes: {} };
+			const keep: Record<string, number> = {};
+			for (const [dir, bytes] of Object.entries(cur.dirSizes))
+				if (!paths.some(p => inside(dir, p))) keep[dir] = bytes;
+			return { dirSizes: keep };
+		});
+	}
+
+	// ---------------------------------------------------------------- flash / follow
+
+	private openDirs(t: FileTree): string[] {
+		const open = new Set(t.expanded);
+		return t.nodes.filter(n => n.kind === "dir" && n.loaded && open.has(n.id)).map(n => n.id);
+	}
+
+	private keepTop(cur: FileTree, expanded: string[]): Partial<FileTree> {
+		if (this.followClaude) return { scroll: null };
+		const top = visibleRows(cur)[cur.scroll ?? this.viewport.from]?.node.id;
+		const at = top ? visibleRows({ ...cur, expanded }).findIndex(r => r.node.id === top) : -1;
+		return at < 0 ? {} : { scroll: at };
+	}
+
+	private flash(tones: Record<string, string>): void {
+		const unique = Object.keys(tones);
+		if (unique.length === 0) return;
+		const mine = ++this.generation;
+		const root = this.tree.root;
+		this.blink?.cancel();
+		this.blink = null;
+		this.patch(cur => {
+			if (cur.root !== root) return {};
+			const open = new Set(cur.expanded);
+			const bright = new Set([...(cur.flashOn ? cur.flash.filter(id => !unique.includes(id)) : []), ...unique]);
+			const dim = new Set<string>();
+			const all: Record<string, string> = cur.flashOn ? { ...cur.flashTones } : {};
+			if (cur.flashOn) {
+				for (const id of cur.flashDim) dim.add(id);
+			}
+			for (const id of unique) {
+				const tone = tones[id] ?? "orange";
+				all[id] = tone;
+				if (id === BRANCH_ROW) continue;
+				const chain = ancestorsOf(id, cur.root);
+				if (!chain.some(a => !open.has(a))) continue;
+				for (const a of chain) {
+					if (!open.has(a)) {
+						dim.add(a);
+						all[a] = all[a] ?? tone;
+					}
+					open.add(a);
+				}
+			}
+			for (const id of bright) dim.delete(id);
+			return {
+				flash: [...bright],
+				flashDim: [...dim],
+				flashOn: true,
+				flashTones: all,
+				expanded: [...open],
+				...this.keepTop(cur, [...open]),
+			};
+		});
+		if (this.generation !== mine) return;
+		this.blink = this.host.after(FLASH_MS, () => {
+			if (this.generation !== mine || this.disposed) return;
+			this.blink = null;
+			this.patch(() =>
+				this.generation === mine ? { flash: [], flashDim: [], flashOn: false, flashTones: {} } : {},
+			);
+		});
+	}
+
+	private async followCwd(): Promise<boolean> {
+		if (!this.follow) return false;
+		const cwd = this.cwdOf();
+		if (this.tree.root === cwd) return false;
+		await this.reset(cwd);
+		return true;
+	}
+
+	// ---------------------------------------------------------------- git activity
+
+	private startGit(actions: GitAction[]): number[] {
+		const now = this.host.now();
+		const ids = actions.map(() => ++this.activityId);
+		this.setActivities(cur => [
+			...cur.filter(a => a.state === "running" || now - a.at < ACTIVITY_TTL_MS),
+			...actions.map((a, i) => ({
+				id: ids[i] ?? 0,
+				kind: a.kind,
+				label: a.running,
+				state: "running" as const,
+				detail: "",
+				at: now,
+				tone: a.tone,
+				nerd: a.icon.nerd,
+				plain: a.icon.plain,
+			})),
+		]);
+		return ids;
+	}
+
+	private async headOf(cwd: string): Promise<string> {
+		try {
+			const run = await this.git(cwd, ["rev-parse", "HEAD"], 5_000);
+			return run.exitCode === 0 ? run.stdout.trim() : "";
+		} catch {
+			return "";
+		}
+	}
+
+	private async outcomes(p: Pending, ok: boolean, op: GitOperation | undefined): Promise<Outcome[]> {
+		const chain = chainOf(p.command);
+		const after =
+			p.actions.some(a => a.verb === "commit") && !op?.commit
+				? await this.headOf(this.tree.root || this.cwdOf())
+				: "";
+		return p.actions.map((a): Outcome => {
+			if (a.verb === "commit") {
+				const sha = op?.commit?.sha || (after && after !== p.head ? after : "");
+				return sha
+					? { state: "done", label: a.done, detail: sha.slice(0, 7) }
+					: { state: "failed", label: `${a.verb} failed`, detail: "" };
+			}
+			if ((op && PROOF[a.verb]?.(op)) || (ok && chain.and)) return { state: "done", label: a.done, detail: "" };
+			if (!ok && chain.and && chain.size === 1) return { state: "failed", label: `${a.verb} failed`, detail: "" };
+			return { state: "done", label: `ran ${a.kind}`, detail: "" };
+		});
+	}
+
+	private finishGit(p: Pending, results: Outcome[]): void {
+		const now = this.host.now();
+		this.setActivities(cur =>
+			cur.map(a => {
+				const i = p.ids.indexOf(a.id);
+				const result = i < 0 ? undefined : results[i];
+				return result ? { ...a, ...result, at: now } : a;
+			}),
+		);
+		this.after(ACTIVITY_TTL_MS + 500, () =>
+			this.setActivities(cur => cur.filter(a => a.state === "running" || a.at > now)),
+		);
+	}
+
+	private async settleBackground(text: string): Promise<void> {
+		if (this.background.size === 0 || !text.includes("<task-notification>")) return;
+		for (const [id, status] of taskEnds(text)) {
+			const task = this.background.get(id);
+			if (!task) continue;
+			this.background.delete(id);
+			const ok = status === "completed";
+			const results = task.p ? await this.outcomes(task.p, ok, undefined) : [];
+			if (task.p) this.finishGit(task.p, results);
+			if (this.showReads) this.queuedReads.push(...task.reads);
+			this.scheduleScan({ ...task.job, actions: proven(task.p, results) });
+		}
+	}
+
+	private async gitPaths(root: string, prefix: string, committed: boolean): Promise<string[]> {
+		const map = mapper(root, prefix);
+		try {
+			const run = committed
+				? await this.git(root, ["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"], 5_000)
+				: await this.git(root, ["diff", "--cached", "--name-only", "-z"], 5_000);
+			return run.exitCode === 0
+				? run.stdout
+						.split("\0")
+						.filter(Boolean)
+						.flatMap(rel => map(rel) ?? [])
+				: [];
+		} catch {
+			return [];
+		}
+	}
+
+	private async gitDir(cwd: string): Promise<string> {
+		for (let dir = cwd, i = 0; i < 64; i++) {
+			try {
+				const dot = join(dir, ".git");
+				const st = await this.host.stat(dot);
+				if (st.kind === "dir") return dot;
+				const ref = /^gitdir:\s*(.+)$/m.exec(String(await this.host.read(dot)))?.[1]?.trim();
+				if (ref) return resolve(dir, ref, this.home);
+			} catch {
+				const up = dirname(dir);
+				if (up === dir) return "";
+				dir = up;
+				continue;
+			}
+			return "";
+		}
+		return "";
+	}
+
+	/** Re-list the root and open folders and refresh git (throttled to once per 2 s unless `force`). */
+	async sync(force = false): Promise<void> {
+		const now = this.host.now();
+		if (!force && now - this.lastSync < 2_000) return;
+		this.lastSync = now;
+		this.searchIndex = null;
+		const t = this.tree;
+		if (!t.root) return;
+		await this.loadDirs([t.root, ...this.openDirs(t)]);
+		if (t.top) await this.refreshGit();
+	}
+
+	private async copyPath(id: string, absolute: boolean): Promise<void> {
+		const t = this.tree;
+		const text =
+			!absolute && id !== t.root && inside(t.root, id)
+				? id.slice(t.root.endsWith("/") ? t.root.length : t.root.length + 1)
+				: id;
+		// Host difference: no per-surface copy target; the host decides where the text goes.
+		const done = await this.host.copy(text);
+		this.host.toast(done ? `Copied ${text}` : "Could not copy the path");
+	}
+
+	private async afterBash(jobs: Job[]): Promise<void> {
+		const reads = this.queuedReads;
+		this.queuedReads = [];
+		if (await this.followCwd()) return;
+		const t = this.tree;
+		if (!t.root) return;
+		const actions = jobs.flatMap(j => j.actions);
+		const writers = jobs.filter(j => !j.readOnly);
+		const since = (writers.length ? writers : jobs).reduce(
+			(a, j) => (j.since.ms < a.ms ? j.since : a),
+			(writers[0] ?? jobs[0])?.since ?? { ms: 0, mark: "", os: "linux" as const },
+		);
+		const writes = !jobs.every(j => j.readOnly);
+		const before = this.dirty.root === t.root ? this.dirty.files : {};
+		if (jobs.some(j => j.initRepo)) await this.detectRepo();
+		else if (!t.top && (await this.exists(join(t.root, ".git")))) await this.detectRepo();
+		const probed = this.tree;
+		if (probed.top && (writes || probed.top !== t.top)) await this.refreshGit();
+		if (writes) {
+			this.searchIndex = null;
+			this.staleSizes();
+		}
+		const fresh = this.tree;
+		const ignored = new Set(fresh.ignored);
+		const tones: Record<string, string> = {};
+		if (writes) {
+			const found = fresh.top
+				? await this.changedInRepo(t.root, since, before, fresh.ignored)
+				: {
+						hits: since.os === "win32" ? [] : await this.changedSince(t.root, since, NO_REPO_DEPTH),
+						gone: [] as string[],
+					};
+			const hits = found.hits.filter(x => inside(t.root, x) && !underAny(x, ignored, t.root)).slice(0, FIND_LIMIT);
+			await this.revealPaths(hits);
+			const loaded = this.tree;
+			const dirs = [
+				...new Set([loaded.root, ...this.openDirs(loaded), ...hits.map(dirname), ...found.gone.map(dirname)]),
+			].filter(d => inside(loaded.root, d));
+			const listed = await this.loadDirs(dirs);
+			if (!fresh.top && since.os === "win32")
+				for (const kids of listed.values())
+					for (const n of kids) if (n.mtime > since.ms && hits.length < FIND_LIMIT) hits.push(n.id);
+			this.patch(cur => {
+				const ids = new Set(cur.nodes.map(n => n.id));
+				return { expanded: cur.expanded.filter(id => ids.has(id)) };
+			});
+			const present = new Set(this.tree.nodes.map(n => n.id));
+			const touchTone = actions.find(a => !["commit", "push", "add"].includes(a.verb))?.tone ?? "orange";
+			if (this.showWrites) for (const id of hits) if (present.has(id)) tones[id] = touchTone;
+		}
+		if (this.showReads) {
+			const found: string[] = [];
+			for (const r of reads) {
+				if (found.length >= READ_REVEAL_LIMIT) break;
+				if (r !== t.root && inside(t.root, r) && !underAny(r, ignored, t.root) && (await this.exists(r)))
+					found.push(r);
+			}
+			if (found.length) {
+				await this.revealPaths(found);
+				const shown = new Set(this.tree.nodes.map(n => n.id));
+				for (const r of found) if (shown.has(r) && !tones[r]) tones[r] = "purple";
+			}
+		}
+		if (this.showWrites && actions.length) {
+			const final = this.tree;
+			const committed = actions.some(a => a.verb === "commit");
+			if ((committed || actions.some(a => a.verb === "add")) && final.top) {
+				const paths = (await this.gitPaths(final.root, final.prefix, committed))
+					.filter(x => !underAny(x, ignored, final.root))
+					.slice(0, READ_REVEAL_LIMIT);
+				await this.revealPaths(paths);
+				const shown = new Set(this.tree.nodes.map(n => n.id));
+				for (const x of paths) if (shown.has(x)) tones[x] = "green";
+			}
+			const pushLike = actions.find(
+				a =>
+					["push", "pull", "fetch", "checkout", "switch", "branch", "merge", "rebase", "tag"].includes(a.verb) ||
+					a.kind.startsWith("gh "),
+			);
+			if (pushLike) tones[BRANCH_ROW] = pushLike.tone;
+			else if (committed) tones[BRANCH_ROW] = "green";
+		}
+		this.flash(tones);
+	}
+
+	private scheduleScan(job: Job): void {
+		this.scanJobs.push(job);
+		if (this.scanning) return;
+		this.scanning = (async () => {
+			while (this.scanJobs.length) {
+				const jobs = this.scanJobs;
+				this.scanJobs = [];
+				try {
+					await this.afterBash(jobs);
+				} finally {
+					const marks = jobs.map(j => j.since.mark).filter(Boolean);
+					if (marks.length)
+						await this.host.run(["rm", "-f", ...marks], { timeoutMs: 3_000 }).catch(() => undefined);
+				}
+			}
+		})().finally(() => {
+			this.scanning = null;
+		});
+	}
+
+	private async touched(paths: string[], tone: string, show: boolean): Promise<void> {
+		if (tone !== "purple" && this.previewed && paths.map(posix).includes(this.previewed.path)) this.previewed = null;
+		if (await this.followCwd()) return;
+		const t = this.tree;
+		if (!t.root) return;
+		const within = paths.map(posix).filter(p => inside(t.root, p));
+		if (within.length === 0) return;
+		if (tone !== "purple") {
+			this.searchIndex = null;
+			this.staleSizes(within);
+			await this.revealPaths(within.map(dirname));
+			await this.loadDirs([...new Set(within.map(dirname))].filter(d => inside(t.root, d)));
+			await this.refreshGit();
+		} else await this.revealPaths(within);
+		if (!show) return;
+		const tones: Record<string, string> = {};
+		for (const p of within) tones[p] = tone;
+		this.flash(tones);
+	}
+
+	private async reveal(paths: string[]): Promise<void> {
+		if (await this.followCwd()) return;
+		await this.revealPaths(paths);
+		this.patch(cur => {
+			const open = new Set(cur.expanded);
+			for (const p of paths) for (const a of ancestorsOf(p, cur.root)) open.add(a);
+			return { expanded: [...open], cursor: paths[paths.length - 1] ?? cur.cursor, scroll: null };
+		});
+	}
+
+	// ---------------------------------------------------------------- search
+
+	private async walk(root: string, depth: number, limit: number): Promise<string[]> {
+		const out: string[] = [];
+		let level = [root];
+		for (let d = 0; d < depth && level.length && out.length < limit; d++) {
+			const next: string[] = [];
+			for (const dir of level) {
+				for (const n of (await this.list(dir)) ?? []) {
+					if (n.kind === "dir") {
+						if (!PRUNE.includes(n.name)) next.push(n.id);
+					} else out.push(n.id);
+				}
+				if (out.length >= limit) break;
+			}
+			level = next;
+		}
+		return out;
+	}
+
+	private async listAll(t: FileTree): Promise<string[] | null> {
+		try {
+			if (!t.top && this.host.platform === "win32")
+				return await this.walk(t.root, rootOfDisk(t.root) ? 3 : 6, 20_000);
+			const run = t.top
+				? await this.git(t.root, ["ls-files", "-co", "--exclude-standard", "-z"], 10_000)
+				: await this.host.run(
+						[
+							"find",
+							"-H",
+							t.root,
+							"-xdev",
+							"-maxdepth",
+							rootOfDisk(t.root) ? "3" : "6",
+							...this.pruneArgs(t.root),
+							"-type",
+							"f",
+							"-print0",
+						],
+						{ timeoutMs: 10_000 },
+					);
+			if (t.top && run.exitCode !== 0) return null;
+			const paths = run.stdout.split("\0").filter(Boolean);
+			if (run.isStdoutTruncated) paths.pop();
+			return paths.map(p => (isAbsolute(p) ? p : join(t.root, p)));
+		} catch {
+			return null;
+		}
+	}
+
+	private indexPaths(t: FileTree): Promise<string[]> {
+		if (this.searchIndex?.root !== t.root) {
+			const index: { root: string; paths: Promise<string[]> } = {
+				root: t.root,
+				paths: this.listAll(t).then(paths => {
+					if (paths === null && this.searchIndex === index) this.searchIndex = null;
+					return paths ?? [];
+				}),
+			};
+			this.searchIndex = index;
+		}
+		return (this.searchIndex as { paths: Promise<string[]> }).paths;
+	}
+
+	private async search(query: string): Promise<string[]> {
+		if (!this.tree.query.trim()) this.searchIndex = null;
+		this.patch(() => ({ query }));
+		const q = query.trim().toLowerCase();
+		if (!q) return [];
+		const t = this.tree;
+		const hits = (await this.indexPaths(t))
+			.filter(p => relative(t.root, p).toLowerCase().includes(q))
+			.slice(0, SEARCH_REVEAL_LIMIT);
+		if (this.tree.query !== query) return [];
+		await this.revealPaths(hits);
+		const shown = this.tree;
+		const ids = new Set(shown.nodes.map(n => n.id));
+		const stale = [...new Set(hits.filter(p => !ids.has(p)).map(dirname))].filter(d => inside(shown.root, d));
+		if (stale.length) await this.loadDirs(stale);
+		return hits;
+	}
+
+	private async jump(query: string): Promise<void> {
+		const hits = (await this.search(query)).slice(0, 10);
+		this.patch(cur => {
+			const open = new Set(cur.expanded);
+			for (const p of hits) for (const a of ancestorsOf(p, cur.root)) open.add(a);
+			return { query: "", expanded: [...open], cursor: hits[0] ?? cur.cursor, scroll: null };
+		});
+	}
+
+	// ---------------------------------------------------------------- probes
+
+	private async fontState(charset: string): Promise<"ok" | "stale" | "missing"> {
+		try {
+			const out = (
+				await this.host.run(["sh", "-c", FONT_SCRIPT, "sh", charset], { timeoutMs: 5_000 })
+			).stdout.trim();
+			return out === "stale" || out === "missing" ? out : "ok";
+		} catch {
+			return "missing";
+		}
+	}
+
+	private async finePointerOk(): Promise<boolean> {
+		if (!this.host.env("HERDR_ENV")) return true;
+		try {
+			const out = (
+				await this.host.run([this.host.env("HERDR_BIN_PATH") || "herdr", "--version"], { timeoutMs: 3_000 })
+			).stdout;
+			const [major = 0, minor = 0, fix = 0] = (/(\d+)\.(\d+)\.(\d+)/.exec(out) ?? []).slice(1).map(Number);
+			return major * 1e6 + minor * 1e3 + fix >= 9_001;
+		} catch {
+			return false;
+		}
+	}
+
+	// ---------------------------------------------------------------- preview / open
+
+	private async loadPreview(path: string): Promise<void> {
+		let text = "";
+		let note = "";
+		try {
+			const stat = await this.host.stat(path);
+			if (stat.size > 4_000_000) note = `${formatSize(stat.size)}, too large to preview`;
+			else {
+				text = await this.host.read(path);
+				if (text.slice(0, 8000).includes("\0")) {
+					text = "";
+					note = `binary file, ${formatSize(stat.size)}`;
+				}
+			}
+		} catch (err) {
+			note = `could not read: ${String((err as Error)?.message ?? err).split("\n")[0]}`;
+		}
+		const total = text.length;
+		let lines = text
+			.slice(0, PREVIEW_CHARS)
+			.replace(/\r\n?/g, "\n")
+			.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")
+			.split("\n");
+		if (total > PREVIEW_CHARS && lines.length > 1) lines.pop();
+		lines = lines.map(l => (l.length > PREVIEW_LINE ? `${l.slice(0, PREVIEW_LINE)}…` : l));
+		const fit = fitSerialized(lines, PREVIEW_CHARS);
+		if (total > PREVIEW_CHARS || fit.length < lines.length)
+			note = `first ${fit.length.toLocaleString("en")} lines of ${total.toLocaleString("en")} characters`;
+		this.previewed = { path, text: fit.join("\n"), note };
+	}
+
+	private async showPreview(path: string): Promise<void> {
+		await this.loadPreview(path);
+		this.patch(() => ({ preview: path, previewTop: 0, selected: path }));
+		this.after(100, () => this.parkPreview());
+	}
+
+	private parkPreview(): void {
+		void this.host.focusPane(this.editWithSetting || this.inTmux ? "edit" : "back").catch(() => {});
+	}
+
+	private park(): void {
+		void this.host.focusPane("nav-o").catch(() => {});
+	}
+
+	private async closePreview(): Promise<void> {
+		this.patch(() => ({ preview: "", previewTop: 0 }));
+		this.after(100, () => this.park());
+	}
+
+	private async scrollPreview(by: number): Promise<void> {
+		const t = this.tree;
+		const last = Math.max(0, (this.previewed?.text.split("\n").length ?? 1) - this.previewRows);
+		const top = Math.max(0, Math.min(last, t.previewTop + by));
+		if (top !== t.previewTop) this.patch(() => ({ previewTop: top }));
+	}
+
+	private async openFile(path: string, how: { mode?: string; line?: number } = {}): Promise<void> {
+		const mode = (how.mode ?? this.openWithSetting).trim();
+		if (mode === "preview") return this.showPreview(path);
+		const os = this.host.platform;
+		if (mode === "editor" && (os === "win32" || !this.host.env("TMUX"))) {
+			this.host.toast(
+				"Open with: editor requires tmux on Linux or macOS. Clear Open with to use the default app, or set a custom command.",
+			);
+			return;
+		}
+		const native = (p: string) => (os === "win32" ? p.replace(/\//g, "\\") : p);
+		const custom = mode === "editor" ? null : openWithCommand(mode, native(path), native(dirname(path)), how.line);
+		const editor = mode === "editor" ? this.host.env("VISUAL") || this.host.env("EDITOR") || "vi" : undefined;
+		try {
+			const { argv, init } = editor
+				? tmuxOpenCommand(editor, path, how.line)
+				: custom
+					? {
+							argv: os === "linux" ? ["sh", "-c", LINUX_LAUNCH, "sh", ...custom] : custom,
+							init: { timeoutMs: 10_000 },
+						}
+					: openCommand(os, path);
+			const run = await this.host.run(argv, init);
+			if (run.exitCode !== 0)
+				this.host.toast(
+					`could not open ${path} with ${editor ?? custom?.[0] ?? argv[0]}: ${run.stderr.trim().split("\n")[0] || `exit ${run.exitCode}`}`,
+				);
+		} catch {
+			this.host.toast(`could not open ${path} with ${editor ?? custom?.[0] ?? "the default app"}`);
+		}
+	}
+
+	private async editPreview(path: string): Promise<void> {
+		if (this.editWithSetting || this.inTmux)
+			await this.openFile(path, { mode: this.editWithSetting || "editor", line: this.previewLine });
+	}
+
+	private async quickLook(path: string): Promise<void> {
+		try {
+			await this.host.run(
+				[
+					"sh",
+					"-c",
+					'(nohup qlmanage -p "$1" >/dev/null 2>&1 &); sleep 0.4; osascript -e \'tell application "System Events" to set frontmost of first process whose name is "qlmanage" to true\' >/dev/null 2>&1 || true',
+					"sh",
+					path,
+				],
+				{ timeoutMs: 10_000 },
+			);
+		} catch {
+			this.host.toast(`could not preview ${path} with Quick Look`);
+		}
+	}
+
+	// ---------------------------------------------------------------- tree interaction
+
+	private async toggle(n: FileNode): Promise<void> {
+		if (n.kind === "dir" && !this.tree.expanded.includes(n.id)) await this.loadDirs([n.id]);
+		this.patch(t => {
+			const open = new Set(t.expanded);
+			if (n.kind === "dir") open.has(n.id) ? open.delete(n.id) : open.add(n.id);
+			return { expanded: [...open], cursor: n.id, selected: n.kind === "dir" ? t.selected : n.id };
+		});
+	}
+
+	private async press(n: FileNode): Promise<void> {
+		const now = this.host.now();
+		const isDouble = this.lastPress.key === n.id && now - this.lastPress.at < DOUBLE_MS;
+		this.lastPress = { key: isDouble ? "" : n.id, at: now };
+		if (!isDouble) {
+			await this.toggle(n);
+			return;
+		}
+		await this.openNode(n);
+	}
+
+	private async openNode(n: FileNode): Promise<void> {
+		if (n.kind === "dir") {
+			this.follow = false;
+			await this.reset(n.id);
+		} else await this.openFile(n.id);
+	}
+
+	private async navigate(key: string, shift = false): Promise<void> {
+		const t = this.tree;
+		const rows = visibleRows(t);
+		const at = rows.findIndex(r => r.node.id === t.cursor);
+		const cur = rows[at]?.node;
+		const move = (d: number) => {
+			const target = rows[Math.max(0, Math.min(rows.length - 1, (at < 0 ? 0 : at) + d))];
+			if (target) this.patch(() => ({ cursor: target.node.id, scroll: null }));
+		};
+		if (key === "up" || key === "k") move(-1);
+		else if (key === "down" || key === "j") move(1);
+		else if (key === "pageup") move(-10);
+		else if (key === "pagedown") move(10);
+		else if (key === "home") move(-rows.length);
+		else if (key === "end") move(rows.length);
+		else if (cur && (key === "y" || key === "Y")) await this.copyPath(cur.id, key === "Y" || shift);
+		else if (cur && (key === "right" || key === "l") && cur.kind === "dir" && !t.expanded.includes(cur.id))
+			await this.toggle(cur);
+		else if (cur && (key === "left" || key === "h")) {
+			if (cur.kind === "dir" && t.expanded.includes(cur.id)) await this.toggle(cur);
+			else if (cur.parent !== t.root) this.patch(() => ({ cursor: cur.parent }));
+		} else if (cur && key === "return") await (cur.kind !== "dir" ? this.openNode(cur) : this.toggle(cur));
+		else if (cur && (key === " " || key === "space"))
+			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : this.toggle(cur));
+	}
+
+	private async loadTheme(): Promise<void> {
+		const path = `${this.host.env("HOME") ?? ""}/${THEME_FILE}`;
+		try {
+			const stat = await this.host.stat(path);
+			if (stat.kind !== "file") throw new Error("no theme file");
+			if (stat.mtimeMs === this.themeMtime) return;
+			this.theme = parseTheme(String(await this.host.read(path)));
+			this.themeMtime = stat.mtimeMs;
+			this.host.invalidate();
+		} catch {
+			if (this.themeMtime === 0) return;
+			this.theme = DEFAULT_THEME;
+			this.themeMtime = 0;
+			this.host.invalidate();
+		}
+	}
+
+	// ---------------------------------------------------------------- public: lifecycle events
+
+	/** `session.start`: detect the environment, start pollers, (re)build or reopen the tree. Resolves once the
+	 * synchronous part is done; the probes and first load continue in the background (call `host.invalidate`). */
+	async sessionStart(): Promise<void> {
+		const windows = this.host.platform === "win32";
+		useDrives(windows);
+		this.inTmux = !windows && Boolean(this.host.env("TMUX"));
+		this.home = posix((this.host.env("HOME") || this.host.env("USERPROFILE") || "").replace(/[\\/]+$/, ""));
+		this.activityId = Math.max(this.activityId, ...this.activity.map(a => a.id));
+		void (async () => {
+			this.pointer = await this.finePointerOk();
+			try {
+				const remote = Boolean(this.host.env("SSH_CONNECTION") || this.host.env("SSH_TTY"));
+				this.noNerd = !remote && (windows || (await this.fontState("f04eb")) !== "ok");
+			} catch {
+				this.noNerd = true;
+			}
+			await this.loadTheme();
+			this.themeChanged();
+			this.themePoll?.cancel();
+			this.themePoll = this.themeMtime ? this.host.every(THEME_POLL_MS, () => void this.loadTheme()) : null;
+			this.ageTick?.cancel();
+			this.ageTick = this.showAge ? this.host.every(AGE_TICK_MS, () => this.host.invalidate()) : null;
+			const t = this.tree;
+			if (t.flashOn) this.patch(() => ({ flash: [], flashDim: [], flashOn: false, flashTones: {} }));
+			if (t.preview) this.patch(() => ({ preview: "", previewTop: 0 }));
+			this.setActivities(cur =>
+				cur.map(a => (a.state === "running" ? { ...a, state: "failed", label: `${a.kind} interrupted` } : a)),
+			);
+			const cwd = this.cwdOf();
+			if (!t.root || t.nodes.length === 0 || (this.follow && t.root !== cwd)) await this.reset(cwd);
+			else if (!this.noDock) await this.host.openPane({ title: `Files: ${t.root.split("/").pop() || t.root}` });
+		})();
+	}
+
+	/** `classic.SessionStart`: `source` is `startup|clear|resume|fork`. Also (re)arms the git index/HEAD watch. */
+	async sessionRestart(source: string, cwd: string): Promise<void> {
+		if (source === "clear" || source === "resume" || source === "fork") {
+			void (async () => {
+				await this.loadTheme();
+				const root = this.follow || !this.lastRoot ? this.cwdOf() : this.lastRoot;
+				const t = this.tree;
+				if (t.root !== root || t.nodes.length === 0) await this.reset(root);
+			})();
+		}
+		// Host difference: upstream returned `watchPaths`; here the controller asks the host to watch them.
+		const gd = await this.gitDir(posix(cwd));
+		this.unwatch?.();
+		this.unwatch = gd ? this.host.watch([join(gd, "index"), join(gd, "HEAD")], f => this.fileChanged(f)) : null;
+	}
+
+	/** `classic.CwdChanged`. */
+	cwdChanged(): void {
+		void this.followCwd();
+	}
+
+	/** A watched file changed (`classic.FileChanged`); git metadata triggers a forced sync 300 ms later. */
+	fileChanged(path: string): void {
+		if (/[\\/]\.git[\\/]|[\\/](index|HEAD)$/.test(path)) this.after(300, () => void this.sync(true));
+	}
+
+	/** The host's colour scheme setting changed (`config.set theme`). */
+	themeChanged(): void {
+		const light = this.host.isLight();
+		if (light === this.lightTerminal) return;
+		this.lightTerminal = light;
+		this.host.invalidate();
+	}
+
+	/**
+	 * `/filetree [path]` → reply text. `columns` is the terminal width (host difference: upstream also required the
+	 * fullscreen layout, which this host does not have).
+	 */
+	async command(args: string, columns: number): Promise<string> {
+		if (columns < MIN_COLUMNS)
+			return "filetree shows in the sidebar, which needs a terminal at least 110 columns wide. Widen it, then run /filetree.";
+		this.noDock = false;
+		const arg = (args ?? "").trim();
+		const cwd = this.cwdOf();
+		this.follow = !arg;
+		const root = arg ? resolve(cwd, arg, this.home) : cwd;
+		await this.reset(root, true);
+		return `File tree on ${this.shortPath(root)}${this.follow ? " (follows the cwd)" : ""}.`;
+	}
+
+	/**
+	 * `prompt.submit`: returns the context strings to add to the prompt. Also settles background git tasks named in
+	 * the text, follows the cwd (else syncs) and reveals `@path` mentions in the tree.
+	 */
+	async promptSubmit(text: string): Promise<string[]> {
+		void this.settleBackground(text);
+		if (!(await this.followCwd())) void this.sync();
+		const t = this.tree;
+		const context: string[] = [];
+		if (t.selected && (await this.exists(t.selected)))
+			context.push(
+				`The user has this file selected in the file tree; "this" or "it" in the prompt likely refers to it: ${t.selected}`,
+			);
+		const mentions = [...text.matchAll(/@([^\s"'`]+)/g)]
+			.map(m => (m[1] ?? "").replace(/[.,;:!?)]+$/, ""))
+			.filter(Boolean)
+			.map(p => resolve(t.root, p, this.home))
+			.filter(p => inside(t.root, p));
+		if (mentions.length) {
+			void (async () => {
+				const found: string[] = [];
+				for (const p of mentions) {
+					try {
+						await this.host.stat(p);
+						found.push(p.replace(/\/$/, ""));
+					} catch {}
+				}
+				if (found.length) await this.reveal(found);
+			})();
+		}
+		return context;
+	}
+
+	/** `prompt.attachment`: background task notifications may arrive as attachments. */
+	promptAttachment(text: string): void {
+		void this.settleBackground(text);
+	}
+
+	// ---------------------------------------------------------------- public: tools
+
+	/** Before a tool runs (upstream: the part of the `tool.call` handler before `next(e)`). */
+	async toolStart(call: ToolCall): Promise<void> {
+		if (call.kind !== "shell") {
+			// Host difference: non-shell tools need nothing before they run; remembered so toolEnd can find the call.
+			this.inflight.set(call.id, {
+				call,
+				cwd: "",
+				pending: null,
+				since: { ms: 0, mark: "", os: this.host.platform },
+				job: null,
+			});
+			return;
+		}
+		const command = call.command;
+		const cwd = this.cwdOf();
+		const actions = gitActions(command);
+		const quiet = !actions.length && readOnly(command);
+		const since = await this.sinceNow(!quiet);
+		const before = actions.some(a => a.verb === "commit") ? this.tree : null;
+		const head = before?.top ? await this.headOf(before.root) : "";
+		const pending: Pending | null = actions.length ? { actions, ids: this.startGit(actions), command, head } : null;
+		const job: Job = { actions: [], since, initRepo: actions.some(a => a.init), readOnly: quiet };
+		this.inflight.set(call.id, { call, cwd, pending, since, job });
+	}
+
+	/** The tool threw instead of returning (upstream: the `catch` around `next(e)`). */
+	toolFailed(id: string): void {
+		const f = this.inflight.get(id);
+		this.inflight.delete(id);
+		if (!f) return;
+		if (f.pending) this.finishGit(f.pending, failAll(f.pending));
+		if (f.since.mark) void this.host.run(["rm", "-f", f.since.mark], { timeoutMs: 3_000 }).catch(() => undefined);
+	}
+
+	/** After a tool ran (upstream: the part of the `tool.call` handler after `next(e)`). */
+	async toolEnd(id: string, result: ToolResult): Promise<void> {
+		const f = this.inflight.get(id);
+		this.inflight.delete(id);
+		if (!f) return;
+		const call = f.call;
+		if (call.kind === "shell") {
+			const pending = f.pending;
+			if (pending && result.denied) {
+				const ids = pending.ids;
+				this.setActivities(cur => cur.filter(a => !ids.includes(a.id)));
+			}
+			if (result.denied) {
+				if (f.since.mark)
+					void this.host.run(["rm", "-f", f.since.mark], { timeoutMs: 3_000 }).catch(() => undefined);
+				return;
+			}
+			const out: Partial<ToolResult> = result.isError ? {} : result;
+			const reads = this.showReads
+				? readTargets(call.command, f.cwd, typeof out.stdout === "string" ? out.stdout : "", this.home)
+				: [];
+			const job: Job = { ...(f.job as Job), readOnly: (f.job as Job).readOnly || result.isReadOnly === true };
+			if (out.backgroundTaskId) this.background.set(out.backgroundTaskId, { p: pending, job, reads });
+			else
+				void (async () => {
+					const results = pending ? await this.outcomes(pending, !result.isError, out.gitOperation) : [];
+					if (pending) this.finishGit(pending, results);
+					this.queuedReads.push(...reads);
+					this.scheduleScan({ ...job, actions: proven(pending, results) });
+				})();
+			if (this.follow && /(^|[;&|\s])(cd|pushd|popd)(\s|$)/.test(call.command))
+				this.after(400, () => void this.followCwd());
+			return;
+		}
+		if (result.denied || result.isError) return;
+		if (call.kind === "write") {
+			if (call.path) void this.touched([call.path], "orange", this.showWrites);
+		} else if (call.kind === "read") {
+			if (!this.showReads) return;
+			void this.touched([posix(call.path)], "purple", true);
+		} else {
+			if (!this.showReads) return;
+			const names = result.filenames;
+			if (!Array.isArray(names) || names.length === 0) return;
+			const cwd = this.cwdOf();
+			void this.touched(
+				names.slice(0, SEARCH_REVEAL_LIMIT).map(f => resolve(cwd, posix(f), this.home)),
+				"purple",
+				true,
+			);
+		}
+	}
+
+	// ---------------------------------------------------------------- public: pane messages
+
+	/** Header button pressed: `up cwd refresh hidden size collapse unselect external`. */
+	async pressHeader(id: string): Promise<void> {
+		const t = this.tree;
+		if (id === "up") {
+			this.follow = false;
+			await this.reset(dirname(t.root));
+		} else if (id === "cwd") {
+			this.follow = true;
+			await this.reset(this.cwdOf());
+		} else if (id === "refresh") {
+			this.searchIndex = null;
+			this.staleSizes();
+			await this.loadDirs([t.root, ...t.expanded]);
+			await this.detectRepo();
+			await this.refreshGit();
+			if (t.query.trim()) await this.search(t.query);
+		} else if (id === "hidden") this.patch(cur => ({ showHidden: !cur.showHidden }));
+		else if (id === "size") this.patch(cur => ({ showSize: !cur.showSize }));
+		else if (id === "collapse")
+			this.patch(cur => ({
+				expanded: [],
+				nodes: dropBelow(
+					cur.nodes,
+					cur.nodes.filter(x => x.parent === cur.root && x.kind === "dir").map(x => x.id),
+				),
+			}));
+		else if (id === "unselect") this.patch(() => ({ selected: "" }));
+		else if (id === "external" && t.preview) await this.openFile(t.preview, { mode: "" });
+	}
+
+	/** Rows message `{press: id, ctrl, shift}` (click on a row). */
+	async rowsPress(id: string, mods: { ctrl?: boolean; shift?: boolean } = {}): Promise<void> {
+		void this.sync();
+		const t = this.tree;
+		const n = t.nodes.find(x => x.id === id);
+		if (!n) return;
+		if (t.scroll === null) this.patch(() => ({ scroll: this.viewport.from }));
+		if (mods.ctrl || mods.shift) await this.openNode(n);
+		else await this.press(n);
+	}
+
+	/** Rows message `{copy: id, shift}` (right click): copy the relative path, absolute with `shift`. */
+	async rowsCopy(id: string, shift = false): Promise<void> {
+		void this.sync();
+		await this.copyPath(id, shift);
+	}
+
+	/** Rows message `{scrollTo: 0..1}` (scrollbar drag). */
+	rowsScrollTo(fraction: number): void {
+		void this.sync();
+		const t = this.tree;
+		const to = Math.round(Math.max(0, Math.min(1, fraction)) * this.viewport.max);
+		if (to !== t.scroll) this.patch(() => ({ scroll: to }));
+	}
+
+	/** Rows message `{tab}`: upstream ignores it apart from the sync every rows message triggers. */
+	rowsTab(_tab: string): void {
+		void this.sync();
+	}
+
+	/** Rows message `{key, ctrl, shift}`: a key while the rows (or preview) have focus. Ctrl is ignored. */
+	async rowsKey(key: string, mods: { ctrl?: boolean; shift?: boolean } = {}): Promise<void> {
+		void this.sync();
+		const t = this.tree;
+		if (t.preview) {
+			const page = Math.max(1, this.previewRows - 2);
+			const by: Record<string, number> = {
+				up: -1,
+				k: -1,
+				down: 1,
+				j: 1,
+				f: page,
+				b: -page,
+				pageup: -page,
+				pagedown: page,
+				home: Number.NEGATIVE_INFINITY,
+				end: Number.POSITIVE_INFINITY,
+			};
+			if (key === "left" || key === "h") await this.closePreview();
+			else if (key === "e") await this.editPreview(t.preview);
+			else if (key in by) await this.scrollPreview(by[key] ?? 0);
+			return;
+		}
+		await this.navigate(key, Boolean(mods.shift));
+	}
+
+	/** Mouse wheel over the pane (`ui.scroll`); at least 3 rows per event. */
+	async scroll(by: number): Promise<void> {
+		const t = this.tree;
+		if (t.preview) {
+			await this.scrollPreview(Math.sign(by) * Math.max(3, Math.abs(by)));
+			return;
+		}
+		const to = Math.max(
+			0,
+			Math.min(this.viewport.max, (t.scroll ?? this.viewport.from) + Math.sign(by) * Math.max(3, Math.abs(by))),
+		);
+		if (to !== t.scroll) this.patch(() => ({ scroll: to }));
+	}
+
+	/** Search box text changed (live filter). */
+	async searchInput(value: string): Promise<void> {
+		await this.search(value);
+	}
+
+	/** Search box submitted: jump to the first hit, then give the focus back to the list. */
+	async searchSubmit(value: string): Promise<void> {
+		await this.jump(value);
+		this.after(100, () => this.park());
+	}
+
+	/** The search box's clear button. */
+	async searchClear(): Promise<void> {
+		await this.search("");
+	}
+
+	/** Key hint buttons: `j k h l` navigate and park focus, `o` opens, `s` focuses the search box. */
+	async navButton(key: "j" | "k" | "h" | "l" | "o" | "s"): Promise<void> {
+		if (key === "o") await this.navigate("return");
+		else if (key === "s") await this.host.focusPane("q");
+		else {
+			await this.navigate(key);
+			this.park();
+		}
+	}
+
+	/** Preview buttons: `back`, `pv-j|k|f|b`, `edit`, `external`. */
+	async previewButton(key: "back" | "pv-j" | "pv-k" | "pv-f" | "pv-b" | "edit" | "external"): Promise<void> {
+		const t = this.tree;
+		if (key === "back") await this.closePreview();
+		else if (key === "edit") await this.editPreview(t.preview);
+		else if (key === "external") await this.pressHeader("external");
+		else {
+			const by = { "pv-j": 1, "pv-k": -1, "pv-f": this.previewRows - 2, "pv-b": 2 - this.previewRows }[key];
+			await this.scrollPreview(by);
+			this.parkPreview();
+		}
+	}
+
+	/** The pane received focus (`ui.focus`). */
+	paneFocused(): void {
+		void this.sync();
+	}
+}

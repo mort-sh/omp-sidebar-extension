@@ -1,0 +1,80 @@
+// JSON-lines IPC contract between the omp extension (glue) and the standalone sidebar pane program.
+//
+// Transport: a local socket (unix socket, Windows named pipe, or `tcp://127.0.0.1:<port>`). Every message is one
+// JSON object followed by "\n", UTF-8. When the pane was started with `--token <t>` it writes `<t>\n` as the very
+// first line, before any message (a transport preamble, not a message). Unknown message types are ignored.
+import type { ToolCall, ToolResult } from "./controller";
+import type { Options } from "./host";
+
+/** Messages the omp extension sends to the pane. */
+export type OmpMessage =
+	/** First message. `options.nerdHint` tells the pane the host already uses a Nerd Font. */
+	| { t: "hello"; options: Options; cwd: string; sessionId: string; light: boolean; columns: number }
+	/** A tool is about to run (`cwd` is omp's current directory). */
+	| { t: "toolStart"; call: ToolCall; cwd: string }
+	/** The tool with this call id finished. */
+	| { t: "toolEnd"; id: string; result: ToolResult; cwd: string }
+	/** The tool with this call id threw instead of returning. */
+	| { t: "toolFailed"; id: string }
+	/** A prompt was submitted (the pane's selected-file context is injected by the glue, see `selected`). */
+	| { t: "prompt"; text: string; cwd: string }
+	/** omp's working directory changed. */
+	| { t: "cwd"; cwd: string }
+	/** The session was cleared, resumed or forked. */
+	| { t: "restart"; source: "clear" | "resume" | "fork"; cwd: string }
+	/** The `/filetree [path]` command; answered with `reply` carrying the same `id`. */
+	| { t: "command"; args: string; columns: number; id: number }
+	/** The host's colour scheme changed. */
+	| { t: "light"; light: boolean }
+	/** The pane got (or should take) focus. */
+	| { t: "focus" }
+	/** Exit now. */
+	| { t: "bye" };
+
+/** Messages the pane sends to the omp extension. */
+export type PaneMessage =
+	/** Sent once the pane has started its controller after `hello`. */
+	| { t: "ready" }
+	/** The tree's selected file changed (`null` = none). Sent on every change, never repeated. */
+	| { t: "selected"; path: string | null }
+	/** A short notice for the user. */
+	| { t: "toast"; text: string }
+	/** Answer to `command`. */
+	| { t: "reply"; id: number; text: string }
+	/**
+	 * The pane's own column count after a resize settled (and only then). `of` is the omp terminal's column count as
+	 * last reported by `hello`/`command` (0 when never reported), so the glue can remember a ratio.
+	 */
+	| { t: "width"; columns: number; of: number }
+	/** The user closed the pane. */
+	| { t: "closed" };
+
+/** One wire line for a message (JSON + "\n"). */
+export function encode(msg: OmpMessage | PaneMessage): string {
+	return `${JSON.stringify(msg)}\n`;
+}
+
+/** Incremental decoder: feed chunks (strings or UTF-8 bytes, split anywhere), get the complete messages. */
+export class LineDecoder<T extends { t: string } = OmpMessage | PaneMessage> {
+	private decoder = new TextDecoder("utf-8");
+	private buf = "";
+
+	/** Blank lines, malformed JSON and values without a string `t` are dropped silently. */
+	feed(chunk: string | Uint8Array): T[] {
+		this.buf += typeof chunk === "string" ? chunk : this.decoder.decode(chunk, { stream: true });
+		const out: T[] = [];
+		let nl = this.buf.indexOf("\n");
+		while (nl >= 0) {
+			const line = this.buf.slice(0, nl).trim();
+			this.buf = this.buf.slice(nl + 1);
+			nl = this.buf.indexOf("\n");
+			if (!line) continue;
+			try {
+				const value: unknown = JSON.parse(line);
+				if (value && typeof value === "object" && typeof (value as { t?: unknown }).t === "string")
+					out.push(value as T);
+			} catch {}
+		}
+		return out;
+	}
+}
