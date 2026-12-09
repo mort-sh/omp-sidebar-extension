@@ -6,7 +6,7 @@ import { createExtension, defaultDeps } from "../src/extension";
 
 const log = process.env.FT_SMOKE_LOG ?? "";
 const env = { ...process.env };
-for (const key of ["WT_SESSION", "TMUX", "ZELLIJ", "ZELLIJ_SESSION_NAME"]) delete env[key];
+for (const key of ["WT_SESSION", "TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_SESSION_NAME"]) delete env[key];
 
 export default createExtension({
 	...defaultDeps(),
@@ -16,6 +16,9 @@ export default createExtension({
 		try {
 			const paneEnv: Record<string, string | undefined> = { ...process.env, COLORTERM: "truecolor" };
 			delete paneEnv.NO_COLOR;
+			// The pane runs in a logged PTY, not a tmux pane: it must not resize the developer's tmux pane.
+			delete paneEnv.TMUX;
+			delete paneEnv.TMUX_PANE;
 			const proc = Bun.spawn(argv, {
 				cwd,
 				env: paneEnv,

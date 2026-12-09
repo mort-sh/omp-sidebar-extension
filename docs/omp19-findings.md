@@ -99,6 +99,12 @@ Verified by: read/grep. `find`'s runtime `toolName` and `details.hits[].rel` sha
 - A program in a tmux pane gets `TMUX` and `TMUX_PANE`; `tmux display-message -p -t "$TMUX_PANE" '#{window_width}'`
   prints the window width and `tmux resize-pane -t "$TMUX_PANE" -x N` sets the pane to exactly `N` columns (tmux 3.5a:
   `99 200`, then `37 200` after `-x 37`). Verified by: run (detached `tmux -L` server, 2026-12-09).
+- omp's tmux `openTerminal` runs `tmux split-window -h [-d] -c <cwd> -t <request.target ?? TMUX_PANE> -P -F
+  '#{pane_id}' -- <command>` (`SRC/subprocess/terminal-launch/tmux.ts:40-62`). The program it starts sees `TMUX_PANE`
+  set to the new pane, which is also the id `split-window -P` prints, not omp's pane: the same argv run from a process
+  with `TMUX_PANE=%0` printed `%1`, and the new pane's `$TMUX_PANE` was `%1`. Verified by: read and run (detached
+  `tmux -L` server, 2026-12-09). So the pane targets its own `TMUX_PANE`, and the glue asks for auto-sizing only on
+  that launch path; a custom `launch` would hand the pane omp's inherited `TMUX_PANE`.
 - `bun src/pane/main.ts --demo <dir>` in a tmux split of a 200-column window went from 99 to 30 columns at start
   (`size` 0.25, so at most 50), to 50 when a folder with a long file name opened, back to 30 when it closed, and fitted
   again after `resize-window -x 160` (40 with the folder open). After `resize-pane -x 70` by hand it stayed at 70 through

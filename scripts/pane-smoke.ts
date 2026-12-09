@@ -10,6 +10,10 @@ const rows = 30;
 const dir = resolve(process.argv[2] ?? process.cwd());
 const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 });
 let pending: Promise<void> = Promise.resolve();
+// Without TMUX/TMUX_PANE: run inside tmux, the demo's auto-sizing would resize the developer's own pane.
+const paneEnv: Record<string, string | undefined> = { ...process.env, COLORTERM: "truecolor" };
+delete paneEnv.TMUX;
+delete paneEnv.TMUX_PANE;
 const proc = Bun.spawn(["bun", resolve(import.meta.dir, "../src/pane/main.ts"), "--demo", dir], {
 	terminal: {
 		cols,
@@ -18,7 +22,7 @@ const proc = Bun.spawn(["bun", resolve(import.meta.dir, "../src/pane/main.ts"), 
 			pending = pending.then(() => new Promise<void>(r => term.write(data, r)));
 		},
 	},
-	env: { ...process.env, COLORTERM: "truecolor" },
+	env: paneEnv,
 } as Parameters<typeof Bun.spawn>[1]);
 const tty = (proc as unknown as { terminal: { write(d: string): void } }).terminal;
 

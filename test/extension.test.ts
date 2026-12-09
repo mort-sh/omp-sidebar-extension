@@ -256,6 +256,24 @@ test("tmux uses omp's openTerminal; the pane sizes itself unless autosize is off
 	expect(off.sent.find(m => m.t === "hello")).not.toHaveProperty("autosize");
 });
 
+test("only a pane the glue splits off with tmux auto-sizes: not wt, Zellij, or a custom launch inside tmux", async () => {
+	const hello = (r: Rig) => r.sent.find(m => m.t === "hello");
+	const wt = await rig();
+	await wt.emit("session_start", {});
+	expect(hello(wt)).not.toHaveProperty("autosize");
+	const zellij = await rig({ env: { ZELLIJ: "0" }, platform: "linux" });
+	await zellij.emit("session_start", {});
+	expect(zellij.opened[0]).toMatchObject({ multiplexer: "zellij" });
+	expect(hello(zellij)).not.toHaveProperty("autosize");
+	const custom = await rig({ env: { TMUX: "1", TMUX_PANE: "%0" }, platform: "linux" });
+	await fs.writeFile(custom.settingsFile, JSON.stringify({ launch: "wezterm cli split-pane -- {command}" }));
+	await custom.emit("session_start", {});
+	expect(custom.spawned).toHaveLength(1);
+	expect(custom.spawned[0]?.[0]).toBe("wezterm");
+	expect(custom.opened).toEqual([]);
+	expect(hello(custom)).not.toHaveProperty("autosize");
+});
+
 test("/filetree-config persists a value and restarts a running pane", async () => {
 	const r = await rig();
 	await r.emit("session_start", {});
