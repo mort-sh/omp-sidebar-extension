@@ -293,10 +293,13 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		return out;
 	};
 	const rootCounts = t.top ? countSegs(t.counts[t.root]) : [];
+	// Upstream v0.8.3 order: [unselect], up, cwd, hidden, size, collapse, ..., refresh.
 	const buttons = [
+		...(t.selected
+			? [{ id: "unselect", label: unicode ? "⊘" : "\u{f0777}", dim: false, hint: "clear selection" }]
+			: []),
 		{ id: "up", label: unicode ? "↑" : "\u{f005d}", dim: true, hint: "parent folder" },
 		{ id: "cwd", label: unicode ? "⌂" : "\u{f02dc}", dim: !c.follow, hint: "follow the cwd" },
-		{ id: "refresh", label: unicode ? "↻" : "\u{f0450}", dim: true, hint: "reload tree and git" },
 		{
 			id: "hidden",
 			label: unicode ? (t.showHidden ? "◉" : "○") : t.showHidden ? "\u{f0208}" : "\u{f0209}",
@@ -310,13 +313,20 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			hint: t.showSize ? "show dates" : "show sizes",
 		},
 		{ id: "collapse", label: unicode ? "⊟" : "\u{eac5}", dim: true, hint: "collapse all" },
-		...(t.selected
-			? [{ id: "unselect", label: unicode ? "⊘" : "\u{f0777}", dim: false, hint: "clear selection" }]
-			: []),
+		{ id: "refresh", label: unicode ? "↻" : "\u{f0450}", dim: true, hint: "reload tree and git" },
 	];
 	const header = t.top
 		? [t.top.split("/").pop() ?? t.top, t.prefix.replace(/\/$/, "")].filter(Boolean).join("/")
 		: t.root.split("/").pop() || t.root;
+	// Too little room beside the title: drop buttons in upstream's order until the rest fits.
+	const toolRoom = size.columns - header.length - 4;
+	const toolWidth = (list: typeof buttons) =>
+		list.reduce((w, b) => w + [...b.label].length, 0) + Math.max(0, list.length - 1) + 1;
+	let toolButtons = buttons;
+	for (const drop of ["autocollapse", "size", "collapse", "refresh"]) {
+		if (toolWidth(toolButtons) <= toolRoom) break;
+		toolButtons = toolButtons.filter(b => b.id !== drop);
+	}
 
 	// Upstream v0.8.3 column grid: git counts and the value each get a right-aligned column as wide as their widest
 	// cell on screen; the value goes first, then the git columns, when names would get narrower than NAME_MIN.
@@ -482,9 +492,9 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		header: {
 			title: header,
 			titleColor: theme.accent,
-			hint: hint(buttons, header.length),
+			hint: hint(toolButtons, header.length),
 			gap: 1,
-			buttons: buttons.map(headerButton),
+			buttons: toolButtons.map(headerButton),
 		},
 		branch,
 		gitHint:
