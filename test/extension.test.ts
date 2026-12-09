@@ -341,7 +341,10 @@ test("concurrent opens (session_start and an early /filetree) launch one pane", 
 	expect(r.spawned).toHaveLength(1);
 	expect(r.events).toHaveLength(1);
 	expect(r.sent.filter(m => m.t === "hello")).toHaveLength(1);
-	expect(r.sent.some(m => m.t === "focus")).toBe(true);
+	// Whichever call opened the pane, the user ends up with focus: either it launched focused (no move-focus tail)
+	// or /filetree asked the running pane for focus.
+	const launchedFocused = !r.spawned[0]?.includes(";");
+	expect(launchedFocused || r.sent.some(m => m.t === "focus")).toBe(true);
 });
 
 test("/filetree shows nothing when the pane goes away before it answers", async () => {
