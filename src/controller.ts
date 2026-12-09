@@ -1569,9 +1569,16 @@ export class FileTreeController {
 		const rows = visibleRows(t);
 		const at = rows.findIndex(r => r.node.id === t.cursor);
 		const cur = rows[at]?.node;
+		// Only a cursor move or a folder toggle claims auto-opened folders; `a`, `p`, `f`, `b` and `y` leave them alone.
+		let claim = false;
 		const move = (d: number) => {
 			const target = rows[Math.max(0, Math.min(rows.length - 1, (at < 0 ? 0 : at) + d))];
 			if (target) this.patch(() => ({ cursor: target.node.id, scroll: null }));
+			claim = true;
+		};
+		const toggle = async (n: FileNode) => {
+			await this.toggle(n);
+			claim = true;
 		};
 		const page = Math.max(1, this.peekRows - 1);
 		const peek: Record<string, number> = { f: page, b: -page, pageup: -page, pagedown: page };
@@ -1585,15 +1592,18 @@ export class FileTreeController {
 		else if (key === "end") move(rows.length);
 		else if (cur && (key === "y" || key === "Y")) await this.copyPath(cur.id, key === "Y" || shift);
 		else if (cur && (key === "right" || key === "l") && cur.kind === "dir" && !t.expanded.includes(cur.id))
-			await this.toggle(cur);
+			await toggle(cur);
 		else if (cur && (key === "left" || key === "h")) {
-			if (cur.kind === "dir" && t.expanded.includes(cur.id)) await this.toggle(cur);
-			else if (cur.parent !== t.root) this.patch(() => ({ cursor: cur.parent }));
-		} else if (cur && key === "return") await (cur.kind !== "dir" ? this.openNode(cur) : this.toggle(cur));
+			if (cur.kind === "dir" && t.expanded.includes(cur.id)) await toggle(cur);
+			else if (cur.parent !== t.root) {
+				this.patch(() => ({ cursor: cur.parent }));
+				claim = true;
+			}
+		} else if (cur && key === "return") await (cur.kind !== "dir" ? this.openNode(cur) : toggle(cur));
 		else if (cur && (key === " " || key === "space"))
-			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : this.toggle(cur));
+			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : toggle(cur));
 		else if (key === "a") await this.pressHeader("autocollapse");
-		if (this.autoOpened.size) this.claimMarks(this.tree.cursor);
+		if (claim && this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
 	private async loadTheme(): Promise<void> {

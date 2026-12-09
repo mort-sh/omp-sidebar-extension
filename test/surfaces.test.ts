@@ -848,6 +848,22 @@ for (const [edit, env, expected] of [
 	});
 }
 
+test("keys that do not move the cursor leave the agent's folders to auto-collapse: `a` turns it on and they close", async () => {
+	const world = deepWorld();
+	await start(world);
+	const ui = mount(world);
+	await world.ctl.promptSubmit("look at @src/deep/x.ts");
+	await world.clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/x.ts`);
+	await world.clock.advance(11_000);
+	for (const key of ["y", "p", "f", "b", "p"]) await ui.post({ key });
+	expect(world.ctl.tree.expanded).toContain(SRC);
+	await ui.post({ key: "a" });
+	await world.clock.advance(1_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+	expect(world.ctl.tree.expanded).not.toContain(DEEP);
+});
+
 test("open with on linux: the command runs detached, like the default opener", async () => {
 	const root = "/home/k/proj";
 	const world = makeWorld(
