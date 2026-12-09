@@ -239,9 +239,10 @@ The column cycles only between that and sizes (no lines-of-code or file-count co
 sort, and there are no `dates` / `clock` formats or z-jump folder list (upstream's "Last accessed" column belongs to
 that list; no file access times are read).
 
-**Auto-collapse keeps a folder only when you go there.** Moving the cursor onto or into a folder the agent opened, or
-toggling it, keeps it open. Upstream also keeps every such folder around the cursor after any tree key, including
-`a`, `p` and `y`, so turning auto-collapse on there never closes the folders the cursor sits in.
+**Auto-collapse keeps a folder only when you go there.** Moving the cursor onto or into a folder the agent opened (with
+a key, a click or a search jump), or toggling it, keeps it open; the agent's own reveals, including `@` mentions in
+your prompt, do not. Upstream also keeps every such folder around the cursor after any tree key, including `a`, `p`
+and `y`, so turning auto-collapse on there never closes the folders the cursor sits in.
 
 **There is no `gitOperation` or background-task evidence from the host.** omp does not report these, so git and `gh`
 commands are recognised from the bash command line only, and background jobs are not shown.

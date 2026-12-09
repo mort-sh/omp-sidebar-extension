@@ -1361,6 +1361,8 @@ export class FileTreeController {
 			for (const p of hits) for (const a of ancestorsOf(p, cur.root)) open.add(a);
 			return { query: "", expanded: [...open], cursor: hits[0] ?? cur.cursor, scroll: null };
 		});
+		// The user went there: a folder the agent opened around the hit is theirs now (as with a cursor move).
+		if (this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
 	// ---------------------------------------------------------------- probes

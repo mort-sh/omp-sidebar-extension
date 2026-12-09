@@ -848,6 +848,22 @@ for (const [edit, env, expected] of [
 	});
 }
 
+test("a search jump into a folder the agent opened keeps it open under auto-collapse", async () => {
+	const world = deepWorld({ collapse: "on" });
+	await start(world);
+	mount(world);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await world.clock.settle();
+	expect(world.ctl.tree.expanded).toContain(DEEP);
+	await world.ctl.searchSubmit("y.ts");
+	await world.clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/y.ts`);
+	await world.clock.advance(11_000);
+	expect(world.ctl.tree.expanded).toContain(SRC);
+	expect(world.ctl.tree.expanded).toContain(DEEP);
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/y.ts`);
+});
+
 test("a cancelled timer is let go: turning auto-collapse off and on again does not pile up timers", async () => {
 	const world = deepWorld({ collapse: "on" });
 	await start(world);
