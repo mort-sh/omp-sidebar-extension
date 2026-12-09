@@ -83,6 +83,8 @@ export class PaneApp {
 	private ompColumns = 0;
 	/** Columns when the last resize settled: a resize that keeps them changed only the height. */
 	private settledColumns = 0;
+	/** The last request tmux settled at another width (asked, got); a clamp holds until the window changes. */
+	private clamped: { asked: number; got: number } | null = null;
 	private closed = false;
 	private queue: Promise<void> = Promise.resolve();
 	private unsub: (() => void)[] = [];
@@ -354,18 +356,25 @@ export class PaneApp {
 		this.settledColumns = columns;
 		const asked = this.pending;
 		this.pending = null;
-		if (asked?.columns === columns) return;
+		if (asked?.columns === columns) {
+			this.clamped = null;
+			return;
+		}
 		if (!changed && !this.fit) return;
 		const recent = asked !== null && this.host.now() - asked.at <= 1_000;
 		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
 		if (this.fit) {
 			if (window !== null && window !== this.windowColumns) {
 				this.windowColumns = window;
+				this.clamped = null;
 				this.scheduleFit(0);
 				return;
 			}
 			if (!changed) return;
-			if (recent) return;
+			if (recent && asked) {
+				this.clamped = { asked: asked.columns, got: columns };
+				return;
+			}
 			this.stopFit();
 		}
 		this.send({ t: "width", columns, of: window ?? this.ompColumns });
@@ -407,6 +416,8 @@ export class PaneApp {
 		const columns = this.term.columns;
 		if (target === columns || target === this.pending?.columns) return;
 		if (target < columns && columns - target < FIT_SHRINK_COLUMNS) return;
+		// tmux settled an earlier request at fewer columns: it cannot grant more until the window changes.
+		if (this.clamped && this.clamped.got === columns && target > columns && this.clamped.asked > columns) return;
 		this.pending = { columns: target, at: this.host.now() };
 		if (!(await sizer.resize(target).catch(() => false))) this.stopFit();
 	}

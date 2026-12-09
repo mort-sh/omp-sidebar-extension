@@ -151,14 +151,15 @@ export async function boot(
 		ompColumns?: number;
 		env?: Record<string, string | undefined>;
 		/** Auto-sizing: `hello` carries `autosize`, and the pane gets a fake tmux sizer over this window (or none). */
-		autosize?: { size: number; window: number | null; failResize?: boolean };
+		autosize?: { size: number; window: number | null; failResize?: boolean; max?: number };
 	} = {},
 ) {
 	const clock = new FakeClock();
 	const ran: Ran = [];
 	const term = new FakeTerminal(opts.columns ?? 48, opts.rows ?? 30);
 	const transport = new MemTransport();
-	const sizer = opts.autosize?.window ? new FakeSizer(term, opts.autosize.window, opts.autosize.failResize) : null;
+	const a = opts.autosize;
+	const sizer = a?.window ? new FakeSizer(term, a.window, a.failResize, a.max) : null;
 	let host!: PaneTestHost;
 	let exitCode: number | null = null;
 	const app = new PaneApp({
@@ -188,7 +189,7 @@ export async function boot(
 	return { app, term, transport, clock, ran, host, w, sizer, exit: () => exitCode };
 }
 
-/** A tmux pane in a window `window` columns wide: records what it is asked and resizes the fake terminal. */
+/** A tmux pane in a window `window` columns wide: records what it is asked and resizes the fake terminal (up to `max`). */
 export class FakeSizer implements PaneSizer {
 	resizes: number[] = [];
 	queries = 0;
@@ -196,6 +197,8 @@ export class FakeSizer implements PaneSizer {
 		private term: FakeTerminal,
 		public window: number,
 		public failResize = false,
+		/** tmux grants at most this many columns (the other panes' minimum widths). */
+		public max = Number.POSITIVE_INFINITY,
 	) {}
 	async windowColumns(): Promise<number | null> {
 		this.queries++;
@@ -204,7 +207,7 @@ export class FakeSizer implements PaneSizer {
 	async resize(columns: number): Promise<boolean> {
 		this.resizes.push(columns);
 		if (this.failResize) return false;
-		this.term.resize(columns, this.term.rows);
+		this.term.resize(Math.min(columns, this.max), this.term.rows);
 		return true;
 	}
 }

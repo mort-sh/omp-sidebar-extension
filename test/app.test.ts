@@ -379,6 +379,27 @@ describe("auto-sizing (tmux)", () => {
 		expect(b.term.columns).toBeGreaterThan(30);
 	});
 
+	test("tmux granting fewer columns than asked is not a resize by hand, and the pane does not ask again", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200, max: 40 } });
+		await b.clock.advance(1);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes).toEqual([30, 60]);
+		expect(b.term.columns).toBe(40);
+		// The wanted width changes (sizes on, then off) but still exceeds what tmux grants.
+		for (let i = 0; i < 4; i++) {
+			await b.app.ctl?.pressHeader("size");
+			await b.clock.advance(1_000);
+		}
+		expect(b.sizer?.resizes).toEqual([30, 60]);
+		expect(b.transport.of("width")).toEqual([]);
+		const sizer = b.sizer as NonNullable<typeof b.sizer>;
+		sizer.window = 100;
+		b.term.resize(41, 30);
+		await b.clock.advance(1_500);
+		expect(sizer.resizes.at(-1)).toBe(30);
+	});
+
 	test("where the pane cannot resize itself, or a resize fails, auto-sizing stays quiet", async () => {
 		const none = await boot(deep(), { autosize: { size: 0.3, window: null } });
 		await none.clock.advance(1_000);
