@@ -21,7 +21,14 @@
 			"Bash(git status:*)",
 			"Bash(git diff:*)",
 			"Bash(git log:*)",
-			"Bash(git-wt list:*)"
+			"Bash(git-wt list:*)",
+			"Bash(bd ready:*)",
+			"Bash(bd list:*)",
+			"Bash(bd show:*)",
+			"Bash(bd create:*)",
+			"Bash(bd update:*)",
+			"Bash(bd close:*)",
+			"Bash(bd prime:*)"
 		],
 		"deny": [
 			"Read(./.env)",
@@ -36,6 +43,18 @@
 		]
 	},
 	"hooks": {
+		"SessionStart": [
+			{
+				"matcher": "",
+				"hooks": [
+					{
+						"type": "command",
+						"command": "bd prime --hook-json 2>/dev/null || true",
+						"timeout": 10
+					}
+				]
+			}
+		],
 		"PostToolUse": [
 			{
 				"matcher": "Write|Edit|MultiEdit",

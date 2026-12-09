@@ -16,7 +16,37 @@ import { CHEVRON_CLOSED, CHEVRON_OPEN, fileIcon, GIT_COLOR, LIGHT_GIT_COLOR } fr
 import { dirname, inside, relative } from "./paths";
 import { type Bar, faint, type RowSpec, type RowsData, type Seg } from "./rows";
 import { BRANCH_ICON, LIGHT_TONES, TONES } from "./shell";
-import { type Activity, age, formatSize, LIGHT_THEME, type PaneTheme, stamp, underAny, visibleRows } from "./tree";
+import {
+	type Activity,
+	age,
+	type FileNode,
+	formatSize,
+	LIGHT_THEME,
+	type PaneTheme,
+	stamp,
+	underAny,
+	visibleRows,
+} from "./tree";
+
+/** Upstream v0.8.3 grid columns right of a name: git line and file counts, then the date, age or size. */
+const GIT_COLS = ["+", "-", "?", "M", "D"] as const;
+const COLS = [...GIT_COLS, "metric"] as const;
+type Col = (typeof COLS)[number];
+type Cells = Partial<Record<Col, Seg>>;
+/** Names keep at least this many columns: the value column, then the git columns give way first (upstream). */
+const NAME_MIN = 10;
+
+/**
+ * The column header row above the tree rows (upstream v0.8.3 `headers`): `Name` after a four-column indent, then the
+ * git and value labels right-aligned in boxes `width` wide, then `badge` blank columns over the git mark.
+ */
+export type ColumnHeaders = {
+	name: string;
+	git: { label: string; width: number } | null;
+	metric: { label: string; width: number } | null;
+	badge: number;
+	color: string;
+};
 
 /** A header button. `key` is `button-<id>`; `hint` is what the header says while it is hovered. */
 export type HeaderButton = { id: string; key: string; label: string; dim: boolean; hint: string };
@@ -55,7 +85,7 @@ type Common = {
 	unicode: boolean;
 };
 
-/** Tree mode: rows top to bottom are header, branch/hint, search, nav buttons, tree rows, footer. */
+/** Tree mode: rows top to bottom are header, branch/hint, search, nav buttons, column headers, tree rows, footer. */
 export type TreeView = Common & {
 	mode: "tree";
 	header: {
@@ -78,8 +108,34 @@ export type TreeView = Common & {
 		clear: PaneButton | null;
 	};
 	nav: { gap: 2; buttons: PaneButton[] };
+	/** Column header row between the key hints and the tree rows (`headers` on). */
+	headerRow: ColumnHeaders | null;
 	rows: RowsData;
 	footer: { selected: string | null; selectedDim: boolean; selectedColor: string; chip: Chip | null } | null;
+	/** Split preview of the file under the cursor (`p`), or null when hidden. */
+	split: SplitView | null;
+	/**
+	 * Columns that show every visible name whole beside all of its columns, and every header button (auto-sizing).
+	 * Names count one column per code point.
+	 */
+	want: number;
+};
+
+/**
+ * The split preview: a rule, a title row (`name`, `status` = shown lines / total, ` partial` when cut) and `rows` body
+ * rows of `text` numbered from `startLine`, or `note` instead of text. `at`: under the header or above the footer.
+ */
+export type SplitView = {
+	at: "top" | "bottom";
+	rows: number;
+	name: string;
+	status: string;
+	partial: boolean;
+	text: string;
+	startLine: number;
+	note: string | null;
+	color: string;
+	bar?: Bar;
 };
 
 /** Preview mode (a file shown in the pane). */
@@ -140,15 +196,9 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	if (t.preview) {
 		c.ensurePreview(t.preview);
 		const p: Previewed | null = c.previewed?.path === t.preview ? c.previewed : null;
-		const markdown = /\.(md|markdown|mdx)$/i.test(t.preview);
 		const all = (p?.text ?? "").split("\n").length;
 		c.previewRows = Math.max(4, bodyRows - (p?.note ? 3 : 2));
-		const win = previewLines(
-			p?.text ?? "",
-			Math.min(t.previewTop, Math.max(0, all - c.previewRows)),
-			c.previewRows,
-			markdown,
-		);
+		const win = previewLines(p?.text ?? "", Math.min(t.previewTop, Math.max(0, all - c.previewRows)), c.previewRows);
 		c.previewLine = win.top + 1;
 		const name =
 			t.preview !== t.root && inside(t.root, t.preview) ? relative(t.root, t.preview) : c.shortPath(t.preview);
@@ -196,7 +246,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				active: "",
 				...rowColors,
 				pointer: false,
-				preview: { text: win.text, path: t.preview, startLine: win.top + 1, markdown },
+				preview: { text: win.text, path: t.preview, startLine: win.top + 1 },
 			},
 		};
 	}
@@ -210,8 +260,15 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	const untracked = new Set(t.untrackedDirs);
 	const width = Math.max(24, size.columns);
 	const rows = visibleRows(t);
-	const fixed = 3 + (t.top ? (t.branch ? 1 : 0) : c.showHints ? 1 : 0) + (t.selected || latest ? 1 : 0);
-	const room = Math.max(5, bodyRows - fixed);
+	const fixed =
+		3 + (c.showHeaders ? 1 : 0) + (t.top ? (t.branch ? 1 : 0) : c.showHints ? 1 : 0) + (t.selected || latest ? 1 : 0);
+	// Upstream v0.8.3 split preview: about 45% of the body, at least 6 rows, only while the tree keeps 5 rows plus
+	// the chrome, and only on a file (this port has no treemap for folders).
+	const target = t.split ? c.peekTarget() : "";
+	const spare = bodyRows - fixed - 5;
+	const splitRows = target && spare >= 6 ? Math.min(Math.max(6, Math.floor(bodyRows * 0.45)), spare) : 0;
+	c.splitShown = splitRows > 0;
+	const room = Math.max(5, bodyRows - fixed - splitRows);
 	const isLit = (id: string) => bright.has(id) || dimmed.has(id);
 	const focus =
 		c.followClaude && t.flashOn ? ([...t.flash].reverse().find(id => id !== BRANCH_ROW) ?? t.cursor) : t.cursor;
@@ -247,10 +304,9 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	}
 	c.viewport = { from, max };
 	const shown = rows.slice(from, from + room - pinned.length);
-	if (t.showSize)
-		c.wantSizes(
-			[...pinned, ...shown].filter(r => r.node.kind === "dir" && !(r.node.id in t.dirSizes)).map(r => r.node.id),
-		);
+	const onScreenDirs = [...pinned, ...shown].filter(r => r.node.kind === "dir").map(r => r.node.id);
+	if (t.showSize) c.wantSizes(onScreenDirs.filter(id => !(id in t.dirSizes)));
+	else c.wantTimes(onScreenDirs);
 	const totals: [number, number] = t.top ? (t.diff[t.root] ?? [0, 0]) : [0, 0];
 	const countSegs = (n: [number, number, number] | undefined): Seg[] => {
 		if (!n) return [];
@@ -261,10 +317,13 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		return out;
 	};
 	const rootCounts = t.top ? countSegs(t.counts[t.root]) : [];
+	// Upstream v0.8.3 order: [unselect], up, cwd, hidden, size, collapse, autocollapse, ..., refresh.
 	const buttons = [
+		...(t.selected
+			? [{ id: "unselect", label: unicode ? "⊘" : "\u{f0777}", dim: false, hint: "clear selection" }]
+			: []),
 		{ id: "up", label: unicode ? "↑" : "\u{f005d}", dim: true, hint: "parent folder" },
 		{ id: "cwd", label: unicode ? "⌂" : "\u{f02dc}", dim: !c.follow, hint: "follow the cwd" },
-		{ id: "refresh", label: unicode ? "↻" : "\u{f0450}", dim: true, hint: "reload tree and git" },
 		{
 			id: "hidden",
 			label: unicode ? (t.showHidden ? "◉" : "○") : t.showHidden ? "\u{f0208}" : "\u{f0209}",
@@ -278,13 +337,75 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			hint: t.showSize ? "show dates" : "show sizes",
 		},
 		{ id: "collapse", label: unicode ? "⊟" : "\u{eac5}", dim: true, hint: "collapse all" },
-		...(t.selected
-			? [{ id: "unselect", label: unicode ? "⊘" : "\u{f0777}", dim: false, hint: "clear selection" }]
-			: []),
+		{
+			id: "autocollapse",
+			label: unicode ? "◷" : "\u{ea82}",
+			dim: !c.autoCollapseOn,
+			hint: "auto-collapse opened folders",
+		},
+		{
+			id: "split",
+			label: unicode ? "⊡" : "\u{eb57}",
+			dim: !t.split,
+			hint: t.split ? "hide preview" : "show preview",
+		},
+		{ id: "refresh", label: unicode ? "↻" : "\u{f0450}", dim: true, hint: "reload tree and git" },
 	];
 	const header = t.top
 		? [t.top.split("/").pop() ?? t.top, t.prefix.replace(/\/$/, "")].filter(Boolean).join("/")
 		: t.root.split("/").pop() || t.root;
+	// Too little room beside the title: drop buttons in upstream's order until the rest fits.
+	const toolRoom = size.columns - header.length - 4;
+	const toolWidth = (list: typeof buttons) =>
+		list.reduce((w, b) => w + [...b.label].length, 0) + Math.max(0, list.length - 1) + 1;
+	let toolButtons = buttons;
+	for (const drop of ["autocollapse", "size", "collapse", "refresh"]) {
+		if (toolWidth(toolButtons) <= toolRoom) break;
+		toolButtons = toolButtons.filter(b => b.id !== drop);
+	}
+
+	// Upstream v0.8.3 column grid: git counts and the value each get a right-aligned column as wide as their widest
+	// cell on screen; the value goes first, then the git columns, when names would get narrower than NAME_MIN.
+	const drawnRows = [...pinned, ...shown];
+	const cellsOf = (n: FileNode): Cells => {
+		const loc = t.diff[n.id];
+		const counts = n.kind === "dir" ? t.counts[n.id] : undefined;
+		const changed = n.kind === "dir" ? c.dirTime(n.id) : n.mtime;
+		const metric = t.showSize
+			? n.kind === "dir"
+				? n.id in t.dirSizes
+					? formatSize(t.dirSizes[n.id] ?? -1)
+					: "…"
+				: n.kind === "file" || (n.kind === "link" && n.size > 0)
+					? formatSize(n.size)
+					: ""
+			: n.kind === "file" || n.kind === "dir"
+				? c.showAge
+					? age(changed, now)
+					: stamp(changed)
+				: "";
+		const cells: Cells = {};
+		if (loc && loc[0] > 0) cells["+"] = { t: `+${loc[0]}`, c: addColor };
+		if (loc && loc[1] > 0) cells["-"] = { t: `-${loc[1]}`, c: delColor };
+		if (counts && counts[0] > 0) cells["?"] = { t: `?:${counts[0]}`, c: gitColors["?"] ?? addColor };
+		if (counts && counts[1] > 0) cells.M = { t: `M:${counts[1]}`, c: gitColors.M ?? "#e5c07b" };
+		if (counts && counts[2] > 0) cells.D = { t: `D:${counts[2]}`, c: theme.urgent };
+		if (metric) cells.metric = { t: metric, c: theme.muted };
+		return cells;
+	};
+	const allCells = new Map(drawnRows.map(r => [r.node.id, cellsOf(r.node)]));
+	const widths: Partial<Record<Col, number>> = {};
+	for (const cells of allCells.values())
+		for (const col of COLS) {
+			const cell = cells[col];
+			if (cell) widths[col] = Math.max(widths[col] ?? 0, [...cell.t].length);
+		}
+	const maxDepth = drawnRows.reduce((m, r) => Math.max(m, r.depth), 0);
+	const tailSum = () => COLS.reduce((w, col) => w + (widths[col] ? (widths[col] ?? 0) + 1 : 0), 0);
+	const fullTail = tailSum();
+	if (width - 6 - maxDepth * 2 - tailSum() - 2 < NAME_MIN) delete widths.metric;
+	if (width - 6 - maxDepth * 2 - tailSum() - 2 < NAME_MIN) for (const col of GIT_COLS) delete widths[col];
+	const tailCells = tailSum();
 
 	const rowSpec = (r: (typeof rows)[number]): RowSpec => {
 		const n = r.node;
@@ -300,30 +421,11 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			? theme.muted
 			: (gitColor ?? (n.hidden ? theme.muted : n.kind === "dir" ? theme.accent : theme.muted));
 		const nameColor = isIgnored ? theme.muted : (gitColor ?? (n.hidden ? theme.muted : theme.fg || undefined));
-		const loc = t.diff[n.id];
-		const meta = t.showSize
-			? n.kind === "dir"
-				? n.id in t.dirSizes
-					? formatSize(t.dirSizes[n.id] ?? -1)
-					: "…"
-				: n.kind === "file" || (n.kind === "link" && n.size > 0)
-					? formatSize(n.size)
-					: ""
-			: loc
-				? ""
-				: n.kind === "file"
-					? c.showAge
-						? age(n.mtime, now)
-						: stamp(n.mtime)
-					: "";
-		const locText = loc ? `${loc[0] ? ` +${loc[0]}` : ""}${loc[1] ? ` -${loc[1]}` : ""}` : "";
-		const dirCounts = n.kind === "dir" ? countSegs(t.counts[n.id]) : [];
-		const badge = dirCounts.length ? "" : status ? ` ${status}` : isIgnored ? (unicode ? " ⊘" : " \u{f05e}") : "  ";
-		const countsText = dirCounts.map(x => x.t).join("");
-		const cols = Math.max(
-			4,
-			width - r.depth * 2 - 6 - (meta ? meta.length + 1 : 0) - locText.length - badge.length - countsText.length,
-		);
+		const cells = allCells.get(n.id) ?? cellsOf(n);
+		if (cells.metric && gitColor && !isIgnored) cells.metric = { ...cells.metric, c: gitColor };
+		const hasCounts = Boolean(cells["?"] || cells.M || cells.D);
+		const badge = hasCounts ? "  " : status ? ` ${status}` : isIgnored ? (unicode ? " ⊘" : " \u{f05e}") : "  ";
+		const cols = Math.max(4, width - r.depth * 2 - 6 - tailCells - badge.length);
 		const name = n.name.length > cols ? `${n.name.slice(0, cols - 1)}…` : n.name;
 		const caret = `${n.kind === "dir" ? (unicode ? (r.open ? "▾" : "▸") : r.open ? CHEVRON_OPEN : CHEVRON_CLOSED) : " "} `;
 		const isRepo = n.kind === "dir" && n.id === t.top;
@@ -337,14 +439,27 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				? { t: name, sh: tone, dim: isDim, b: isBright }
 				: { t: name, c: nameColor, b: n.id === t.selected, s: status === "D" && n.kind !== "dir" },
 		];
-		const right: Seg[] = [];
-		if (meta) right.push({ t: ` ${meta}`, c: theme.muted });
-		if (loc && loc[0] > 0) right.push({ t: ` +${loc[0]}`, c: addColor });
-		if (loc && loc[1] > 0) right.push({ t: ` -${loc[1]}`, c: delColor });
-		right.push(...dirCounts);
-		if (badge) right.push({ t: badge, c: status ? gitColor : theme.muted, b: true });
+		const right: Seg[] = COLS.filter(col => widths[col]).map(col => {
+			const cell = cells[col];
+			const text = ` ${(cell?.t ?? "").padStart(widths[col] ?? 0)}`;
+			return cell ? { t: text, c: cell.c } : { t: text };
+		});
+		right.push({ t: badge, c: status && !hasCounts ? gitColor : theme.muted, b: true });
 		return { id: n.id, left: clean(left), right: clean(right) };
 	};
+	const gitSpan = GIT_COLS.reduce((w, col) => w + (widths[col] ? (widths[col] ?? 0) + 1 : 0), 0);
+	const metricSpan = widths.metric ? widths.metric + 1 : 0;
+	const gitLabel = size.columns - Math.max(metricSpan, 11) - 20 >= 12 ? "Git (LOC)" : "Git";
+	const metricLabel = t.showSize ? "Size" : "Modified";
+	const columnHeaders: ColumnHeaders | null = c.showHeaders
+		? {
+				name: "Name",
+				git: gitSpan ? { label: gitLabel, width: Math.max(gitSpan, gitLabel.length + 3) } : null,
+				metric: metricSpan ? { label: metricLabel, width: Math.max(metricSpan, metricLabel.length + 3) } : null,
+				badge: 2,
+				color: theme.muted,
+			}
+		: null;
 
 	const note = (text: string): RowSpec => ({ id: "", left: [{ t: text, c: theme.muted }], right: [] });
 	const specs: RowSpec[] = [
@@ -363,6 +478,41 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 					track: theme.muted,
 				}
 			: undefined;
+
+	let split: SplitView | null = null;
+	if (splitRows) {
+		const rowsShown = splitRows - 2;
+		c.peekRows = rowsShown;
+		c.ensurePeek(target);
+		const p = c.peeked;
+		const text = p?.text ?? "";
+		const lines = text.split("\n");
+		const last = Math.max(0, lines.length - rowsShown);
+		const start = Math.min(c.peekTop, last);
+		const win = previewLines(text, start, rowsShown);
+		const thumb = Math.max(1, Math.round((rowsShown * rowsShown) / Math.max(1, lines.length)));
+		split = {
+			at: c.options.split === "top" ? "top" : "bottom",
+			rows: rowsShown,
+			name: inside(t.root, target) ? relative(t.root, target) : c.shortPath(target),
+			status: text ? `${start + 1}–${Math.min(lines.length, start + rowsShown)}/${lines.length}` : "",
+			partial: Boolean(p?.note && p.text),
+			text: win.text,
+			startLine: win.top + 1,
+			note: !p ? "reading…" : p.text ? null : p.note || "empty file",
+			color: theme.muted,
+			...(lines.length > rowsShown
+				? {
+						bar: {
+							pos: last ? Math.round((start / last) * (rowsShown - thumb)) : 0,
+							size: thumb,
+							thumb: theme.accent,
+							track: theme.muted,
+						},
+					}
+				: {}),
+		};
+	}
 
 	let branch: BranchRow | null = null;
 	if (t.top && t.branch) {
@@ -414,9 +564,9 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		header: {
 			title: header,
 			titleColor: theme.accent,
-			hint: hint(buttons, header.length),
+			hint: hint(toolButtons, header.length),
 			gap: 1,
-			buttons: buttons.map(headerButton),
+			buttons: toolButtons.map(headerButton),
 		},
 		branch,
 		gitHint:
@@ -448,7 +598,14 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				{ key: "nav-s", hotkey: "s", label: unicode ? "search" : "\u{f0349} search", dim: true },
 			],
 		},
+		headerRow: columnHeaders,
 		rows: { rows: specs, active: t.cursor, ...rowColors, pointer: c.pointer, ...(bar ? { bar } : {}) },
+		split,
+		want: Math.max(
+			24,
+			header.length + 4 + toolWidth(buttons),
+			rows.reduce((m, r) => Math.max(m, r.depth * 2 + 8 + fullTail + [...r.node.name].length), 0) + (bar ? 1 : 0),
+		),
 		footer:
 			t.selected || latest
 				? {

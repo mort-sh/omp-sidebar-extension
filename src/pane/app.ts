@@ -1,11 +1,12 @@
 // The pane program's logic, written against small injectable interfaces so it runs without a real TTY or socket.
+import { FIT_MIN_COLUMNS, FIT_MS, FIT_SHRINK_COLUMNS } from "../constants";
 import { FileTreeController } from "../controller";
 import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
 import type { OmpMessage, PaneMessage } from "../protocol";
 import { TICK_MS } from "../rows";
 import { view as makeView, type PaneView } from "../view";
 import { type InputEvent, InputParser, type KeyEvent, type MouseEvent } from "./input";
-import { type HostHooks, NodeHost, type PaneHost } from "./node-host";
+import { type HostHooks, NodeHost, type PaneHost, type PaneSizer, tmuxSizer } from "./node-host";
 import { defaultUi, detectColor, type Frame, hasShimmer, type PaneUi, renderPane } from "./render";
 
 /** The terminal the pane draws on. */
@@ -37,13 +38,15 @@ export interface AppOptions {
 	/** Build the host; default `NodeHost`. Tests pass a fake. */
 	makeHost?: (hooks: HostHooks) => PaneHost;
 	onExit?: (code: number) => void;
-	/** Demo mode: show this directory with default options. */
-	demo?: { dir: string; options?: Partial<Options> };
+	/** Demo mode: show this directory with default options (and auto-sizing at `autosize.size`, where possible). */
+	demo?: { dir: string; options?: Partial<Options>; autosize?: { size: number } };
 	/** Wait for the rest of an escape sequence before reporting a lone ESC (ms). */
 	escMs?: number;
 	/** Quiet time after the last resize before `{t:"width"}` is sent (ms). */
 	resizeMs?: number;
 	env?: Record<string, string | undefined>;
+	/** Build the pane resizer; default: the tmux one from `env` (null outside tmux). Tests pass a fake. */
+	makeSizer?: (host: PaneHost) => PaneSizer | null;
 }
 
 /** Alternate screen, hidden cursor, SGR mouse with any-motion, bracketed paste, focus reporting. */
@@ -78,6 +81,10 @@ export class PaneApp {
 	private resizeTimer: { cancel(): void } | null = null;
 	private lastSelected: string | null = null;
 	private ompColumns = 0;
+	/** Columns when the last resize settled: a resize that keeps them changed only the height. */
+	private settledColumns = 0;
+	/** The last request tmux settled at another width (asked, got); a clamp holds until the window changes. */
+	private clamped: { asked: number; got: number } | null = null;
 	private closed = false;
 	private queue: Promise<void> = Promise.resolve();
 	private unsub: (() => void)[] = [];
@@ -85,6 +92,16 @@ export class PaneApp {
 	private readonly transport: Transport | null;
 	private readonly opts: AppOptions;
 	private painting = false;
+	/** Resizes this pane (tmux), or null where nothing can. */
+	private readonly sizer: PaneSizer | null;
+	/** Auto-sizing is on for this pane: the `size` limit from `hello`. Null when off, stopped or impossible. */
+	private fit: { size: number } | null = null;
+	private windowColumns = 0;
+	/** Columns the tree wants (from the last view). */
+	private want = 0;
+	/** The pane's own resize request in flight: asked width, width when asked, and when. */
+	private pending: { columns: number; from: number; at: number } | null = null;
+	private fitTimer: { cancel(): void } | null = null;
 
 	constructor(opts: AppOptions) {
 		this.opts = opts;
@@ -99,12 +116,18 @@ export class PaneApp {
 			writeTerminal: s => this.term.write(s),
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
+		const host = this.host;
+		this.sizer =
+			opts.makeSizer === undefined
+				? tmuxSizer(opts.env ?? process.env, (argv, init) => host.run(argv, init))
+				: opts.makeSizer(host);
 	}
 
 	/** Enter the alternate screen, start listening and (demo) load the directory. */
 	async start(): Promise<void> {
 		this.term.write(ENTER);
 		this.unsub.push(this.term.onInput(d => this.onInput(d)));
+		this.settledColumns = this.term.columns;
 		this.unsub.push(this.term.onResize(() => this.onResize()));
 		if (this.transport) {
 			this.transport.onMessage(m => {
@@ -119,6 +142,7 @@ export class PaneApp {
 				sessionId: "demo",
 				light: false,
 				columns: 0,
+				...(this.opts.demo.autosize ? { autosize: this.opts.demo.autosize } : {}),
 			});
 		}
 	}
@@ -131,6 +155,7 @@ export class PaneApp {
 		this.tick?.cancel();
 		this.escTimer?.cancel();
 		this.resizeTimer?.cancel();
+		this.fitTimer?.cancel();
 		this.ctl?.dispose();
 		(this.host as { dispose?: () => void }).dispose?.();
 		for (const u of this.unsub) u();
@@ -165,12 +190,15 @@ export class PaneApp {
 		this.host.setLight(m.light);
 		this.ompColumns = m.columns;
 		this.lastSelected = null;
+		this.stopFit();
+		this.want = 0;
 		const ctl = new FileTreeController(this.host, m.options);
 		this.ctl = ctl;
 		await ctl.sessionStart();
 		await ctl.sessionRestart("startup", m.cwd);
 		this.send({ t: "ready" });
 		this.host.invalidate();
+		if (m.autosize) await this.startFit(m.autosize.size);
 	}
 
 	private async onMessage(m: OmpMessage): Promise<void> {
@@ -264,6 +292,10 @@ export class PaneApp {
 			this.frame = frame;
 			this.write(frame, size);
 			this.updateTick(hasShimmer(v));
+			if (!cached && v.mode === "tree" && v.want !== this.want) {
+				this.want = v.want;
+				if (this.fit) this.scheduleFit();
+			}
 		} finally {
 			this.painting = false;
 		}
@@ -306,8 +338,121 @@ export class PaneApp {
 		this.paint();
 		this.resizeTimer?.cancel();
 		this.resizeTimer = this.host.after(this.opts.resizeMs ?? 150, () => {
-			this.send({ t: "width", columns: this.term.columns, of: this.ompColumns });
+			this.resizeTimer = null;
+			this.run(this.resized());
 		});
+	}
+
+	/**
+	 * A resize settled. The rules, in order:
+	 * - Same column count as the last settle (height only): no width to save and `pending` stays, since the pane's own
+	 *   request has not landed yet. While fitting, a new window width still refits.
+	 * - Otherwise the settle consumes `pending`. Exactly the asked width: the pane's own request (any clamp is over).
+	 * - While fitting, a new window width refits and forgets any clamp (the pane's own width follows the window).
+	 * - While fitting, a settle within a second of the pane's request that lands strictly between the width at request
+	 *   time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is not asked again
+	 *   until the window changes. tmux never overshoots or goes the other way, so anything else is the user's.
+	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`).
+	 * The pane never asks while a resize is settling, so a drag is never fought mid-way. The one case it cannot tell
+	 * apart: a drag that ends within a second of a request, strictly between the old and the asked width, reads as a
+	 * clamp; fitting then continues from the user's width (the next refit may move it).
+	 * `hello` again stops fitting and drops `pending`; the new `autosize` starts afresh (window read, clamp forgotten).
+	 */
+	private async resized(): Promise<void> {
+		const columns = this.term.columns;
+		const changed = columns !== this.settledColumns;
+		this.settledColumns = columns;
+		if (!changed) {
+			if (this.fit) await this.refitOnWindowChange();
+			return;
+		}
+		const asked = this.pending;
+		this.pending = null;
+		if (asked?.columns === columns) {
+			this.clamped = null;
+			// One tmux query per own resize: a window change landing in the same settle must still refit.
+			if (this.fit) await this.refitOnWindowChange();
+			return;
+		}
+		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
+		if (this.fit) {
+			if (window !== null && window !== this.windowColumns) {
+				this.windowColumns = window;
+				this.clamped = null;
+				this.scheduleFit(0);
+				return;
+			}
+			const short =
+				asked !== null &&
+				this.host.now() - asked.at <= 1_000 &&
+				Math.min(asked.from, asked.columns) < columns &&
+				columns < Math.max(asked.from, asked.columns);
+			if (asked && short) {
+				this.clamped = { asked: asked.columns, got: columns };
+				return;
+			}
+			this.stopFit();
+		}
+		this.send({ t: "width", columns, of: window ?? this.ompColumns });
+	}
+
+	private async refitOnWindowChange(): Promise<void> {
+		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
+		if (!this.fit || window === null || window === this.windowColumns) return;
+		this.windowColumns = window;
+		this.clamped = null;
+		// A request tmux never applied belonged to the old window: let the new one ask for that width again.
+		this.pending = null;
+		this.scheduleFit(0);
+	}
+
+	// ---------------------------------------------------------------- auto-sizing (tmux)
+
+	private async startFit(size: number): Promise<void> {
+		const sizer = this.sizer;
+		if (!sizer) return;
+		const window = await sizer.windowColumns().catch(() => null);
+		if (window === null || this.closed) return;
+		this.fit = { size };
+		this.windowColumns = window;
+		this.clamped = null;
+		this.scheduleFit(0);
+	}
+
+	private stopFit(): void {
+		this.fit = null;
+		this.fitTimer?.cancel();
+		this.fitTimer = null;
+		this.pending = null;
+	}
+
+	private scheduleFit(ms = FIT_MS): void {
+		this.fitTimer?.cancel();
+		this.fitTimer = this.host.after(ms, () => {
+			this.fitTimer = null;
+			this.run(this.applyFit());
+		});
+	}
+
+	/** Ask for the width the tree wants, within `[min(FIT_MIN_COLUMNS, cap), cap]`; nothing when it would not change. */
+	private async applyFit(): Promise<void> {
+		const sizer = this.sizer;
+		if (!this.fit || !sizer || !this.want || this.closed) return;
+		// Never resize in the middle of a resize (the user may be dragging): try again once it settles.
+		if (this.resizeTimer) {
+			this.scheduleFit();
+			return;
+		}
+		const cap = Math.max(1, Math.round(this.windowColumns * this.fit.size));
+		const target = Math.max(Math.min(FIT_MIN_COLUMNS, cap), Math.min(cap, this.want));
+		const columns = this.term.columns;
+		if (target === columns || target === this.pending?.columns) return;
+		if (target < columns && columns - target < FIT_SHRINK_COLUMNS) return;
+		// tmux settled an earlier request short of it: it cannot go further that way until the window changes.
+		const c = this.clamped;
+		if (c && c.got === columns && Math.sign(target - columns) === Math.sign(c.asked - columns)) return;
+		this.pending = { columns: target, from: columns, at: this.host.now() };
+		if (!(await sizer.resize(target).catch(() => false))) this.stopFit();
 	}
 
 	// ---------------------------------------------------------------- input
@@ -439,7 +584,13 @@ export class PaneApp {
 		if (!ctl || !frame) return;
 		const isRow = target !== undefined && this.rowIndex.has(target);
 		const element =
-			target && !isRow && target !== "q" && target !== "bar" && target !== "#branch" && !target.startsWith("tab:")
+			target &&
+			!isRow &&
+			target !== "q" &&
+			target !== "bar" &&
+			target !== "split" &&
+			target !== "#branch" &&
+			!target.startsWith("tab:")
 				? target
 				: "";
 		const row = isRow ? y - frame.rowsTop : -1;
@@ -456,7 +607,7 @@ export class PaneApp {
 		const ctl = this.ctl;
 		if (!ctl || !this.frame) return;
 		if (e.kind === "wheel") {
-			this.run(ctl.scroll(e.by ?? 0));
+			this.run(ctl.scroll(e.by ?? 0, this.targetAt(e.x, e.y) === "split"));
 			return;
 		}
 		if (e.kind === "up") {

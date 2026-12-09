@@ -1,6 +1,8 @@
 // Ported from data-goblin/claude-code-filetree v0.2.26 (MIT, Copyright (c) 2026 Kurt Buhler): tests/surfaces.test.tsx
 // (terminal surface) rebuilt on the host-agnostic controller + view data.
 import { afterEach, expect, test } from "bun:test";
+import { NEWEST_SH } from "../src/constants";
+import type { Options } from "../src/host";
 import { LINUX_LAUNCH, TMUX_OPEN } from "../src/open";
 import { useDrives } from "../src/paths";
 import {
@@ -8,6 +10,7 @@ import {
 	makeWorld,
 	mount,
 	NERD,
+	type Pane,
 	paneSize,
 	STAMP,
 	shimmerText,
@@ -845,6 +848,69 @@ for (const [edit, env, expected] of [
 	});
 }
 
+test("a search jump into a folder the agent opened keeps it open under auto-collapse", async () => {
+	const world = deepWorld({ collapse: "on" });
+	await start(world);
+	mount(world);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await world.clock.settle();
+	expect(world.ctl.tree.expanded).toContain(DEEP);
+	await world.ctl.searchSubmit("y.ts");
+	await world.clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/y.ts`);
+	await world.clock.advance(11_000);
+	expect(world.ctl.tree.expanded).toContain(SRC);
+	expect(world.ctl.tree.expanded).toContain(DEEP);
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/y.ts`);
+});
+
+test("a search with no hit moves nothing, so the agent's folders around the cursor still auto-collapse", async () => {
+	const world = deepWorld({ collapse: "on" });
+	await start(world);
+	mount(world);
+	await world.ctl.promptSubmit("look at @src/deep/x.ts");
+	await world.clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/x.ts`);
+	await world.ctl.searchSubmit("no-such-file");
+	await world.clock.settle();
+	await world.clock.advance(11_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+});
+
+test("a cancelled timer is let go: turning auto-collapse off and on again does not pile up timers", async () => {
+	const world = deepWorld({ collapse: "on" });
+	await start(world);
+	const ui = mount(world);
+	await world.ctl.promptSubmit("look at @src/deep/x.ts");
+	await world.clock.settle();
+	// The live timer count is private state with no observable symptom short of memory, so the test reads it directly.
+	const ctl: unknown = world.ctl;
+	const timers = () =>
+		ctl && typeof ctl === "object" && "timers" in ctl && ctl.timers instanceof Set ? ctl.timers.size : -1;
+	const before = timers();
+	expect(before).toBeGreaterThan(0);
+	for (let i = 0; i < 50; i++) for (const _ of [0, 1]) await ui.press({ key: "autocollapse" });
+	expect(timers()).toBe(before);
+	await world.clock.advance(11_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+});
+
+test("keys that do not move the cursor leave the agent's folders to auto-collapse: `a` turns it on and they close", async () => {
+	const world = deepWorld();
+	await start(world);
+	const ui = mount(world);
+	await world.ctl.promptSubmit("look at @src/deep/x.ts");
+	await world.clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/x.ts`);
+	await world.clock.advance(11_000);
+	for (const key of ["y", "p", "f", "b", "p"]) await ui.post({ key });
+	expect(world.ctl.tree.expanded).toContain(SRC);
+	await ui.post({ key: "a" });
+	await world.clock.advance(1_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+	expect(world.ctl.tree.expanded).not.toContain(DEEP);
+});
+
 test("open with on linux: the command runs detached, like the default opener", async () => {
 	const root = "/home/k/proj";
 	const world = makeWorld(
@@ -859,7 +925,7 @@ test("open with on linux: the command runs detached, like the default opener", a
 	expect(world.ran).toContainEqual(["sh", "-c", LINUX_LAUNCH, "sh", "evince", `${root}/a.pdf`]);
 });
 
-test("open with preview: End shows the last screen, an edit reloads the file, a fence the window starts in is reopened, and a new session starts on the tree", async () => {
+test("open with preview: End shows the last screen, an edit reloads the file, a Markdown window keeps its line numbers, and a new session starts on the tree", async () => {
 	const root = "/Users/k/proj";
 	const body = Array.from({ length: 60 }, (_, i) => `line ${i}`);
 	const doc = ["# Doc", "~~~sh", "```", ...body, "~~~", "after"].join("\n");
@@ -900,7 +966,8 @@ test("open with preview: End shows the last screen, an edit reloads the file, a 
 	for (let i = 0; i < 4; i++) await ui.post({ key: "down" });
 	await clock.settle();
 	shown = JSON.stringify(ui.drawn());
-	expect(shown).toContain('"text":"~~~sh\\nline 1');
+	expect(shown).toContain('"text":"line 1\\nline 2');
+	expect(shown).toContain('"startLine":5');
 	ui.unmount();
 	await start(world);
 	const again = mount(world, paneSize(60, 20));
@@ -1329,22 +1396,25 @@ test("a light theme setting draws every color at AAA contrast, and a dark theme 
 
 test("size column: the toggle swaps dates for sizes, folders are sized with du, an edit re-sizes its folders", async () => {
 	const root = "/home/k/proj";
-	const world = makeWorld({
-		os: "linux",
-		env: { HOME: "/home/k" },
-		cwd: root,
-		top: root,
-		dirs: {
-			[root]: [
-				["src", "dir"],
-				["README.md", "file"],
-			],
-			[`${root}/src`]: [["a.ts", "file"]],
+	const world = makeWorld(
+		{
+			os: "linux",
+			env: { HOME: "/home/k" },
+			cwd: root,
+			top: root,
+			dirs: {
+				[root]: [
+					["src", "dir"],
+					["README.md", "file"],
+				],
+				[`${root}/src`]: [["a.ts", "file"]],
+			},
+			status: "## main\0",
+			numstat: "",
+			du: { [`${root}/src`]: `2048\t${root}/src\n` },
 		},
-		status: "## main\0",
-		numstat: "",
-		du: { [`${root}/src`]: `2048\t${root}/src\n` },
-	});
+		{ column: "date" },
+	);
 	const { ran, clock } = world;
 	await start(world);
 	const ui = mount(world);
@@ -1503,6 +1573,150 @@ test("age column: files show how long ago they changed, the toggle swaps ages fo
 	expect(shown).toContain(" 15m");
 });
 
+test("by default the right column says how long ago a file changed, also next to its line counts", async () => {
+	const root = "/home/k/proj";
+	const now = 1_800_000_000_000;
+	const world = makeWorld({
+		os: "linux",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: { [root]: [["a.ts", "file"]] },
+		mtimes: { [`${root}/a.ts`]: now - 4 * 86_400_000 },
+		status: "## main\0 M a.ts\0",
+		numstat: "3\t1\ta.ts\0",
+	});
+	await start(world);
+	const ui = mount(world);
+	await world.clock.settle();
+	const row = ui.tree().rows.rows.find(r => r.id === `${root}/a.ts`);
+	const right = (row?.right ?? []).map(s => s.t).join("");
+	expect(right).toContain(" 4d");
+	expect(right).toContain(" +3");
+	expect(texts(ui)).not.toMatch(STAMP);
+});
+
+const NEWEST = (ran: string[][]) => ran.filter(a => a[0] === "sh" && a[2] === NEWEST_SH);
+const rightOf = (ui: Pane, id: string) =>
+	(ui.tree().rows.rows.find(r => r.id === id)?.right ?? []).map(s => s.t).join("");
+
+test("a folder's date is its newest file underneath, one scan dates the folders below it, and a write moves it on", async () => {
+	const root = "/home/k/proj";
+	const now = 1_800_000_000_000;
+	const world = makeWorld({
+		os: "linux",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: {
+			[root]: [["src", "dir"]],
+			[`${root}/src`]: [
+				["a.ts", "file"],
+				["lib", "dir"],
+			],
+			[`${root}/src/lib`]: [["b.ts", "file"]],
+		},
+		mtimes: { [`${root}/src/a.ts`]: now - 2 * 86_400_000, [`${root}/src/lib/b.ts`]: now - 5 * 3_600_000 },
+		status: "## main\0",
+		numstat: "",
+	});
+	const { clock, ran } = world;
+	await start(world);
+	const ui = mount(world);
+	await clock.settle();
+	expect(rightOf(ui, `${root}/src`)).toContain(" 5h");
+	expect(NEWEST(ran)).toHaveLength(1);
+	await ui.post({ press: `${root}/src` });
+	await clock.settle();
+	expect(rightOf(ui, `${root}/src/lib`)).toContain(" 5h");
+	expect(NEWEST(ran)).toHaveLength(1);
+	world.w.mtimes = { ...world.w.mtimes, [`${root}/src/a.ts`]: now };
+	await tool(world, { tool: "Edit", file_path: `${root}/src/a.ts`, old_string: "a", new_string: "b" });
+	await clock.settle();
+	expect(rightOf(ui, `${root}/src`)).toContain(" now");
+	expect(rightOf(ui, `${root}/src/lib`)).toContain(" 5h");
+});
+
+test("folder date scans skip heavy folders: node_modules is pruned below and dated only by its own files", async () => {
+	const root = "/home/k/proj";
+	const world = makeWorld({
+		os: "darwin",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: {
+			[root]: [
+				["node_modules", "dir"],
+				["src", "dir"],
+			],
+			[`${root}/node_modules`]: [["dep", "dir"]],
+			[`${root}/node_modules/dep`]: [["index.js", "file"]],
+			[`${root}/src`]: [["a.ts", "file"]],
+		},
+		status: "## main\0",
+		numstat: "",
+	});
+	const { clock, ran } = world;
+	await start(world);
+	const ui = mount(world);
+	await clock.settle();
+	const scans = NEWEST(ran);
+	expect(scans.map(a => a[4])).toEqual([`${root}/src`, `${root}/node_modules`]);
+	expect(scans[0]?.slice(5, 9)).toEqual(["-f%m %N", "(", "-name", ".git"]);
+	expect(scans[0]).toContain("node_modules");
+	expect(scans[1]?.slice(5)).toEqual(["-f%m %N", "-maxdepth", "1"]);
+	expect(rightOf(ui, `${root}/node_modules`)).not.toMatch(/\d/);
+	expect(rightOf(ui, `${root}/src`)).toContain(" 2023");
+});
+
+test("a folder whose date scan keeps failing is tried three times, then stays blank without more scans", async () => {
+	const root = "/home/k/proj";
+	const world = makeWorld({
+		os: "linux",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: { [root]: [["src", "dir"]], [`${root}/src`]: [["a.ts", "file"]] },
+		status: "## main\0",
+		numstat: "",
+		newestExit: 1,
+	});
+	const { clock, ran } = world;
+	await start(world);
+	const ui = mount(world);
+	await clock.settle();
+	await clock.advance(5 * 60_000);
+	expect(NEWEST(ran)).toHaveLength(3);
+	expect(rightOf(ui, `${root}/src`)).not.toMatch(/\d/);
+	expect(ran.some(a => a[0] === "toast")).toBe(false);
+});
+
+test("on Windows a folder's date comes from listing it, without a shell", async () => {
+	const root = "C:/Users/k/proj";
+	const now = 1_800_000_000_000;
+	const world = makeWorld({
+		os: "win32",
+		env: { OS: "Windows_NT", USERPROFILE: "C:\\Users\\k" },
+		cwd: root,
+		top: "",
+		dirs: {
+			[root]: [["src", "dir"]],
+			[`${root}/src`]: [
+				["a.ts", "file"],
+				["node_modules", "dir"],
+			],
+			[`${root}/src/node_modules`]: [["new.js", "file"]],
+		},
+		mtimes: { "/Users/k/proj/src/a.ts": now - 3 * 3_600_000, "/Users/k/proj/src/node_modules/new.js": now },
+		...base,
+	});
+	await start(world);
+	const ui = mount(world);
+	await world.clock.settle();
+	expect(rightOf(ui, `${root}/src`)).toContain(" 3h");
+	expect(NEWEST(world.ran)).toHaveLength(0);
+});
+
 for (const hints of ["on", "off"] as const) {
 	test(`hints ${hints}: outside a repo the git init line ${hints === "on" ? "shows" : "is hidden and the tree takes its row"}`, async () => {
 		const root = "/home/k/big";
@@ -1519,9 +1733,197 @@ for (const hints of ["on", "off"] as const) {
 		await world.clock.settle();
 		const drawn = ui.drawn();
 		expect(JSON.stringify(drawn).includes("git init")).toBe(hints === "on");
-		expect(drawn.rows.rows.length).toBe(hints === "on" ? 16 : 17);
+		expect(drawn.rows.rows.length).toBe(hints === "on" ? 15 : 16);
 	});
 }
+
+for (const headers of ["on", "off"] as const) {
+	test(`headers ${headers}: ${headers === "on" ? "a Name / Modified header row, Size with sizes, Git once there are changes" : "no header row and the tree takes its row"}`, async () => {
+		const root = "/home/k/proj";
+		const names = Array.from({ length: 30 }, (_, i) => [`f${i}.txt`, "file"] as [string, "file"]);
+		const world = makeWorld(
+			{
+				os: "linux",
+				env: { HOME: "/home/k" },
+				cwd: root,
+				top: root,
+				dirs: { [root]: names },
+				status: "## main\0",
+				numstat: "",
+			},
+			{ headers },
+		);
+		await start(world);
+		const ui = mount(world, paneSize(60, 20));
+		await world.clock.settle();
+		const shown = ui.tree();
+		expect(shown.rows.rows.length).toBe(headers === "on" ? 15 : 16);
+		if (headers === "off") {
+			expect(shown.headerRow).toBeNull();
+			return;
+		}
+		expect(shown.headerRow).toMatchObject({ name: "Name", git: null, metric: { label: "Modified" } });
+		await ui.press({ key: "size" });
+		expect(ui.tree().headerRow?.metric?.label).toBe("Size");
+		world.w.status = "## main\0 M f0.txt\0";
+		world.w.numstat = "2\t0\tf0.txt\0";
+		await ui.press({ key: "refresh" });
+		await world.clock.settle();
+		expect(ui.tree().headerRow?.git?.label).toMatch(/^Git/);
+	});
+}
+
+const deepWorld = (options: Partial<Options> = {}) =>
+	makeWorld(
+		{
+			os: "linux",
+			env: { HOME: "/home/k" },
+			cwd: "/home/k/proj",
+			top: "/home/k/proj",
+			dirs: {
+				"/home/k/proj": [
+					["src", "dir"],
+					["docs", "dir"],
+				],
+				"/home/k/proj/src": [["deep", "dir"]],
+				"/home/k/proj/src/deep": [
+					["x.ts", "file"],
+					["y.ts", "file"],
+				],
+				"/home/k/proj/docs": [["a.md", "file"]],
+			},
+			status: "## main\0",
+			numstat: "",
+		},
+		options,
+	);
+const SRC = "/home/k/proj/src";
+const DEEP = "/home/k/proj/src/deep";
+
+test("auto-collapse on: folders opened for a read close 10 s after the agent last touched them", async () => {
+	const world = deepWorld({ collapse: "on" });
+	const { clock } = world;
+	await start(world);
+	mount(world);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await clock.settle();
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await clock.advance(6_000);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/y.ts` });
+	await clock.settle();
+	await clock.advance(6_000);
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await clock.advance(5_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+	expect(world.ctl.tree.expanded).not.toContain(DEEP);
+});
+
+test("auto-collapse leaves open the folders the user moved into, or opened and closed themselves", async () => {
+	const world = deepWorld({ collapse: "on" });
+	const { clock } = world;
+	await start(world);
+	const ui = mount(world);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await clock.settle();
+	await ui.post({ press: `${DEEP}/x.ts` });
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await tool(world, { tool: "Read", file_path: "/home/k/proj/docs/a.md" });
+	await clock.settle();
+	expect(world.ctl.tree.expanded).toContain("/home/k/proj/docs");
+	await ui.post({ press: "/home/k/proj/docs" });
+	expect(world.ctl.tree.expanded).not.toContain("/home/k/proj/docs");
+	await clock.advance(1_000);
+	await ui.post({ press: "/home/k/proj/docs" });
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toContain("/home/k/proj/docs");
+});
+
+test("auto-collapse is off by default; the a key or the ◷ button turns it on and closes what is already past due", async () => {
+	const world = deepWorld();
+	const { clock } = world;
+	await start(world);
+	const ui = mount(world);
+	expect(ui.tree().header.buttons.find(b => b.id === "autocollapse")).toMatchObject({ label: "◷", dim: true });
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await clock.settle();
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await ui.post({ key: "a" });
+	expect(ui.tree().header.buttons.find(b => b.id === "autocollapse")?.dim).toBe(false);
+	await clock.advance(100);
+	expect(world.ctl.tree.expanded).not.toContain(DEEP);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/y.ts` });
+	await clock.settle();
+	await ui.press({ key: "autocollapse" });
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toContain(DEEP);
+});
+
+test("a cursor inside a folder that auto-collapses moves to the closed folder", async () => {
+	const world = deepWorld({ collapse: "on" });
+	const { clock } = world;
+	await start(world);
+	mount(world);
+	await world.ctl.promptSubmit(`look at @src/deep/x.ts`);
+	await clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/x.ts`);
+	await clock.advance(11_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+	expect(world.ctl.tree.cursor).toBe(SRC);
+});
+
+test("auto-collapse never invents a selection, keeps one outside, and moves one inside to the closed folder", async () => {
+	const none = deepWorld({ collapse: "on" });
+	await start(none);
+	const noneUi = mount(none);
+	await none.ctl.promptSubmit("look at @src/deep/x.ts");
+	await none.clock.settle();
+	await none.clock.advance(11_000);
+	expect(none.ctl.tree.cursor).toBe(SRC);
+	expect(none.ctl.tree.selected).toBe("");
+	expect(noneUi.tree().footer).toBeNull();
+	expect(noneUi.tree().header.buttons.some(b => b.id === "unselect")).toBe(false);
+
+	const outside = deepWorld({ collapse: "on" });
+	await start(outside);
+	const outsideUi = mount(outside);
+	await outsideUi.post({ press: "/home/k/proj/docs" });
+	await outsideUi.post({ press: "/home/k/proj/docs/a.md" });
+	await outside.ctl.promptSubmit("look at @src/deep/x.ts");
+	await outside.clock.settle();
+	await outside.clock.advance(11_000);
+	expect(outside.ctl.tree.expanded).not.toContain(SRC);
+	expect(outside.ctl.tree.selected).toBe("/home/k/proj/docs/a.md");
+
+	const inside = deepWorld({ collapse: "on" });
+	await start(inside);
+	const insideUi = mount(inside);
+	await insideUi.post({ press: SRC });
+	await insideUi.post({ press: DEEP });
+	await insideUi.post({ press: `${DEEP}/x.ts` });
+	await inside.clock.advance(1_000);
+	await insideUi.post({ press: SRC });
+	expect(inside.ctl.tree.expanded).not.toContain(SRC);
+	await inside.ctl.promptSubmit("look at @src/deep/y.ts");
+	await inside.clock.settle();
+	await inside.clock.advance(11_000);
+	expect(inside.ctl.tree.expanded).not.toContain(SRC);
+	expect(inside.ctl.tree.selected).toBe(SRC);
+});
+
+test("a new tree root goes back to the auto-collapse setting", async () => {
+	const world = deepWorld();
+	const { clock } = world;
+	await start(world);
+	const ui = mount(world);
+	await ui.post({ key: "a" });
+	expect(world.ctl.autoCollapseOn).toBe(true);
+	await ui.press({ key: "up" });
+	await clock.settle();
+	expect(world.ctl.autoCollapseOn).toBe(false);
+	expect(ui.tree().header.buttons.find(b => b.id === "autocollapse")?.dim).toBe(true);
+});
 
 for (const os of ["linux", "win32"] as const) {
 	test(`${os}: a failed file opener is visible`, async () => {

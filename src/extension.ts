@@ -300,7 +300,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				host === "tmux" ? tmuxRequest({ command, cwd, focus }) : zellijRequest({ command, cwd, focus });
 			try {
 				const result = await ctx.ui.openTerminal(request);
-				if (host === "tmux" && result?.id) {
+				// With autosize on the pane sizes itself from the start (and tells its own resizes from the user's).
+				if (host === "tmux" && result?.id && settings.autosize !== "on") {
 					const columns = deps.columns();
 					if (columns > 0) await deps.spawn(tmuxResizeArgv(result.id, columns, settings.size), cwd);
 				}
@@ -343,6 +344,13 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		}
 		shared.bridge = bridge;
 		shared.lastCwd = ctx.cwd;
+		// Auto-sizing only where this glue itself splits the pane off with tmux: tmux then gives the pane its own
+		// `TMUX_PANE`. A custom `launch` (another terminal, another tmux pane) would leave the pane holding omp's.
+		const fits =
+			settings.autosize === "on" &&
+			!settings.launch.trim() &&
+			detectPaneHost(deps.env, deps.platform) === "tmux" &&
+			Boolean(ctx.ui.openTerminal);
 		bridge.send({
 			t: "hello",
 			options: toOptions(settings, ctx.ui.theme.symbols.preset === "nerd"),
@@ -350,6 +358,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			sessionId,
 			light: !ctx.ui.theme.dark,
 			columns: deps.columns(),
+			...(fits ? { autosize: { size: settings.size } } : {}),
 		});
 		const launched = await launch(ctx, settings, bridge, focus);
 		if (!launched.ok) {

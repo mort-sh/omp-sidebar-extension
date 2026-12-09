@@ -27,6 +27,10 @@ const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 })
 let pending: Promise<void> = Promise.resolve();
 const mainTs = path.resolve(import.meta.dir, "../src/pane/main.ts");
 const [cmd, ...args] = paneCommand({ bun: "bun", mainTs, address: bridge.address, token: bridge.token });
+// Without TMUX/TMUX_PANE, so a run inside tmux can never resize the developer's own pane.
+const paneEnv: Record<string, string | undefined> = { ...process.env, COLORTERM: "truecolor" };
+delete paneEnv.TMUX;
+delete paneEnv.TMUX_PANE;
 const proc = Bun.spawn([cmd as string, ...args], {
 	terminal: {
 		cols,
@@ -35,7 +39,7 @@ const proc = Bun.spawn([cmd as string, ...args], {
 			pending = pending.then(() => new Promise<void>(r => term.write(data, r)));
 		},
 	},
-	env: { ...process.env, COLORTERM: "truecolor" },
+	env: paneEnv,
 } as Parameters<typeof Bun.spawn>[1]);
 const tty = (proc as unknown as { terminal: { write(d: string): void } }).terminal;
 

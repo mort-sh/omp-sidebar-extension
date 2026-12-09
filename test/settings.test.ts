@@ -46,6 +46,27 @@ test("missing or corrupt files fall back to defaults; bad fields fall back one b
 	expect(mixed).toEqual({ ...DEFAULT_SETTINGS, glyphs: "nerd", column: "age" });
 });
 
+test("a settings file from before the newer keys keeps its values and gets the new keys at their defaults", async () => {
+	const file = await tmp();
+	await fs.mkdir(path.dirname(file), { recursive: true });
+	const old = {
+		activity: "reads and writes",
+		glyphs: "auto",
+		follow: "on",
+		start: "on",
+		column: "date",
+		hints: "on",
+		open: "",
+		edit: "",
+		size: 0.3,
+		launch: "",
+	};
+	await fs.writeFile(file, JSON.stringify(old));
+	const loaded = await loadSettings(file);
+	expect(loaded).toEqual({ ...DEFAULT_SETTINGS, column: "date", size: 0.3 });
+	expect(DEFAULT_SETTINGS).toMatchObject({ column: "age", headers: "on", collapse: "off" });
+});
+
 test("size is clamped to 0.1-0.6", () => {
 	expect(normalizeSettings({ size: 5 }).size).toBe(0.6);
 	expect(normalizeSettings({ size: 0.01 }).size).toBe(0.1);

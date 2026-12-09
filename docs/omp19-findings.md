@@ -89,6 +89,29 @@ Verified by: read/grep. `find`'s runtime `toolName` and `details.hits[].rel` sha
   own argv element, spawned with `Bun.spawn` without a shell, opened the pane and returned focus to omp: exit code 0,
   pane connected. Verified by: run (`scripts/wt-smoke.ts`, 2026-12-08).
 - `WT_SESSION` is inherited by omp's child processes. Verified by: run (env in the PTY harness).
+- `wt.exe` cannot resize a pane that already exists: its command line has `new-tab`, `split-pane`, `focus-tab`,
+  `move-focus`, `move-pane` and `swap-pane`, and the size is only `split-pane --size` at creation
+  (<https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments>). So `autosize` does nothing in Windows
+  Terminal. Verified by: read (vendor docs, 2026-12-09).
+
+## Resizing the pane after launch (`autosize`)
+
+- A program in a tmux pane gets `TMUX` and `TMUX_PANE`; `tmux display-message -p -t "$TMUX_PANE" '#{window_width}'`
+  prints the window width and `tmux resize-pane -t "$TMUX_PANE" -x N` sets the pane to exactly `N` columns (tmux 3.5a:
+  `99 200`, then `37 200` after `-x 37`). Verified by: run (detached `tmux -L` server, 2026-12-09).
+- omp's tmux `openTerminal` runs `tmux split-window -h [-d] -c <cwd> -t <request.target ?? TMUX_PANE> -P -F
+  '#{pane_id}' -- <command>` (`SRC/subprocess/terminal-launch/tmux.ts:40-62`). The program it starts sees `TMUX_PANE`
+  set to the new pane, which is also the id `split-window -P` prints, not omp's pane: the same argv run from a process
+  with `TMUX_PANE=%0` printed `%1`, and the new pane's `$TMUX_PANE` was `%1`. Verified by: read and run (detached
+  `tmux -L` server, 2026-12-09). So the pane targets its own `TMUX_PANE`, and the glue asks for auto-sizing only on
+  that launch path; a custom `launch` would hand the pane omp's inherited `TMUX_PANE`.
+- `bun src/pane/main.ts --demo <dir>` in a tmux split of a 200-column window went from 99 to 30 columns at start
+  (`size` 0.25, so at most 50), to 50 when a folder with a long file name opened, back to 30 when it closed, and fitted
+  again after `resize-window -x 160` (40 with the folder open). After `resize-pane -x 70` by hand it stayed at 70 through
+  further opens and closes. Verified by: run (detached `tmux -L` server, 2026-12-09).
+- Zellij resizes in steps only: `zellij action resize [right|left|up|down|+|-] --pane-id <id>`, with the pane's id in
+  `ZELLIJ_PANE_ID` (<https://zellij.dev/documentation/cli-actions.html>). There is no absolute width, so `autosize` has
+  no Zellij sizer. Verified by: read (vendor docs, 2026-12-09); Zellij was not installed to run it.
 
 ## IPC and PTY on Windows
 
@@ -106,6 +129,9 @@ Verified by: read/grep. `find`'s runtime `toolName` and `details.hits[].rel` sha
 | macOS and Linux (unix socket in a 0700 temp dir, `tmux resize-pane`, `xdg-open`/`open`) | run the test suite and `scripts/e2e-smoke.ts` there |
 | `find`'s runtime `toolName` and `details.hits[].rel`; `ast_edit` `details.files` shapes | run each tool in omp and log the `tool_result` event |
 | Subagent sessions share `globalThis` with the main session and report `ctx.mode === "print"` | log `ctx.mode`, `ctx.agent.kind` and a `globalThis` marker from a `task` subagent (see `scripts/host-smoke.ts` for the main-session part) |
-| Pane width ratio: wt `--size` fraction and the reported `width` message | measure with a known window width |
+| Pane width ratio: wt `--size` fraction and the reported `width` message (tmux now reports against `#{window_width}`) | measure with a known window width |
+| Zellij resizing: the step size of `zellij action resize --pane-id`, the first Zellij version with `--pane-id`, and `ZELLIJ_PANE_ID` in a pane opened through `openTerminal` (`autosize` has no Zellij sizer until then) | in Zellij, run `zellij action resize --help` and resize the pane by id |
+| Auto-sizing through the real extension in omp under tmux (only `--demo` in tmux and the fake sizer are run) | run omp in tmux with `autosize on`, `/filetree`, open folders, then drag the divider |
+| What tmux does with a `resize-pane -x` below its minimum pane width (the pane treats any resize within 1 s of its own request at the same window width as that request) | resize-pane to 1 column and read `#{pane_width}` |
 | Spike claims about the TUI render path (lines quoted from the earlier spike) | re-read those lines after an upgrade |
 | Behaviour with several omp processes sharing one terminal window | open two omp sessions and `/filetree` in both |

@@ -94,7 +94,21 @@ describe("hit rectangles", () => {
 		expect(targetAt(f, 20, rowOf(f, "render.ts"))).toBe(`${ROOT}/src/render.ts`);
 		expect(targetAt(f, 20, rowOf(f, "agents"))).toBe(`${ROOT}/.claude/agents`);
 		expect(targetAt(f, 20, 28)).toBeUndefined();
-		expect(f.rowsTop).toBe(5);
+		expect(targetAt(f, 20, 5)).toBeUndefined();
+		expect(f.rowsTop).toBe(6);
+	});
+
+	test("the column header row sits above the tree rows, its labels ending where their columns end", async () => {
+		const scene = await openedRepo();
+		const f = frameOf(scene, { columns: 48, rows: 30 });
+		const lines = plain(f.lines).split("\n");
+		const head = lines[f.rowsTop - 1] ?? "";
+		expect(head.startsWith("    Name")).toBe(true);
+		const date = lines[rowOf(f, "extension.ts")] ?? "";
+		expect(head.indexOf("Modified") + "Modified".length).toBe(date.indexOf("2023") + 4);
+		const git = lines[rowOf(f, "render.ts")] ?? "";
+		expect(head.indexOf("Git")).toBeLessThan(git.indexOf("+10"));
+		expect(targetAt(f, 6, f.rowsTop - 1)).toBeUndefined();
 	});
 
 	test("the clear button, the scrollbar and tab segments", async () => {
@@ -104,8 +118,8 @@ describe("hit rectangles", () => {
 		const f = frameOf(scene, { columns: 30, rows: 12 });
 		expect(targetAt(f, colOf(f, 3, "×"), 3)).toBe("clear");
 		expect(targetAt(f, 5, 3)).toBe("q");
-		expect(targetAt(f, 29, 6)).toBe("bar");
-		expect(targetAt(f, 28, 6)).toBe("/w/big/file01.txt");
+		expect(targetAt(f, 29, 7)).toBe("bar");
+		expect(targetAt(f, 28, 7)).toBe("/w/big/file01.txt");
 		const v = view(scene.ctl, { columns: 30, rows: 11 });
 		v.rows.rows[0]?.left.push({ t: "[tab]", tab: "t1" });
 		const g = renderPane(v, defaultUi(), { columns: 30, rows: 12 }, { color: "none" });
@@ -280,12 +294,25 @@ describe("truncation", () => {
 		await scene.ctl.rowsPress(`${ROOT}/src/render.ts`);
 		await tool(scene, { tool: "Bash", command: "git branch feat; echo" });
 		await scene.clock.settle();
-		const f = frameOf(scene, { columns: 30, rows: 24 });
+		const f = frameOf(scene, { columns: 24, rows: 24 });
 		const lines = plain(f.lines).split("\n");
 		expect((lines[1] ?? "").startsWith("…")).toBe(true);
 		const footer = lines.at(-1) ?? "";
 		expect(footer.startsWith("…")).toBe(true);
 		expect(footer.endsWith("ran git branch")).toBe(true);
+	});
+
+	test("a narrow pane drops the auto-collapse, size, collapse and refresh buttons, in that order, before it cuts the title", async () => {
+		const scene = await openedRepo();
+		const ids = (columns: number) => {
+			const v = view(scene.ctl, { columns, rows: 20 });
+			return v.mode === "tree" ? v.header.buttons.map(b => b.id) : [];
+		};
+		expect(ids(40)).toEqual(["up", "cwd", "hidden", "size", "collapse", "autocollapse", "split", "refresh"]);
+		expect(ids(36)).toEqual(["up", "cwd", "hidden", "collapse", "split", "refresh"]);
+		expect(ids(34)).toEqual(["up", "cwd", "hidden", "split", "refresh"]);
+		expect(ids(32)).toEqual(["up", "cwd", "hidden", "split"]);
+		expect(ids(20)).toEqual(["up", "cwd", "hidden", "split"]);
 	});
 
 	test("the upstream name next to a branch is cut at the end", async () => {
@@ -314,7 +341,7 @@ describe("preview", () => {
 		const scene = await previewScene();
 		const v = view(scene.ctl, { columns: 40, rows: 9 });
 		if (v.mode !== "preview") throw new Error("expected preview");
-		v.rows.preview = { text: "x\ny\nz", path: "/w/p/a.ts", startLine: 99, markdown: false };
+		v.rows.preview = { text: "x\ny\nz", path: "/w/p/a.ts", startLine: 99 };
 		const lines = plain(renderPane(v, defaultUi(), { columns: 40, rows: 10 }, { color: "none" }).lines).split("\n");
 		expect(lines[3]).toBe(` 99 x${" ".repeat(35)}`);
 		expect(lines[4]).toBe(`100 y${" ".repeat(35)}`);

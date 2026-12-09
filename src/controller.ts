@@ -4,12 +4,14 @@ import {
 	ACTIVITY_TTL_MS,
 	AGE_TICK_MS,
 	BRANCH_ROW,
+	COLLAPSE_MS,
 	DOUBLE_MS,
 	FIND_LIMIT,
 	FLASH_MS,
 	FONT_SCRIPT,
 	HOME_PRUNE,
 	MIN_COLUMNS,
+	NEWEST_SH,
 	NO_REPO_DEPTH,
 	PREVIEW_CHARS,
 	PREVIEW_LINE,
@@ -21,6 +23,7 @@ import {
 	SIZE_WALK_LIMIT,
 	THEME_FILE,
 	THEME_POLL_MS,
+	TIME_TRIES,
 } from "./constants";
 import type { Host, Options, RunResult, Timer } from "./host";
 import { LINUX_LAUNCH, openCommand, openWithCommand, tmuxOpenCommand } from "./open";
@@ -104,32 +107,14 @@ const PROOF: Record<string, (op: GitOperation) => boolean> = {
 /** Preview text window and bookkeeping (upstream `previewed`). */
 export type Previewed = { path: string; text: string; note: string };
 
-/** Window of a previewed text (see {@link previewLines}). */
-export function previewLines(
-	text: string,
-	top: number,
-	rows: number,
-	markdown: boolean,
-): { text: string; top: number } {
+/**
+ * The window of a previewed text: `rows` lines from line index `top` (clamped), as plain numbered source. Nothing in
+ * the pane renders Markdown, so the window is never padded with a reopened code fence: every line keeps its number.
+ */
+export function previewLines(text: string, top: number, rows: number): { text: string; top: number } {
 	const lines = text.split("\n");
 	const from = Math.max(0, Math.min(top, lines.length - 1));
-	let shown = lines.slice(from, from + rows);
-	if (markdown) {
-		// Reopen a code fence the window starts inside, so the rest is not read as prose.
-		let fence = "";
-		let opener = "";
-		for (const line of lines.slice(0, from)) {
-			const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-			if (!m) continue;
-			const mark = m[1] ?? "";
-			if (!fence) {
-				fence = mark;
-				opener = line.trimStart();
-			} else if (mark[0] === fence[0] && mark.length >= fence.length && !(m[2] ?? "").trim()) fence = "";
-		}
-		if (fence) shown = [opener, ...shown];
-	}
-	return { text: shown.join("\n"), top: from };
+	return { text: lines.slice(from, from + rows).join("\n"), top: from };
 }
 
 function fitSerialized(lines: string[], max: number): string[] {
@@ -200,6 +185,11 @@ export class FileTreeController {
 	previewLine = 1;
 	previewed: Previewed | null = null;
 	previewRows = 20;
+	/** Split preview: its text, first line shown and body height; `splitShown` when the view drew it. */
+	peeked: Previewed | null = null;
+	peekTop = 0;
+	peekRows = 0;
+	splitShown = false;
 	/** Follow the session cwd (upstream `follow`; not the `follow` option, see `followClaude`). */
 	follow = true;
 	hovered = "";
@@ -208,6 +198,8 @@ export class FileTreeController {
 	pointer = true;
 	showAge: boolean;
 	showHints: boolean;
+	/** `headers` option: the Name / Git / value header row above the tree (upstream v0.8.3). */
+	showHeaders: boolean;
 	showReads: boolean;
 	showWrites: boolean;
 	followClaude: boolean;
@@ -215,6 +207,13 @@ export class FileTreeController {
 	private openWithSetting: string;
 	private sizeDefault: boolean;
 	private noDock: boolean;
+	private autoCollapseDefault: boolean;
+	/** Auto-collapse toggled for the current root (upstream `t.autoCollapse`); null = follow the option. */
+	private autoCollapse: boolean | null = null;
+	/** Folders opened for the agent, with the time they close (upstream `autoOpened`). */
+	private autoOpened = new Map<string, number>();
+	private collapseTimer: Timer | null = null;
+	private collapseAt = 0;
 	private blink: Timer | null = null;
 	private themePoll: Timer | null = null;
 	private ageTick: Timer | null = null;
@@ -243,7 +242,17 @@ export class FileTreeController {
 	private timers = new Set<Timer>();
 	private unwatch: (() => void) | null = null;
 	private previewLoading: string | null = null;
+	private peekPath = "";
+	private peekLoading: string | null = null;
+	/** Bumped when a write invalidates the split's text, so a read started before it is dropped. */
+	private peekEpoch = 0;
 	private disposed = false;
+	private dirTimes = new Map<string, number>();
+	private timeQueue: string[] = [];
+	private timing = new Set<string>();
+	private timeActive = 0;
+	private timeFailed = new Set<string>();
+	private timeTries = new Map<string, number>();
 
 	constructor(
 		readonly host: Host,
@@ -255,9 +264,11 @@ export class FileTreeController {
 		this.sizeDefault = options.column === "size";
 		this.showAge = options.column === "age";
 		this.showHints = options.hints !== "off";
+		this.showHeaders = options.headers !== "off";
 		this.openWithSetting = typeof options.open === "string" ? options.open : "";
 		this.editWithSetting = typeof options.edit === "string" ? options.edit.trim() : "";
 		this.noDock = options.start === "off";
+		this.autoCollapseDefault = options.collapse === "on";
 	}
 
 	// ---------------------------------------------------------------- view-facing helpers
@@ -315,10 +326,16 @@ export class FileTreeController {
 	}
 
 	private after(ms: number, fn: () => void): Timer {
-		const timer: Timer = this.host.after(ms, () => {
+		const inner = this.host.after(ms, () => {
 			this.timers.delete(timer);
 			if (!this.disposed) fn();
 		});
+		const timer: Timer = {
+			cancel: () => {
+				this.timers.delete(timer);
+				inner.cancel();
+			},
+		};
 		this.timers.add(timer);
 		return timer;
 	}
@@ -340,6 +357,15 @@ export class FileTreeController {
 		this.timers.clear();
 		this.unwatch?.();
 		this.unwatch = null;
+	}
+
+	/** Redraw every minute while the age column is on screen (upstream `ageTick`), and only then. */
+	private syncAgeTick(): void {
+		this.ageTick?.cancel();
+		this.ageTick =
+			this.showAge && !this.tree.showSize && !this.disposed
+				? this.host.every(AGE_TICK_MS, () => this.host.invalidate())
+				: null;
 	}
 
 	// ---------------------------------------------------------------- listing
@@ -497,15 +523,23 @@ export class FileTreeController {
 		this.generation += 1;
 		this.blink?.cancel();
 		this.blink = null;
+		this.clearAutoCollapse();
+		this.autoCollapse = null;
 		this.lastRoot = root;
 		this.searchIndex = null;
 		this.sizeEpoch += 1;
 		this.sizeQueue = [];
+		this.timeQueue = [];
+		this.dirTimes.clear();
+		this.timeFailed.clear();
+		this.timeTries.clear();
 		this.tree = {
 			...emptyTree(root),
 			showHidden: prev.showHidden,
 			showSize: prev.root ? prev.showSize : this.sizeDefault,
+			split: prev.split,
 		};
+		if ((this.ageTick !== null) !== (this.showAge && !this.tree.showSize)) this.syncAgeTick();
 		this.host.invalidate();
 		const title = `Files: ${root.split("/").pop() || root}`;
 		if (focus) await this.host.openPane({ title, focus: true });
@@ -673,6 +707,19 @@ export class FileTreeController {
 	private staleSizes(paths?: string[]): void {
 		this.sizeEpoch += 1;
 		this.sizeQueue = [];
+		this.timeQueue = [];
+		if (!paths) {
+			this.dirTimes.clear();
+			this.timeFailed.clear();
+			this.timeTries.clear();
+		}
+		for (const p of paths ?? []) {
+			for (let d = p, prev = ""; d !== prev; prev = d, d = dirname(d)) {
+				this.dirTimes.delete(d);
+				this.timeFailed.delete(d);
+			}
+			for (const d of [...this.dirTimes.keys()]) if (inside(p, d)) this.dirTimes.delete(d);
+		}
 		this.patch(cur => {
 			if (!paths) return { dirSizes: {} };
 			const keep: Record<string, number> = {};
@@ -680,6 +727,121 @@ export class FileTreeController {
 				if (!paths.some(p => inside(dir, p))) keep[dir] = bytes;
 			return { dirSizes: keep };
 		});
+	}
+
+	// ---------------------------------------------------------------- folder dates (upstream v0.8.3 `dirTimes`)
+
+	/** Modification time (ms) of the newest file under `dir`; 0 while unknown, after failed scans or for no files. */
+	dirTime(dir: string): number {
+		return this.dirTimes.get(dir) ?? 0;
+	}
+
+	/** Queue newest-file scans for folders on screen (view calls this while the date or age column shows). */
+	wantTimes(dirs: string[]): void {
+		let added = false;
+		for (const dir of dirs) {
+			if (this.dirTimes.has(dir) || this.timeFailed.has(dir) || this.timing.has(dir)) continue;
+			if (this.timeQueue.includes(dir)) continue;
+			this.timeQueue.push(dir);
+			added = true;
+		}
+		if (!added) return;
+		// Shortest paths first: one scan of a folder also dates every folder below it.
+		this.timeQueue.sort((a, b) => a.length - b.length);
+		this.pumpTimes();
+	}
+
+	private pumpTimes(): void {
+		while (this.timeActive < SIZE_JOBS && this.timeQueue.length) {
+			const dir = this.timeQueue.shift() ?? "";
+			if (this.dirTimes.has(dir) || [...this.timing].some(w => inside(w, dir))) continue;
+			const epoch = this.sizeEpoch;
+			this.timeActive += 1;
+			this.timing.add(dir);
+			void this.newestUnder(dir)
+				.then(
+					found => {
+						if (epoch !== this.sizeEpoch) return;
+						for (const [d, ms] of found) this.dirTimes.set(d, ms);
+						this.timeTries.delete(dir);
+						this.host.invalidate();
+					},
+					() => {
+						if (epoch !== this.sizeEpoch) return;
+						const tries = (this.timeTries.get(dir) ?? 0) + 1;
+						this.timeTries.set(dir, tries);
+						if (tries < TIME_TRIES) {
+							if (!this.timeQueue.includes(dir)) this.timeQueue.push(dir);
+							return;
+						}
+						this.timeFailed.add(dir);
+						this.host.invalidate();
+					},
+				)
+				.finally(() => {
+					this.timeActive -= 1;
+					this.timing.delete(dir);
+					if (epoch !== this.sizeEpoch && !this.disposed) {
+						const known = this.dirTimes.has(dir) || this.timeQueue.includes(dir);
+						if (!known && inside(this.tree.root, dir)) this.timeQueue.push(dir);
+						this.host.invalidate();
+					}
+					if (!this.disposed) this.pumpTimes();
+				});
+		}
+	}
+
+	/** Newest file time of `dir` and of every folder below it (pruned names skipped, links not followed). */
+	private async newestUnder(dir: string): Promise<Map<string, number>> {
+		const out = new Map<string, number>([[dir, 0]]);
+		if (rootOfDisk(dir)) return out;
+		const fold = (file: string, ms: number) => {
+			for (let d = dirname(file); d.length >= dir.length; d = dirname(d)) {
+				if ((out.get(d) ?? 0) < ms) out.set(d, ms);
+				if (d === dir) break;
+			}
+		};
+		if (this.host.platform === "win32") {
+			let seen = 0;
+			let level = [dir];
+			while (level.length) {
+				const next: string[] = [];
+				for (const d of level) {
+					const entries = await this.host.list(d);
+					out.set(d, out.get(d) ?? 0);
+					for (const e of entries) {
+						if (++seen > SIZE_WALK_LIMIT) throw new Error("walk limit");
+						if (e.kind === "dir" && !e.isLink && !PRUNE.includes(e.name)) next.push(join(d, e.name));
+						else if (e.kind === "file") fold(join(d, e.name), e.mtimeMs);
+					}
+				}
+				level = next;
+			}
+			return out;
+		}
+		// A pruned folder itself (node_modules, .git, ...) is dated by the files directly in it only.
+		const shallow = PRUNE.includes(dir.split("/").pop() ?? "");
+		const run = await this.host.run(
+			[
+				"sh",
+				"-c",
+				NEWEST_SH,
+				"sh",
+				dir,
+				this.host.platform === "darwin" ? "-f%m %N" : "-c%Y %n",
+				...(shallow ? ["-maxdepth", "1"] : this.pruneArgs(this.tree.root)),
+			],
+			{ timeoutMs: SIZE_TIMEOUT_MS },
+		);
+		if (run.exitCode !== 0) throw new Error(run.stderr || "find failed");
+		const lines = run.stdout.split("\n");
+		if (run.isStdoutTruncated) lines.pop();
+		for (const line of lines) {
+			const at = line.indexOf(" ");
+			const secs = Number(line.slice(0, at));
+			if (at > 0 && Number.isFinite(secs)) out.set(line.slice(at + 1), secs * 1000);
+		}
+		return out;
 	}
 
 	// ---------------------------------------------------------------- flash / follow
@@ -703,6 +865,7 @@ export class FileTreeController {
 		const root = this.tree.root;
 		this.blink?.cancel();
 		this.blink = null;
+		const opened: string[] = [];
 		this.patch(cur => {
 			if (cur.root !== root) return {};
 			const open = new Set(cur.expanded);
@@ -720,6 +883,7 @@ export class FileTreeController {
 				if (!chain.some(a => !open.has(a))) continue;
 				for (const a of chain) {
 					if (!open.has(a)) {
+						opened.push(a);
 						dim.add(a);
 						all[a] = all[a] ?? tone;
 					}
@@ -736,6 +900,7 @@ export class FileTreeController {
 				...this.keepTop(cur, [...open]),
 			};
 		});
+		this.markOpened(opened, unique);
 		if (this.generation !== mine) return;
 		this.blink = this.host.after(FLASH_MS, () => {
 			if (this.generation !== mine || this.disposed) return;
@@ -997,7 +1162,15 @@ export class FileTreeController {
 	}
 
 	private async touched(paths: string[], tone: string, show: boolean): Promise<void> {
-		if (tone !== "purple" && this.previewed && paths.map(posix).includes(this.previewed.path)) this.previewed = null;
+		if (tone !== "purple") {
+			const changed = new Set(paths.map(posix));
+			if (this.previewed && changed.has(this.previewed.path)) this.previewed = null;
+			if (changed.has(this.peekPath)) {
+				this.peeked = null;
+				this.peekLoading = null;
+				this.peekEpoch++;
+			}
+		}
 		if (await this.followCwd()) return;
 		const t = this.tree;
 		if (!t.root) return;
@@ -1019,11 +1192,84 @@ export class FileTreeController {
 	private async reveal(paths: string[]): Promise<void> {
 		if (await this.followCwd()) return;
 		await this.revealPaths(paths);
+		const opened: string[] = [];
 		this.patch(cur => {
 			const open = new Set(cur.expanded);
-			for (const p of paths) for (const a of ancestorsOf(p, cur.root)) open.add(a);
+			for (const p of paths)
+				for (const a of ancestorsOf(p, cur.root))
+					if (!open.has(a)) {
+						open.add(a);
+						opened.push(a);
+					}
 			return { expanded: [...open], cursor: paths[paths.length - 1] ?? cur.cursor, scroll: null };
 		});
+		this.markOpened(opened, paths);
+	}
+
+	// ---------------------------------------------------------------- auto-collapse (upstream v0.8.3)
+
+	/** Auto-collapse is on: the toolbar toggle for this root, else the `collapse` option. */
+	get autoCollapseOn(): boolean {
+		return this.autoCollapse ?? this.autoCollapseDefault;
+	}
+
+	/** Folders opened to show the agent's reads and writes close `COLLAPSE_MS` after it last touched them. */
+	private markOpened(opened: string[], touched: string[]): void {
+		const until = this.host.now() + COLLAPSE_MS;
+		for (const d of opened) if (!this.autoOpened.has(d)) this.autoOpened.set(d, until);
+		for (const d of this.autoOpened.keys())
+			if (touched.some(p => p === d || inside(d, p))) this.autoOpened.set(d, until);
+		if (this.autoCollapseOn) this.armCollapse();
+	}
+
+	private armCollapse(): void {
+		if (!this.autoOpened.size) return;
+		const next = Math.min(...this.autoOpened.values());
+		if (this.collapseTimer && this.collapseAt <= next) return;
+		this.collapseTimer?.cancel();
+		this.collapseAt = next;
+		this.collapseTimer = this.after(Math.max(1, next - this.host.now() + 50), () => {
+			this.collapseTimer = null;
+			this.collapseAt = 0;
+			this.collapseExpired();
+		});
+	}
+
+	private collapseExpired(): void {
+		if (!this.autoCollapseOn) return;
+		const now = this.host.now();
+		const shut: string[] = [];
+		for (const [dir, until] of [...this.autoOpened]) {
+			if (until > now) continue;
+			this.autoOpened.delete(dir);
+			shut.push(dir);
+		}
+		this.armCollapse();
+		if (!shut.length) return;
+		const gone = new Set(shut);
+		this.patch(cur => {
+			// A cursor or selection hidden by a closing folder moves to the topmost closed folder; nothing else moves,
+			// so auto-collapse never selects a folder the user did not pick (the extension reports selections).
+			const top = shut.filter(d => !shut.some(o => o !== d && inside(o, d)));
+			const outOfSight = (p: string) => (p ? top.find(d => d !== p && inside(d, p)) : undefined);
+			return {
+				expanded: cur.expanded.filter(d => !gone.has(d)),
+				cursor: outOfSight(cur.cursor) ?? cur.cursor,
+				selected: outOfSight(cur.selected) ?? cur.selected,
+			};
+		});
+	}
+
+	/** The user moved to or into these folders: they are theirs now and stay open. */
+	private claimMarks(cursor: string): void {
+		for (const d of [...this.autoOpened.keys()]) if (cursor === d || inside(d, cursor)) this.autoOpened.delete(d);
+	}
+
+	private clearAutoCollapse(): void {
+		this.autoOpened.clear();
+		this.collapseTimer?.cancel();
+		this.collapseTimer = null;
+		this.collapseAt = 0;
 	}
 
 	// ---------------------------------------------------------------- search
@@ -1115,6 +1361,8 @@ export class FileTreeController {
 			for (const p of hits) for (const a of ancestorsOf(p, cur.root)) open.add(a);
 			return { query: "", expanded: [...open], cursor: hits[0] ?? cur.cursor, scroll: null };
 		});
+		// The user went there: a folder the agent opened around the hit is theirs now (as with a cursor move).
+		if (hits[0] && this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
 	// ---------------------------------------------------------------- probes
@@ -1146,6 +1394,11 @@ export class FileTreeController {
 	// ---------------------------------------------------------------- preview / open
 
 	private async loadPreview(path: string): Promise<void> {
+		this.previewed = await this.readText(path);
+	}
+
+	/** A file's text as the previews show it: capped, control characters dropped, with a note when cut or unreadable. */
+	private async readText(path: string): Promise<Previewed> {
 		let text = "";
 		let note = "";
 		try {
@@ -1172,7 +1425,50 @@ export class FileTreeController {
 		const fit = fitSerialized(lines, PREVIEW_CHARS);
 		if (total > PREVIEW_CHARS || fit.length < lines.length)
 			note = `first ${fit.length.toLocaleString("en")} lines of ${total.toLocaleString("en")} characters`;
-		this.previewed = { path, text: fit.join("\n"), note };
+		return { path, text: fit.join("\n"), note };
+	}
+
+	// ---------------------------------------------------------------- split preview (upstream v0.8.3 `split`)
+
+	/** The file the split shows: the one under the cursor, else the selected one; "" on a folder or nothing. */
+	peekTarget(): string {
+		const t = this.tree;
+		const cur = t.nodes.find(n => n.id === t.cursor);
+		if (cur) return cur.kind === "dir" ? "" : cur.id;
+		const sel = t.selected ? t.nodes.find(n => n.id === t.selected) : undefined;
+		return sel && sel.kind !== "dir" ? sel.id : "";
+	}
+
+	/** Show `path` in the split: a new file starts at its top; the text loads once and invalidates when ready. */
+	ensurePeek(path: string): void {
+		if (path !== this.peekPath) {
+			this.peekPath = path;
+			this.peeked = null;
+			this.peekTop = 0;
+		}
+		if (this.peeked || this.peekLoading === path) return;
+		this.peekLoading = path;
+		const epoch = this.peekEpoch;
+		void this.readText(path).then(p => {
+			// A write landed while this read was in flight: its text may be the old one, and a newer read follows.
+			if (epoch !== this.peekEpoch) return;
+			if (this.peekLoading === path) this.peekLoading = null;
+			if (this.peekPath === path) this.peeked = p;
+			this.host.invalidate();
+		});
+	}
+
+	private toggleSplit(): void {
+		this.peekTop = 0;
+		this.patch(cur => ({ split: !cur.split }));
+	}
+
+	private scrollSplit(to: number): void {
+		const last = Math.max(0, (this.peeked?.text.split("\n").length ?? 1) - this.peekRows);
+		const top = Math.max(0, Math.min(last, to));
+		if (top === this.peekTop) return;
+		this.peekTop = top;
+		this.host.invalidate();
 	}
 
 	private async showPreview(path: string): Promise<void> {
@@ -1258,6 +1554,7 @@ export class FileTreeController {
 	// ---------------------------------------------------------------- tree interaction
 
 	private async toggle(n: FileNode): Promise<void> {
+		this.autoOpened.delete(n.id);
 		if (n.kind === "dir" && !this.tree.expanded.includes(n.id)) await this.loadDirs([n.id]);
 		this.patch(t => {
 			const open = new Set(t.expanded);
@@ -1289,11 +1586,22 @@ export class FileTreeController {
 		const rows = visibleRows(t);
 		const at = rows.findIndex(r => r.node.id === t.cursor);
 		const cur = rows[at]?.node;
+		// Only a cursor move or a folder toggle claims auto-opened folders; `a`, `p`, `f`, `b` and `y` leave them alone.
+		let claim = false;
 		const move = (d: number) => {
 			const target = rows[Math.max(0, Math.min(rows.length - 1, (at < 0 ? 0 : at) + d))];
 			if (target) this.patch(() => ({ cursor: target.node.id, scroll: null }));
+			claim = true;
 		};
-		if (key === "up" || key === "k") move(-1);
+		const toggle = async (n: FileNode) => {
+			await this.toggle(n);
+			claim = true;
+		};
+		const page = Math.max(1, this.peekRows - 1);
+		const peek: Record<string, number> = { f: page, b: -page, pageup: -page, pagedown: page };
+		if (key === "p") this.toggleSplit();
+		else if (t.split && this.splitShown && key in peek) this.scrollSplit(this.peekTop + (peek[key] ?? 0));
+		else if (key === "up" || key === "k") move(-1);
 		else if (key === "down" || key === "j") move(1);
 		else if (key === "pageup") move(-10);
 		else if (key === "pagedown") move(10);
@@ -1301,13 +1609,18 @@ export class FileTreeController {
 		else if (key === "end") move(rows.length);
 		else if (cur && (key === "y" || key === "Y")) await this.copyPath(cur.id, key === "Y" || shift);
 		else if (cur && (key === "right" || key === "l") && cur.kind === "dir" && !t.expanded.includes(cur.id))
-			await this.toggle(cur);
+			await toggle(cur);
 		else if (cur && (key === "left" || key === "h")) {
-			if (cur.kind === "dir" && t.expanded.includes(cur.id)) await this.toggle(cur);
-			else if (cur.parent !== t.root) this.patch(() => ({ cursor: cur.parent }));
-		} else if (cur && key === "return") await (cur.kind !== "dir" ? this.openNode(cur) : this.toggle(cur));
+			if (cur.kind === "dir" && t.expanded.includes(cur.id)) await toggle(cur);
+			else if (cur.parent !== t.root) {
+				this.patch(() => ({ cursor: cur.parent }));
+				claim = true;
+			}
+		} else if (cur && key === "return") await (cur.kind !== "dir" ? this.openNode(cur) : toggle(cur));
 		else if (cur && (key === " " || key === "space"))
-			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : this.toggle(cur));
+			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : toggle(cur));
+		else if (key === "a") await this.pressHeader("autocollapse");
+		if (claim && this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
 	private async loadTheme(): Promise<void> {
@@ -1349,8 +1662,7 @@ export class FileTreeController {
 			this.themeChanged();
 			this.themePoll?.cancel();
 			this.themePoll = this.themeMtime ? this.host.every(THEME_POLL_MS, () => void this.loadTheme()) : null;
-			this.ageTick?.cancel();
-			this.ageTick = this.showAge ? this.host.every(AGE_TICK_MS, () => this.host.invalidate()) : null;
+			this.syncAgeTick();
 			const t = this.tree;
 			if (t.flashOn) this.patch(() => ({ flash: [], flashDim: [], flashOn: false, flashTones: {} }));
 			if (t.preview) this.patch(() => ({ preview: "", previewTop: 0 }));
@@ -1559,8 +1871,10 @@ export class FileTreeController {
 			await this.refreshGit();
 			if (t.query.trim()) await this.search(t.query);
 		} else if (id === "hidden") this.patch(cur => ({ showHidden: !cur.showHidden }));
-		else if (id === "size") this.patch(cur => ({ showSize: !cur.showSize }));
-		else if (id === "collapse")
+		else if (id === "size") {
+			this.patch(cur => ({ showSize: !cur.showSize }));
+			this.syncAgeTick();
+		} else if (id === "collapse")
 			this.patch(cur => ({
 				expanded: [],
 				nodes: dropBelow(
@@ -1569,7 +1883,21 @@ export class FileTreeController {
 				),
 			}));
 		else if (id === "unselect") this.patch(() => ({ selected: "" }));
-		else if (id === "external" && t.preview) await this.openFile(t.preview, { mode: "" });
+		else if (id === "split") this.toggleSplit();
+		else if (id === "autocollapse") {
+			this.autoCollapse = !this.autoCollapseOn;
+			if (this.autoCollapseOn) {
+				// Turning it on also closes, at once, what was opened for the agent while it was off.
+				const open = new Set(this.tree.expanded);
+				for (const d of [...this.autoOpened.keys()]) if (!open.has(d)) this.autoOpened.delete(d);
+				this.armCollapse();
+			} else {
+				this.collapseTimer?.cancel();
+				this.collapseTimer = null;
+				this.collapseAt = 0;
+			}
+			this.host.invalidate();
+		} else if (id === "external" && t.preview) await this.openFile(t.preview, { mode: "" });
 	}
 
 	/** Rows message `{press: id, ctrl, shift}` (click on a row). */
@@ -1581,6 +1909,7 @@ export class FileTreeController {
 		if (t.scroll === null) this.patch(() => ({ scroll: this.viewport.from }));
 		if (mods.ctrl || mods.shift) await this.openNode(n);
 		else await this.press(n);
+		if (this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
 	/** Rows message `{copy: id, shift}` (right click): copy the relative path, absolute with `shift`. */
@@ -1628,17 +1957,19 @@ export class FileTreeController {
 		await this.navigate(key, Boolean(mods.shift));
 	}
 
-	/** Mouse wheel over the pane (`ui.scroll`); at least 3 rows per event. */
-	async scroll(by: number): Promise<void> {
+	/** Mouse wheel over the pane (`ui.scroll`); at least 3 rows per event. `overSplit`: the pointer is on the split. */
+	async scroll(by: number, overSplit = false): Promise<void> {
 		const t = this.tree;
+		const step = Math.sign(by) * Math.max(3, Math.abs(by));
 		if (t.preview) {
-			await this.scrollPreview(Math.sign(by) * Math.max(3, Math.abs(by)));
+			await this.scrollPreview(step);
 			return;
 		}
-		const to = Math.max(
-			0,
-			Math.min(this.viewport.max, (t.scroll ?? this.viewport.from) + Math.sign(by) * Math.max(3, Math.abs(by))),
-		);
+		if (overSplit && this.splitShown) {
+			this.scrollSplit(this.peekTop + step);
+			return;
+		}
+		const to = Math.max(0, Math.min(this.viewport.max, (t.scroll ?? this.viewport.from) + step));
 		if (to !== t.scroll) this.patch(() => ({ scroll: to }));
 	}
 

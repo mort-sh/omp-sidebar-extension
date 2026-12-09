@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ENTER } from "../src/pane/app";
 import { stripSgr } from "../src/pane/render";
-import { type Booted, boot, frameText, mouse, rowWith } from "./pane-harness";
+import { type Booted, boot, frameText, mouse, rowWith, type SizerOpts } from "./pane-harness";
 import { NERD, type World } from "./world";
 
 const root = "/w/proj";
@@ -198,6 +198,17 @@ describe("tools and messages from omp", () => {
 		expect(b.app.frame?.lines[1]).toContain("38;2;30;58;138");
 	});
 
+	test("an auto-collapse after an @-mention reports no selection to omp", async () => {
+		const b = await boot(small(), { options: { collapse: "on" } });
+		b.transport.emit({ t: "prompt", text: "look at @sub/x.txt", cwd: root });
+		await flush(b);
+		expect(b.app.ctl?.tree.expanded).toContain(`${root}/sub`);
+		await b.clock.advance(11_000);
+		expect(b.app.ctl?.tree.expanded).not.toContain(`${root}/sub`);
+		expect(b.transport.of("selected")).toEqual([]);
+		expect(frameText(b).some(l => l.includes("selected:"))).toBe(false);
+	});
+
 	test("a prompt message is accepted and the selected file stays reported", async () => {
 		const b = await boot(small());
 		await clickRow(b, "a.txt");
@@ -211,33 +222,321 @@ describe("tools and messages from omp", () => {
 describe("scrolling", () => {
 	test("the wheel scrolls three rows per notch", async () => {
 		const b = await boot(many());
-		expect(frameText(b)[5]).toContain("file00.txt");
+		expect(frameText(b)[6]).toContain("file00.txt");
 		await type(b, mouse.wheel(5, 10));
-		expect(frameText(b)[5]).toContain("file03.txt");
+		expect(frameText(b)[6]).toContain("file03.txt");
 		await type(b, mouse.wheel(5, 10));
-		expect(frameText(b)[5]).toContain("file06.txt");
+		expect(frameText(b)[6]).toContain("file06.txt");
 		await type(b, mouse.wheel(5, 10, false));
-		expect(frameText(b)[5]).toContain("file03.txt");
+		expect(frameText(b)[6]).toContain("file03.txt");
 	});
 
 	test("dragging the scrollbar follows the pointer and stops on release", async () => {
 		const b = await boot(many());
 		const last = b.term.columns - 1;
 		await type(b, mouse.down(last, 29));
-		expect(frameText(b)[5]).toContain("file35.txt");
-		await type(b, mouse.move(last, 5, 32));
-		expect(frameText(b)[5]).toContain("file00.txt");
-		await type(b, mouse.up(last, 5));
+		expect(frameText(b)[6]).toContain("file36.txt");
+		await type(b, mouse.move(last, 6, 32));
+		expect(frameText(b)[6]).toContain("file00.txt");
+		await type(b, mouse.up(last, 6));
 		await type(b, mouse.move(last, 29, 35));
-		expect(frameText(b)[5]).toContain("file00.txt");
+		expect(frameText(b)[6]).toContain("file00.txt");
 	});
 
 	test("a click does not move the view", async () => {
 		const b = await boot(many());
 		await type(b, mouse.wheel(5, 10));
-		const first = frameText(b)[5];
+		const first = frameText(b)[6];
 		await clickRow(b, "file10.txt");
-		expect(frameText(b)[5]).toBe(first);
+		expect(frameText(b)[6]).toBe(first);
+	});
+});
+
+describe("split preview", () => {
+	const long = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n");
+	const files = { [`${root}/a.txt`]: long, [`${root}/b.txt`]: "bee" };
+
+	test("p shows the file under the cursor at the bottom, f and b page it, a folder hides it, p hides it again", async () => {
+		const b = await boot(small({ files }));
+		await clickRow(b, "a.txt");
+		await type(b, "p");
+		let text = frameText(b);
+		const title = text.findIndex(l => /^a\.txt\s+1–11\/40$/.test(l));
+		expect(title).toBeGreaterThan(0);
+		expect(text[title - 1]).toMatch(/^─+$/);
+		expect(text[title + 1]).toMatch(/^ 1 line 1\s*│?┃?$/);
+		expect(text.at(-1)).toContain("selected: a.txt");
+		expect(b.app.ctl?.tree.split).toBe(true);
+		await type(b, "f");
+		text = frameText(b);
+		expect(text.find(l => l.startsWith("a.txt"))).toMatch(/11–21\/40$/);
+		await type(b, "b");
+		expect(frameText(b).find(l => l.startsWith("a.txt"))).toMatch(/1–11\/40$/);
+		await clickRow(b, "sub");
+		expect(frameText(b).some(l => /^─+$/.test(l))).toBe(false);
+		await clickRow(b, "b.txt");
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(true);
+		await type(b, "p");
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(false);
+	});
+
+	test("paging a Markdown file past an opening code fence keeps each line's own number", async () => {
+		// Line 3 opens a fence that never closes in the window; line n reads `Ln`.
+		const md = ["# T", "", "```ts", ...Array.from({ length: 37 }, (_, i) => `L${i + 4}`)].join("\n");
+		const b = await boot(small({ dirs: { [root]: [["doc.md", "file"]] }, files: { [`${root}/doc.md`]: md } }), {
+			options: { split: "bottom" },
+		});
+		await clickRow(b, "doc.md");
+		await type(b, "p");
+		await type(b, "f");
+		const text = frameText(b);
+		const title = text.findIndex(l => l.startsWith("doc.md") && /\d+–\d+\/\d+$/.test(l));
+		expect(text[title]).toMatch(/11–21\/40$/);
+		expect(text[title + 1]).toMatch(/^11 L11\b/);
+		expect(text[title + 11]).toMatch(/^21 L21\b/);
+	});
+
+	test("split top puts it under the header; the wheel over it scrolls the file, not the tree", async () => {
+		const b = await boot(small({ files }), { options: { split: "top" } });
+		await clickRow(b, "a.txt");
+		await type(b, "p");
+		const text = frameText(b);
+		expect(text[2]).toMatch(/^a\.txt\s+1–11\/40$/);
+		expect(text[14]).toMatch(/^─+$/);
+		await type(b, mouse.wheel(5, 6));
+		expect(frameText(b)[2]).toMatch(/4–14\/40$/);
+		expect(b.app.ctl?.tree.scroll ?? 0).toBe(0);
+	});
+
+	test("a write to the shown file refreshes the split; a pane too short for it keeps the whole tree", async () => {
+		const w = small({ files: { ...files } });
+		const b = await boot(w);
+		await clickRow(b, "b.txt");
+		await type(b, "p");
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(true);
+		w.files = { ...w.files, [`${root}/b.txt`]: "wasp" };
+		b.transport.emit({ t: "toolStart", call: { id: "w", kind: "write", path: `${root}/b.txt` }, cwd: root });
+		b.transport.emit({ t: "toolEnd", id: "w", result: { isError: false }, cwd: root });
+		await flush(b);
+		expect(frameText(b).some(l => l.startsWith("1 wasp"))).toBe(true);
+		b.term.resize(48, 14);
+		await flush(b);
+		expect(frameText(b).some(l => l.startsWith("1 wasp"))).toBe(false);
+		expect(b.app.ctl?.tree.split).toBe(true);
+	});
+
+	test("a write while the split is still reading the file shows the written text, not the older read", async () => {
+		const w = small({ files: { ...files }, readDelays: { [`${root}/b.txt`]: [500] } });
+		const b = await boot(w);
+		await clickRow(b, "b.txt");
+		await type(b, "p");
+		await flush(b);
+		expect(w.readDelays?.[`${root}/b.txt`]).toEqual([]);
+		w.files = { ...w.files, [`${root}/b.txt`]: "wasp" };
+		b.transport.emit({ t: "toolStart", call: { id: "w", kind: "write", path: `${root}/b.txt` }, cwd: root });
+		await flush(b);
+		b.transport.emit({ t: "toolEnd", id: "w", result: { isError: false }, cwd: root });
+		await b.clock.advance(1_000);
+		await flush(b);
+		expect(frameText(b).some(l => l.startsWith("1 wasp"))).toBe(true);
+		expect(frameText(b).some(l => l.startsWith("1 bee"))).toBe(false);
+	});
+});
+
+describe("auto-sizing (tmux)", () => {
+	const longName = "a-file-name-long-enough-to-need-more-room.txt";
+	const deep = () =>
+		small({
+			dirs: {
+				[root]: [
+					["sub", "dir"],
+					["a.txt", "file"],
+				],
+				[`${root}/sub`]: [[longName, "file"]],
+			},
+		});
+
+	test("the pane fits the tree at start, grows when a long name shows, within its size, asking only on changes", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(1);
+		expect(b.sizer?.resizes).toEqual([30]);
+		expect(b.term.columns).toBe(30);
+		await b.clock.advance(2_000);
+		expect(b.sizer?.resizes).toEqual([30]);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		const wide = b.sizer?.resizes.at(-1) ?? 0;
+		expect(wide).toBeGreaterThan(longName.length + 2);
+		expect(wide).toBeLessThanOrEqual(60);
+		expect(frameText(b).some(l => l.includes(longName))).toBe(true);
+		await b.clock.advance(5_000);
+		expect(b.sizer?.resizes).toHaveLength(2);
+		expect(b.transport.of("width")).toEqual([]);
+	});
+
+	test("the size limit caps the width; folding the long name away shrinks it again", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.2, window: 200 } });
+		await b.clock.advance(1);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes.at(-1)).toBe(40);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes.at(-1)).toBe(30);
+	});
+
+	const widths = (b: Booted) => b.transport.of("width").map(m => m.columns);
+	const fitted = async (opts: SizerOpts = {}) => {
+		const b = await boot(deep(), { autosize: { size: 0.2, window: 200, ...opts } });
+		await b.clock.advance(1_000);
+		expect(b.term.columns).toBe(30);
+		if (!b.sizer) throw new Error("no sizer");
+		return { b, sizer: b.sizer };
+	};
+
+	test("a drag 50 ms after the pane's own resize is the user's: saved once, and fitting stops", async () => {
+		const { b, sizer } = await fitted();
+		await clickRow(b, "sub");
+		await b.clock.advance(500);
+		expect(sizer.resizes).toEqual([30, 40]);
+		await b.clock.advance(50);
+		b.term.resize(50, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([50]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		expect(b.term.columns).toBe(50);
+	});
+
+	test("a drag the other way while tmux has not applied the pane's request is the user's", async () => {
+		const { b, sizer } = await fitted();
+		sizer.opts.ignore = true;
+		await clickRow(b, "sub");
+		await b.clock.advance(500);
+		expect(sizer.resizes).toEqual([30, 40]);
+		await b.clock.advance(300);
+		b.term.resize(25, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([25]);
+		sizer.opts.ignore = false;
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		expect(b.term.columns).toBe(25);
+	});
+
+	test("a request tmux ignores is not repeated, and a later drag is still the user's", async () => {
+		const { b, sizer } = await fitted();
+		sizer.opts.ignore = true;
+		await clickRow(b, "sub");
+		await b.clock.advance(5_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		expect(widths(b)).toEqual([]);
+		b.term.resize(35, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([35]);
+	});
+
+	test("a width tmux ignored is asked again once the window changes", async () => {
+		const { b, sizer } = await fitted();
+		sizer.opts.ignore = true;
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40]);
+		sizer.opts.ignore = false;
+		sizer.window = 201; // still a 40-column cap
+		b.term.resize(30, 20);
+		await b.clock.advance(2_000);
+		expect(sizer.resizes).toEqual([30, 40, 40]);
+		expect(b.term.columns).toBe(40);
+		expect(b.transport.of("width")).toEqual([]);
+	});
+
+	test("a height-only settle before tmux applies the pane's request leaves the request the pane's own", async () => {
+		const { b, sizer } = await fitted({ delay: 300 });
+		await clickRow(b, "sub");
+		await b.clock.advance(500);
+		expect(sizer.resizes).toEqual([30, 40]);
+		await b.clock.advance(10);
+		b.term.resize(30, 20);
+		await b.clock.advance(1_500);
+		expect(b.term.columns).toBe(40);
+		expect(widths(b)).toEqual([]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(sizer.resizes.at(-1)).toBe(30);
+	});
+
+	test("a resize by hand stops auto-sizing for this pane and is saved once, against the window width", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(2_000);
+		b.term.resize(44, 30);
+		b.term.resize(45, 30);
+		await b.clock.advance(1_500);
+		expect(b.transport.of("width")).toEqual([{ t: "width", columns: 45, of: 200 }]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(b.sizer?.resizes).toEqual([30]);
+		expect(b.term.columns).toBe(45);
+	});
+
+	test("a window resize fits the pane again without saving a width", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(1);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		const sizer = b.sizer as NonNullable<typeof b.sizer>;
+		sizer.window = 100;
+		b.term.resize(40, 30);
+		await b.clock.advance(1_500);
+		expect(sizer.resizes.at(-1)).toBe(30);
+		expect(b.transport.of("width")).toEqual([]);
+	});
+
+	test("a change of height only (status line, vertical split) keeps auto-sizing and saves no width", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(2_000);
+		b.term.resize(b.term.columns, 20);
+		await b.clock.advance(2_000);
+		expect(b.transport.of("width")).toEqual([]);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes.length).toBe(2);
+		expect(b.term.columns).toBeGreaterThan(30);
+	});
+
+	test("tmux granting fewer columns than asked is not a resize by hand, and the pane does not ask again", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200, max: 40 } });
+		await b.clock.advance(1);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes).toEqual([30, 60]);
+		expect(b.term.columns).toBe(40);
+		// The wanted width changes (sizes on, then off) but still exceeds what tmux grants.
+		for (let i = 0; i < 4; i++) {
+			await b.app.ctl?.pressHeader("size");
+			await b.clock.advance(1_000);
+		}
+		expect(b.sizer?.resizes).toEqual([30, 60]);
+		expect(b.transport.of("width")).toEqual([]);
+		const sizer = b.sizer as NonNullable<typeof b.sizer>;
+		sizer.window = 100;
+		b.term.resize(41, 30);
+		await b.clock.advance(1_500);
+		expect(sizer.resizes.at(-1)).toBe(30);
+	});
+
+	test("where the pane cannot resize itself, or a resize fails, auto-sizing stays quiet", async () => {
+		const none = await boot(deep(), { autosize: { size: 0.3, window: null } });
+		await none.clock.advance(1_000);
+		expect(none.term.columns).toBe(48);
+		const failing = await boot(deep(), { autosize: { size: 0.3, window: 200, failResize: true } });
+		await failing.clock.advance(1);
+		await clickRow(failing, "sub");
+		await failing.clock.advance(2_000);
+		expect(failing.sizer?.resizes).toEqual([30]);
+		for (const b of [none, failing]) expect(b.transport.of("toast")).toEqual([]);
 	});
 });
 
@@ -250,7 +549,7 @@ describe("search", () => {
 		expect([b.term.x.buffer.active.cursorX, b.term.x.buffer.active.cursorY]).toEqual([4, 3]);
 		await type(b, "e1");
 		expect((await b.term.screen())[3]).toContain("/ : e1");
-		expect(frameText(b)[5]).toContain("file10.txt");
+		expect(frameText(b)[6]).toContain("file10.txt");
 		expect(b.term.x.buffer.active.cursorX).toBe(6);
 		await type(b, "2");
 		await type(b, "\x7f");
@@ -452,6 +751,13 @@ describe("closing and resizing", () => {
 		expect(gone.transport.of("closed")).toEqual([]);
 		await gone.term.screen();
 		expect(gone.term.alternate).toBe(false);
+	});
+
+	test("a change of height only reports no width", async () => {
+		const b = await boot(small(), { ompColumns: 120 });
+		b.term.resize(48, 20);
+		await b.clock.advance(1_000);
+		expect(b.transport.of("width")).toEqual([]);
 	});
 
 	test("a resize reflows at once and reports the width once it settles", async () => {

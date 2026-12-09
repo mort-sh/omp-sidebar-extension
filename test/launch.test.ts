@@ -99,8 +99,10 @@ test("pane command line", () => {
 });
 
 test("tmux and Zellij requests pass omp's own validation", () => {
-	const t = tmuxRequest({ command, cwd: "C:\\proj", focus: false });
-	const z = zellijRequest({ command, cwd: "C:\\proj", focus: true });
+	// omp checks the cwd with the running platform's rules, so it must be absolute here.
+	const cwd = process.platform === "win32" ? "C:\\proj" : "/proj";
+	const t = tmuxRequest({ command, cwd, focus: false });
+	const z = zellijRequest({ command, cwd, focus: true });
 	expect(() => validateRequest(t)).not.toThrow();
 	expect(() => validateRequest(z)).not.toThrow();
 	expect(t).toMatchObject({

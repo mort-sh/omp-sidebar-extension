@@ -1,7 +1,7 @@
 // Pane renderer: PaneView (pure data from the controller) + pane-local UI state → terminal lines and hit rectangles.
 // Replaces what Claude Code's host drew for upstream's hooks/register.tsx and rows.tsx (Box/Text/Button/Input).
 import { cutRows, FRAMES, moreRowsText, type RowSpec, type RowsData, type Seg, shimmer } from "../rows";
-import type { BranchRow, Chip, HeaderButton, PaneButton, PaneView, PreviewView, TreeView } from "../view";
+import type { BranchRow, Chip, HeaderButton, PaneButton, PaneView, PreviewView, SplitView, TreeView } from "../view";
 
 /** A clickable rectangle: columns `x0` (inclusive) to `x1` (exclusive) on row `y`. First match wins. */
 export type Hit = { x0: number; x1: number; y: number; target: string };
@@ -216,7 +216,8 @@ export type RenderOptions = { color?: ColorMode };
 
 /**
  * Render a view into `size.rows` lines of `size.columns` cells. Layout (tree mode): close row, header, branch row or
- * git hint, search input, key hints, tree rows (last column = scrollbar), blank fill, footer on the last row.
+ * git hint, search input, key hints, column headers, tree rows (last column = scrollbar), blank fill, footer on the
+ * last row.
  * `view()` must have been computed for `rows - 1` body rows (the close row belongs to the renderer).
  */
 export function renderPane(
@@ -286,6 +287,55 @@ export function renderPane(
 		return { cells: [...cells, ...spaces(2)], w };
 	};
 
+	/** The split preview (upstream v0.8.3): rule, title and body at the bottom; title, body and rule at the top. */
+	const pushSplit = (s: SplitView) => {
+		const rule = () => push(cellsOf("─".repeat(columns), { fg: s.color }));
+		const title = () => {
+			const y = lines.length;
+			const tail = [
+				...(s.status ? cellsOf(` ${s.status}`, { fg: s.color }) : []),
+				...(s.partial ? cellsOf(" partial", { fg: s.color }) : []),
+			];
+			const nameMax = Math.max(0, columns - width(tail));
+			push([...pad(clip(cellsOf(s.name, { bold: true }), nameMax, "start"), nameMax), ...tail]);
+			hit(0, columns, y, "split");
+		};
+		const body = () => {
+			const text = s.note === null ? s.text.split("\n") : [];
+			const gutterW = String(s.startLine + Math.max(0, text.length - 1)).length;
+			const w = columns - (s.bar ? 1 : 0);
+			for (let i = 0; i < s.rows; i++) {
+				const y = lines.length;
+				const line = text[i];
+				let cells: Cell[] = [];
+				if (s.note !== null && i === 0) cells = clip(cellsOf(s.note, { fg: s.color }), w, "end");
+				else if (line !== undefined) {
+					const gutter = cellsOf(`${String(s.startLine + i).padStart(gutterW)} `, { dim: true, fg: s.color });
+					cells = [
+						...gutter,
+						...clip(cellsOf(line.replace(/\t/g, "    ")), Math.max(0, w - width(gutter)), "end"),
+					];
+				}
+				cells = pad(clip(cells, w, "none"), w);
+				if (s.bar) {
+					const inThumb = i >= s.bar.pos && i < s.bar.pos + s.bar.size;
+					cells = [...cells, ...cellsOf(inThumb ? "┃" : "│", { fg: inThumb ? s.bar.thumb : s.bar.track })];
+				}
+				push(cells);
+				hit(0, columns, y, "split");
+			}
+		};
+		if (s.at === "top") {
+			title();
+			body();
+			rule();
+		} else {
+			rule();
+			title();
+			body();
+		}
+	};
+
 	if (view.mode === "tree") {
 		const v: TreeView = view;
 		// Header: bold accent title (truncate-start), spacer, hover hint, buttons gap 1 + trailing space.
@@ -297,6 +347,7 @@ export function renderPane(
 			const title = clip(cellsOf(v.header.title, { bold: true, fg: v.header.titleColor }), titleMax, "start");
 			push([...pad(title, titleMax), ...hint, ...right.cells]);
 		}
+		if (v.split?.at === "top") pushSplit(v.split);
 		if (v.branch) {
 			const y = lines.length;
 			push(branchLine(v.branch, columns));
@@ -359,10 +410,23 @@ export function renderPane(
 			const y = lines.length;
 			push(buttonRow(v.nav.buttons, v.nav.gap, y));
 		}
-		rowsTop = lines.length;
 		const rd = v.rows;
 		const hasBar = Boolean(rd.bar);
 		const contentW = columns - (hasBar ? 1 : 0);
+		// Column headers: "    Name", then the git and value labels right-aligned over their columns.
+		if (v.headerRow) {
+			const h = v.headerRow;
+			const st = { fg: h.color, dim: true };
+			const right = [
+				...(h.git ? cellsOf(h.git.label.padStart(h.git.width), st) : []),
+				...(h.metric ? cellsOf(h.metric.label.padStart(h.metric.width), st) : []),
+				...spaces(h.badge),
+			];
+			const rightW = Math.min(width(right), contentW);
+			const left = cellsOf(`    ${h.name}`, st);
+			push([...pad(clip(left, contentW - rightW, "none"), contentW - rightW), ...clip(right, rightW, "start")]);
+		}
+		rowsTop = lines.length;
 		const kept = cutRows(rd.rows, costOf);
 		const specs: RowSpec[] = rd.rows.slice(0, kept);
 		if (kept < rd.rows.length)
@@ -372,7 +436,8 @@ export function renderPane(
 				right: [],
 			});
 		const footerRows = v.footer ? 1 : 0;
-		const avail = Math.max(0, totalRows - lines.length - footerRows);
+		const splitH = v.split?.at === "bottom" ? v.split.rows + 2 : 0;
+		const avail = Math.max(0, totalRows - lines.length - footerRows - splitH);
 		specs.slice(0, avail).forEach((spec, i) => {
 			const y = lines.length;
 			const left = spec.left.flatMap(s => segCells(s, ui, rd));
@@ -398,6 +463,10 @@ export function renderPane(
 			if (hasBar && rd.pointer !== false) hit(columns - 1, columns, y, "bar");
 		});
 		rowsCount = Math.min(specs.length, avail);
+		if (v.split?.at === "bottom") {
+			while (lines.length < totalRows - footerRows - splitH) push([]);
+			pushSplit(v.split);
+		}
 		if (v.footer) {
 			const f = v.footer;
 			const chip = f.chip ? chipCells(f.chip) : [];

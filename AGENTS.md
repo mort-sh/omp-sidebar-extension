@@ -5,7 +5,8 @@ Harness-neutral guide: Claude Code, Oh My Pi (omp), Codex and Hermes all read th
 
 An [omp](https://omp.sh) coding-agent extension that gives omp a file-tree sidebar (file tree, git status, Claude/omp
 activity), ported from the Claude Code mod [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree)
-v0.2.26 (MIT, see `THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
+v0.2.26, with the column headers, folder dates, auto-collapse and split preview of v0.8.3 (MIT, see
+`THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
 **standalone TUI program** (`src/pane/main.ts`) that runs under plain `bun` in a terminal split pane next to omp (Windows
 Terminal, tmux, Zellij or a user `launch` command); a thin omp extension (`src/extension.ts`) launches it and feeds it over
 local IPC (`src/protocol.ts`). One bridge + pane per omp process; subagent sessions only forward tool events.
@@ -20,18 +21,18 @@ src/icons.ts          Nerd Font icons, git colours, status priority             
 src/shell.ts          Bash command classifier (git/gh actions, read-only, read targets)          ported, pure
 src/open.ts           open/edit command builders (xdg-open, tmux, PowerShell, {path}/{line})     ported, pure
 src/host.ts           the `Host` contract (fs, run, clock, clipboard, pane control...) and `Options`
-src/constants.ts      upstream constants (timeouts, limits, colours, FONT_SCRIPT)
+src/constants.ts      upstream constants (timeouts, limits, colours, FONT_SCRIPT, NEWEST_SH) and the pane size/fit limits
 src/rows.ts           row/segment data types, shimmer, row-cut rule, faint()
 src/controller.ts     FileTreeController: all upstream state and behaviour (register.tsx), host-agnostic
 src/view.ts           view(controller, size) -> PaneView: pure data of what the pane shows
 src/protocol.ts       JSON-lines IPC between the omp glue and the pane (message unions, encode, LineDecoder)
 src/pane/input.ts     terminal input parser (keys, paste, SGR mouse, focus)
 src/pane/render.ts    PaneView -> terminal lines + hit rectangles (colour modes, wide chars, scrollbar)
-src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch)
-src/pane/app.ts       pane program logic over injectable Terminal/Transport (input mapping, painting, resize)
+src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch) and the tmux PaneSizer
+src/pane/app.ts       pane program logic over injectable Terminal/Transport/PaneSizer (input, painting, resize, auto-sizing)
 src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t]` or `--demo [dir]`
 src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /filetree-config
-src/settings.ts       settings persisted as JSON in omp's agent dir (eight upstream options + size + launch)
+src/settings.ts       settings persisted as JSON in omp's agent dir (the upstream options + size + autosize + launch)
 src/launch.ts         pure: pane host detection (wt/tmux/zellij), wt argv, custom launch template, openTerminal requests
 src/bridge.ts         IPC server for one pane (named pipe / 0700 unix socket, token first line, queue until ready)
 src/tool-map.ts       pure: omp tool_call/tool_result events -> the pane's ToolCall/ToolResult (path normalisation)
@@ -43,9 +44,12 @@ scripts/wt-smoke.ts   manual: opens the real pane in Windows Terminal through wt
 scripts/host-smoke.ts manual, spends one model turn: real omp in a PTY, one prompt (read + git branch), pane grid + read colours + git footer
 scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real glue, pane in a logged PTY)
 scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
-scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, cells drawn as SVG
+scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, cells drawn as SVG, Nerd Font icons as outlines
+scripts/nerd-glyphs.ts  pure lookup of the committed icon outlines (scripts/nerd-glyphs.json) for the pictures
+scripts/extract-nerd-glyphs.ts `bun run nerd-glyphs`: re-extracts nerd-glyphs.json from the pinned, sha256-checked Symbols Nerd Font
+scripts/opentype.d.ts minimal types for opentype.js (extraction only)
 docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
-docs/images/         generated README pictures (hero, tree-activity, column-*, search, preview, no-host): never hand-edit
+docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, search, preview, no-host): never hand-edit
 test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
 ```
 
@@ -61,6 +65,7 @@ test/                 bun:test suites; world.ts = fake Host + manual clock, pane
 | `bun run verify` | check + lint + test. **"Done" means you ran this and it passed.** |
 | `bun run install-extension` | Register this checkout in `~/.omp/agent/config.yml` (edits the user config; `--dry-run` previews) |
 | `bun run screenshots` | Regenerate `docs/images/*.svg` from the real pane program (deterministic; commit the result) |
+|`bun run nerd-glyphs`|Re-extract `scripts/nerd-glyphs.json` after adding or changing a Nerd Font icon in `src/` (downloads the pinned font; `--font <ttf>` uses a local copy)|
 
 ## Conventions
 
@@ -126,3 +131,22 @@ cbm index_repository        # full mode: fast mode skips test files
 The index does not update itself: re-index after pulling or a large edit. An empty result
 usually means the wrong checkout or a stale index (`cbm names -v`, `cbm index_status`), not
 missing code. It misses `obj.method()` calls where `obj` is not `self`: grep `\.name\(` too.
+
+## Issue tracking (beads)
+
+Issues live in [beads](https://github.com/steveyegge/beads) (`bd`, prefix `sidebar-`), not in markdown TODOs. `.beads/`
+holds the tracked `config.yaml` + `metadata.json`; the Dolt database (`.beads/embeddeddolt/`) is gitignored and lives in
+the main checkout. Linked worktrees resolve to that same database (`bd where`), so never `bd init` in one. Issues sync
+through the Dolt remote (`refs/dolt/data` on `origin`), not git commits; `.beads/issues.jsonl` is an optional export.
+
+```bash
+bd ready                         # unblocked open issues
+bd show <id>                     # details + dependencies
+bd create "title" -t task -p 2   # new issue (-t bug|feature|task|chore, -p 0 highest .. 4)
+bd update <id> --claim           # take it (sets in_progress)
+bd close <id> --reason "..."     # done
+bd prime                         # full workflow context (a Claude Code SessionStart hook runs it)
+```
+
+Do not run `bd dolt push`/`pull` unless asked. Fresh clone: `bd bootstrap` builds the database (from the remote,
+else a fresh one).

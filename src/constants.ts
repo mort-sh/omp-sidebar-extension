@@ -2,6 +2,8 @@
 
 export const BRANCH_ROW = "#branch";
 export const FLASH_MS = 2700;
+/** Upstream v0.8.3: with auto-collapse on, a folder opened for the agent closes this long after its last touch. */
+export const COLLAPSE_MS = 10_000;
 export const RUNNING_MAX_MS = 600_000;
 export const NO_REPO_DEPTH = 4;
 export const DOUBLE_MS = 450;
@@ -29,8 +31,26 @@ export const HOME_PRUNE = ["Library", "AppData", ".Trash"];
 export const SIZE_TIMEOUT_MS = 15_000;
 export const SIZE_JOBS = 2;
 export const SIZE_WALK_LIMIT = 50_000;
+/** Upstream v0.8.3: a folder whose newest-file scan failed this many times shows no date. */
+export const TIME_TRIES = 3;
+/**
+ * Upstream v0.8.3 `NEWEST_SH`: `sh -c NEWEST_SH sh <dir> <stat format> <find args...>` prints one `<secs> <folder>` line
+ * per folder under `<dir>` (itself included) with the modification time of the newest file below it.
+ */
+export const NEWEST_SH =
+	'd=$1; s=$2; shift 2; find "$d" "$@" -type f -exec stat "$s" {} + 2>/dev/null | awk -v d="$d" \'{ t = $1 + 0; p = substr($0, index($0, " ") + 1); while (1) { i = match(p, /\\/[^\\/]*$/); if (!i) break; p = substr(p, 1, i - 1); if (length(p) < length(d)) break; if (t > m[p]) m[p] = t; if (p == d) break } } END { for (k in m) print m[k], k }\'';
 export const AGE_TICK_MS = 60_000;
 export const PREVIEW_CHARS = 90_000;
 export const PREVIEW_LINE = 2_000;
 /** Upstream's `/filetree` needs at least this many terminal columns. */
 export const MIN_COLUMNS = 110;
+/** Fraction of the terminal window the pane takes (`size` setting): bounds and default. */
+export const SIZE_MIN = 0.1;
+export const SIZE_MAX = 0.6;
+export const DEFAULT_SIZE = 0.25;
+/** Auto-sizing: quiet time after the tree changed before the pane asks for a new width (ms). */
+export const FIT_MS = 500;
+/** Auto-sizing: the pane never fits itself narrower than this (or than its `size` limit, when that is smaller). */
+export const FIT_MIN_COLUMNS = 30;
+/** Auto-sizing: the pane shrinks only when it would free at least this many columns. */
+export const FIT_SHRINK_COLUMNS = 4;

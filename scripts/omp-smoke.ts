@@ -11,7 +11,7 @@ const ext = path.resolve(import.meta.dir, "../src/extension.ts");
 const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 });
 let pending: Promise<void> = Promise.resolve();
 const env: Record<string, string | undefined> = { ...process.env };
-for (const key of ["WT_SESSION", "TMUX", "ZELLIJ", "ZELLIJ_SESSION_NAME"]) delete env[key];
+for (const key of ["WT_SESSION", "TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_SESSION_NAME"]) delete env[key];
 const proc = Bun.spawn(["omp", "-e", ext], {
 	cwd: process.cwd(),
 	env,

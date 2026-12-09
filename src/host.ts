@@ -77,7 +77,7 @@ export interface Host {
 	focusPane(key: FocusKey): Promise<void>;
 }
 
-/** The eight upstream `userConfig` options (plugin.json:16-93), same allowed values and defaults. */
+/** The upstream `userConfig` options this port carries (plugin.json), same allowed values and defaults except `column`. */
 export interface Options {
 	/** Which Claude activity shimmers: `reads and writes` | `writes` | `reads` | `none`. */
 	activity: "reads and writes" | "writes" | "reads" | "none";
@@ -87,10 +87,16 @@ export interface Options {
 	follow: "on" | "off";
 	/** `on`: open the pane at session start. */
 	start: "on" | "off";
-	/** Default right column: `date` | `age` | `size`. */
+	/** Default right column: `date` | `age` | `size` (host difference: `age` by default, upstream `date`). */
 	column: "date" | "age" | "size";
 	/** `on`: show the git hint line outside a repo. */
 	hints: "on" | "off";
+	/** `on`: a Name / Git / value header row above the tree (upstream v0.8.3 `headers`). */
+	headers: "on" | "off";
+	/** `on`: folders opened for the agent close 10 s after its last touch (upstream v0.8.3 `collapse`). */
+	collapse: "on" | "off";
+	/** Where the split preview (`p`) sits: `bottom` above the footer or `top` under the header (upstream v0.8.3). */
+	split: "bottom" | "top";
 	/** Open-with: `""` default app, `editor`, `preview`, or a command with `{path}`/`{dir}`. */
 	open: string;
 	/** Edit-with command (`{path}`/`{line}`), `""` = `$VISUAL`/`$EDITOR`/`vi` in tmux. */
@@ -99,14 +105,17 @@ export interface Options {
 	nerdHint?: boolean;
 }
 
-/** Upstream defaults. */
+/** Upstream defaults, except `column` (`age` here, `date` upstream). */
 export const DEFAULT_OPTIONS: Options = {
 	activity: "reads and writes",
 	glyphs: "auto",
 	follow: "on",
 	start: "on",
-	column: "date",
+	column: "age",
 	hints: "on",
+	headers: "on",
+	collapse: "off",
+	split: "bottom",
 	open: "",
 	edit: "",
 };

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Clock, clipboardCommand, type HostHooks, NodeHost } from "../src/pane/node-host";
+import type { RunResult } from "../src/host";
+import { type Clock, clipboardCommand, type HostHooks, NodeHost, tmuxSizer } from "../src/pane/node-host";
 
 let dir = "";
 beforeEach(() => {
@@ -17,6 +18,33 @@ const hooks = (log: string[] = []): HostHooks => ({
 	closePane: () => log.push("close"),
 	focusPane: k => log.push(`focus:${k}`),
 	writeTerminal: s => log.push(`term:${s}`),
+});
+
+describe("tmux sizer", () => {
+	test("exists only inside a tmux pane, reads the window width and resizes its own pane", async () => {
+		const ran: string[][] = [];
+		const out: RunResult[] = [
+			{ exitCode: 0, stdout: "212\n", stderr: "" },
+			{ exitCode: 0, stdout: "", stderr: "" },
+			{ exitCode: 1, stdout: "", stderr: "no server" },
+			{ exitCode: 1, stdout: "", stderr: "no server" },
+		];
+		const run = async (argv: string[]) => {
+			ran.push(argv);
+			return out.shift() as RunResult;
+		};
+		expect(tmuxSizer({ TMUX: "/tmp/t,1,0" }, run)).toBeNull();
+		expect(tmuxSizer({ TMUX_PANE: "%3" }, run)).toBeNull();
+		const sizer = tmuxSizer({ TMUX: "/tmp/t,1,0", TMUX_PANE: "%3" }, run);
+		expect(await sizer?.windowColumns()).toBe(212);
+		expect(await sizer?.resize(40)).toBe(true);
+		expect(await sizer?.windowColumns()).toBeNull();
+		expect(await sizer?.resize(40)).toBe(false);
+		expect(ran.slice(0, 2)).toEqual([
+			["tmux", "display-message", "-p", "-t", "%3", "#{window_width}"],
+			["tmux", "resize-pane", "-t", "%3", "-x", "40"],
+		]);
+	});
 });
 
 describe("fs", () => {

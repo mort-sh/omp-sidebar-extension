@@ -1,5 +1,6 @@
 // Ported from data-goblin/claude-code-filetree v0.2.26 (MIT, Copyright (c) 2026 Kurt Buhler): the `World` harness
 // of tests/surfaces.test.tsx, rebuilt as a fake `Host` plus a manual clock.
+import { NEWEST_SH } from "../src/constants";
 import { FileTreeController, type ToolCall, type ToolResult } from "../src/controller";
 import {
 	DEFAULT_OPTIONS,
@@ -24,6 +25,8 @@ export type World = {
 	numstat: string;
 	exits?: Record<string, [number, string]>;
 	delays?: Record<string, number[]>;
+	/** Milliseconds each successive read of a file waits before returning (the text it read before waiting). */
+	readDelays?: Record<string, number[]>;
 	denied?: string[];
 	heads?: string[];
 	tool?: (e: any) => unknown;
@@ -34,6 +37,8 @@ export type World = {
 	links?: string[];
 	files?: Record<string, string>;
 	mtimes?: Record<string, number>;
+	/** Exit code of every newest-file scan (`sh -c NEWEST_SH`); absent = the scan works over `dirs` and `mtimes`. */
+	newestExit?: number;
 };
 
 export type Ran = string[][];
@@ -158,7 +163,13 @@ export class TestHost implements Host {
 		const w = this.w;
 		if (w.theme && this.isTheme(path)) return w.theme.toml;
 		const file = this.norm(path).replace(/^[A-Za-z]:/, "");
-		if (w.files && file in w.files) return w.files[file] as string;
+		if (w.files && file in w.files) {
+			// The text is read now; a delay only holds it back, as a slow disk read returns what it read.
+			const text = w.files[file] as string;
+			const delay = w.readDelays?.[file]?.shift();
+			if (delay) await this.clock.sleep(delay);
+			return text;
+		}
 		throw new Error("no theme file");
 	}
 
@@ -176,6 +187,11 @@ export class TestHost implements Host {
 			return ok(w.du?.[argv.at(-1) ?? ""] ?? "");
 		}
 		if (argv[0] === "uname") return ok(w.os === "darwin" ? "Darwin\n" : "Linux\n");
+		if (argv[0] === "sh" && argv[2] === NEWEST_SH) {
+			if (w.newestExit)
+				return { exitCode: w.newestExit, stdout: "", stderr: "find failed", isStdoutTruncated: false };
+			return ok(this.newest(argv[4] ?? "", argv.slice(6)));
+		}
 		if (argv[0] === "sh") return ok("missing\n");
 		if (argv[0] === "git") {
 			const verb = argv.slice(4).find(a => !a.startsWith("-"));
@@ -197,6 +213,26 @@ export class TestHost implements Host {
 			return ok("");
 		}
 		return ok("");
+	}
+
+	/** What `NEWEST_SH` prints for this world: `<secs> <folder>` per folder with files below it. */
+	private newest(dir: string, args: string[]): string {
+		const shallow = args[0] === "-maxdepth";
+		const pruned = new Set(args.filter((_, i) => args[i - 1] === "-name"));
+		const newest = new Map<string, number>();
+		const walk = (d: string, chain: string[]) => {
+			for (const [name, kind] of this.dirOf(d) ?? []) {
+				const path = `${d}/${name}`;
+				if (kind === "dir") {
+					if (!shallow && !pruned.has(name)) walk(path, [...chain, path]);
+					continue;
+				}
+				const secs = Math.floor((this.w.mtimes?.[path] ?? 1_700_000_000_000) / 1000);
+				for (const c of chain) newest.set(c, Math.max(newest.get(c) ?? 0, secs));
+			}
+		};
+		walk(dir, [dir]);
+		return [...newest].map(([d, secs]) => `${secs} ${d}`).join("\n");
 	}
 
 	env(name: string): string | undefined {
@@ -266,7 +302,7 @@ export async function start(world: ReturnType<typeof makeWorld>): Promise<void> 
 	await world.clock.settle();
 }
 
-const HEADER_IDS = ["up", "cwd", "refresh", "hidden", "size", "collapse", "unselect"];
+const HEADER_IDS = ["up", "cwd", "refresh", "hidden", "size", "collapse", "autocollapse", "unselect"];
 
 /** The mounted pane: stands in for upstream's `ui.mount` handle (draw, press, input, post, pointer, find). */
 export class Pane {

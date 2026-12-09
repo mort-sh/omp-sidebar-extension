@@ -8,8 +8,19 @@ import type { Options } from "./host";
 
 /** Messages the omp extension sends to the pane. */
 export type OmpMessage =
-	/** First message. `options.nerdHint` tells the pane the host already uses a Nerd Font. */
-	| { t: "hello"; options: Options; cwd: string; sessionId: string; light: boolean; columns: number }
+	/**
+	 * First message. `options.nerdHint` tells the pane the host already uses a Nerd Font. `autosize` (absent = off): the
+	 * pane fits its width to the tree, at most `size` of the window, where it can resize itself (tmux).
+	 */
+	| {
+			t: "hello";
+			options: Options;
+			cwd: string;
+			sessionId: string;
+			light: boolean;
+			columns: number;
+			autosize?: { size: number };
+	  }
 	/** A tool is about to run (`cwd` is omp's current directory). */
 	| { t: "toolStart"; call: ToolCall; cwd: string }
 	/** The tool with this call id finished. */
@@ -42,8 +53,9 @@ export type PaneMessage =
 	/** Answer to `command`. */
 	| { t: "reply"; id: number; text: string }
 	/**
-	 * The pane's own column count after a resize settled (and only then). `of` is the omp terminal's column count as
-	 * last reported by `hello`/`command` (0 when never reported), so the glue can remember a ratio.
+	 * The pane's own column count after a resize the user made settled (never after one the pane asked for while
+	 * auto-sizing, nor a window resize it fits itself to). `of` is the window's column count where the pane can read it
+	 * (tmux), else omp's as last reported by `hello`/`command` (0 when never reported), so the glue can remember a ratio.
 	 */
 	| { t: "width"; columns: number; of: number }
 	/** The user closed the pane. */

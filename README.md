@@ -61,38 +61,53 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 
 ## The pane
 
-<p align="center">
-  <img src="docs/images/tree-activity.svg" alt="The pane alone: users.ts in purple, server.ts in orange, git line with branch, ahead count and totals, and a footer with the selected file and a committed chip" width="540">
-</p>
+<table>
+<tr>
+<td width="50%"><img src="docs/images/tree-activity.svg" alt="The pane alone with Nerd Font icons: users.ts in purple, server.ts in orange, git line with branch, ahead count and totals, and a footer with the selected file and a committed chip"></td>
+<td width="50%"><img src="docs/images/tree-activity-plain.svg" alt="The same pane with glyphs plain: triangles, squares and dots instead of Nerd Font icons"></td>
+</tr>
+<tr><td align="center"><code>glyphs nerd</code></td><td align="center"><code>glyphs plain</code></td></tr>
+</table>
 
-From top to bottom:
+The pictures show the Nerd Font icon set (left). In a terminal without a Nerd Font, `glyphs plain` (or `auto`, which
+picks one of the two) shows Unicode symbols instead (right).
 
-- **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `↑` parent folder, `⌂` back to the
-  session's working directory (dim once the tree has moved away from it: after `↑`, opening a folder as the root, or
-  `/filetree <path>`), `↻` reload tree and git, `◉` / `○` show or hide hidden files, `Σ` switch the right-hand column
-  to sizes and back, `⊟` collapse all, and `⊘` clear the selection (only while a file is selected).
+From top to bottom (symbols as in the `glyphs plain` picture):
+
+- **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `⊘` clear the selection (only while
+  a file is selected), `↑` parent folder, `⌂` back to the session's working directory (dim once the tree has moved away
+  from it: after `↑`, opening a folder as the root, or `/filetree <path>`), `◉` / `○` show or hide hidden files, `Σ`
+  switch the right-hand column to sizes and back, `⊟` collapse all, `◷` auto-collapse (lit while on), `⊡` the split
+  preview, and `↻` reload tree and git. In a narrow pane `◷`, `Σ`, `⊟` and `↻` give way, in that order.
 - **Git line.** Branch, commits ahead (`↑`) and behind (`↓`) the upstream, the upstream name, lines added and removed
   against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
 - **Search box and key hints.** A box labelled `/`, then clickable hints for `j` `k` `h` `l`, `o` open and `s` search.
-- **Rows.** A caret and icon per folder or file, the name, then on the right the line counts (`+14 -3`), the folder's
-  change counts or the file's date, age or size, and the git mark (`M`, `?`, `D`, ...). Ignored paths are grey with `⊘`.
-  A folder row also rolls up the counts of everything below it.
+- **Column headers.** `Name`, then `Git` over the line and file counts (once there are any) and `Modified` (or `Size`)
+  over the right-hand column. `headers off` hides the row.
+- **Rows.** A caret and icon per folder or file, the name, then on the right, in aligned columns, the line counts
+  (`+14 -3`), the folder's change counts (`?:1 M:2`), the date, age or size, and the git mark (`M`, `?`, `D`, ...).
+  Ignored paths are grey with `⊘`. A folder row rolls up the counts of everything below it. When names would get
+  narrower than 10 columns, the right-hand column and then the counts make room.
 - **Footer.** `selected: <file>` on the left. On the right, the latest git or `gh` command the agent ran, such as
   `committed a41be09`, for 45 seconds after it finishes.
 
 Files the agent reads shimmer purple, files it writes shimmer orange, and files it commits or stages with `git add`
 turn green (when `activity` includes writes). Folders open to them and the tree scrolls to the newest one unless
-`follow` is `off`. `activity` picks which of these show.
+`follow` is `off`. `activity` picks which of these show. With auto-collapse on (`collapse`, `a` or `◷`), a folder that
+opened only to show the agent's work closes again 10 seconds after the agent last touched something in it, unless you
+moved into it or toggled it yourself.
 
-The right-hand column is a date by default. `column` sets it, and the `Σ` button toggles sizes on and off:
+The right-hand column shows how long ago each file changed by default (`now`, `12m`, `3h`, `4d`, then `Dec 2` past a
+week and the year past a year); a folder shows its newest file. `column` sets it, and the `Σ` button toggles sizes on
+and off:
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/column-age.svg" alt="The pane with an age column: 2d, 8m, 1d, 6d and 5h next to the files"></td>
+<td width="50%"><img src="docs/images/column-date.svg" alt="The pane with a date column: 2026-12-08 14:52 for users.ts, and each folder dated by its newest file"></td>
 <td width="50%"><img src="docs/images/column-size.svg" alt="The pane with a size column: 412 B, 427 B, 2.2 K and folder totals such as 41.0 M for node_modules"></td>
 </tr>
 <tr>
-<td align="center"><code>/filetree-config column age</code></td>
+<td align="center"><code>/filetree-config column date</code></td>
 <td align="center"><code>/filetree-config column size</code></td>
 </tr>
 </table>
@@ -117,21 +132,30 @@ query) clears it. Folders that hold a match open automatically.
 | Input | Effect |
 |---|---|
 | `j` `k` or arrow keys | Move down and up. |
-| PgUp, PgDn, Home, End | Move ten rows, or to the first or last row. |
+| PgUp, PgDn, Home, End | Move ten rows, or to the first or last row. PgUp and PgDn page the split preview while it shows. |
 | `l` / `h` | Expand a folder / collapse it, or step to the parent. |
 | Enter or `o` | Open a file (what `open` says), or toggle a folder. |
 | Space | Toggle a folder, or select a file (on macOS: Quick Look the file). |
 | `y` / `Y` | Copy the relative / absolute path. |
 | `s` | Search. |
+| `a` | Turn auto-collapse on or off (`collapse`). |
+| `p` | Show or hide the split preview of the file under the cursor. |
+| `f` / `b` | Page the split preview down / up while it shows. |
 | Ctrl+C | Close the pane. Clicking the `X` in the top row does the same. |
 | Click | Select a file, or toggle a folder. |
 | Double-click | Open a file (what `open` says), or make a folder the tree's root. |
 | Right-click | Copy the relative path (absolute with Shift). |
-| Wheel, scrollbar drag | Scroll. |
+| Wheel, scrollbar drag | Scroll; the wheel over the split preview scrolls the preview. |
 | Header buttons | Act as described above. |
 
 In the preview, `j` and `k` scroll a line, `f` and `b` a page, `h` goes back to the tree and `e` edits the file (see
 `edit` under [Settings](#settings)).
+
+`p` (or `⊡`) shows the file under the cursor in a split under the tree (or under the header, with `split top`): its
+lines numbered, `a–b/N` beside the name, and `partial` when the file was too long to read whole. While it shows, `f`
+and `b` (or PgUp and PgDn) page it and the wheel over it scrolls it. It hides on a folder, when the pane is too short
+for it, and on `p` again. The agent's `write`, `edit` and `ast_edit` calls on the file reload it; a change made any
+other way (a bash command, your editor) shows once the cursor moves to another file and back.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -166,11 +190,15 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set; `auto` follows omp's symbol preset. |
 | `follow` | `on`, `off` | `on` | The tree scrolls to what the agent touches. |
 | `start` | `on`, `off` | `on` | Open the pane when a session starts (only in a wide enough, supported terminal). |
-| `column` | `date`, `age`, `size` | `date` | The right-hand column. |
+| `column` | `date`, `age`, `size` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), or its size. A folder shows its newest file. |
 | `hints` | `on`, `off` | `on` | Show the git-init hint outside a repo. |
+| `headers` | `on`, `off` | `on` | Show the `Name` / `Git` / `Modified` column header row. |
+| `collapse` | `on`, `off` | `off` | Close folders that opened for the agent 10 seconds after it last touched them (also `a` and `◷`). |
 | `open` | `""`, `editor`, `preview`, or a command with `{path}` / `{dir}` | `""` | What double-click and Enter do to a file (`""` is the default app). `editor` runs `$VISUAL`, `$EDITOR` or `vi` in a tmux window, and works only inside tmux on Linux and macOS. |
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
-| `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes; updated when you drag the pane wider or narrower. |
+| `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
+| `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
+| `autosize` | `on`, `off` | `on` | tmux only: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Elsewhere it does nothing. |
 | `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
@@ -193,15 +221,28 @@ omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's o
 **It is a separate pane instead of an in-app sidebar.** omp 19 extensions cannot draw a non-modal panel, so the tree
 is a second program in a terminal pane. It needs a terminal that can split, or a `launch` command.
 
-**The pane width is remembered as `size`.** The terminal, not omp, owns the layout, so the width is stored as a fraction
-of the window.
+**The pane width is the terminal's, and in tmux the pane sizes itself.** The terminal, not omp, owns the layout, so the
+width is stored as `size`, a fraction of the window. With `autosize` on (tmux only), the pane fits itself to the tree
+up to `size` until you resize it by hand. Upstream has no auto-sizing: Claude Code keeps the width you drag.
 
 **Resize, close and focus belong to the terminal.** You drag the divider, close the pane with `X` or the terminal's own
 shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a closed pane.
 
 **There is no desktop surface** and no Claude Code layout rules; `/tui fullscreen` does not exist here.
 
-**The preview has no syntax highlighting.**
+**The preview has no syntax highlighting.** The split preview (`p`) shows text files only: upstream's treemap of a
+folder, images, video frames and PDF or Office pages are not ported, so on a folder the split stays hidden.
+
+**The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. A
+settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`.
+The column cycles only between that and sizes (no lines-of-code or file-count columns), the column headers do not
+sort, and there are no `dates` / `clock` formats or z-jump folder list (upstream's "Last accessed" column belongs to
+that list; no file access times are read).
+
+**Auto-collapse keeps a folder only when you go there.** Moving the cursor onto or into a folder the agent opened (with
+a key, a click or a search jump), or toggling it, keeps it open; the agent's own reveals, including `@` mentions in
+your prompt, do not. Upstream also keeps every such folder around the cursor after any tree key, including `a`, `p`
+and `y`, so turning auto-collapse on there never closes the folders the cursor sits in.
 
 **There is no `gitOperation` or background-task evidence from the host.** omp does not report these, so git and `gh`
 commands are recognised from the bash command line only, and background jobs are not shown.
@@ -223,6 +264,7 @@ find). Subagent activity is forwarded into the same tree. A denied or failed cal
 bun run verify                   # tsc --noEmit, biome check, bun test
 bun run fix                      # biome check --write
 bun run screenshots              # regenerate docs/images/*.svg
+bun run nerd-glyphs              # re-extract icon outlines after changing a Nerd Font icon in src/
 bun src/pane/main.ts --demo .    # try the pane on a directory
 ```
 
@@ -258,7 +300,10 @@ docs/               omp19-findings.md and the generated pictures in images/
 The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
 terminal with a fake host and a manual clock, and converts the terminal's cells to SVG. The script itself draws only the
 window frame, the omp stand-in on the left of the hero, the `/filetree` prompt line and the `Warning:` prefix and colour
-of the extension's own no-host message. Two runs give identical files.
+of the extension's own no-host message. Two runs give identical files. Nerd Font icons are drawn as vector outlines
+taken from the pinned Symbols Nerd Font Mono (v3.5.1, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed
+as `scripts/nerd-glyphs.json`, so they look right on GitHub and in viewers without the font; a test fails when `src/`
+uses an icon that file lacks, and `bun run nerd-glyphs` re-extracts it (it downloads the font and checks its sha256).
 
 Contributor and agent guidelines, including the full source map, are in [AGENTS.md](AGENTS.md); the verified omp 19
 facts behind the design, and what is still unverified, are in [docs/omp19-findings.md](docs/omp19-findings.md).
