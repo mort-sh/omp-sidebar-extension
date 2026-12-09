@@ -216,7 +216,8 @@ export type RenderOptions = { color?: ColorMode };
 
 /**
  * Render a view into `size.rows` lines of `size.columns` cells. Layout (tree mode): close row, header, branch row or
- * git hint, search input, key hints, tree rows (last column = scrollbar), blank fill, footer on the last row.
+ * git hint, search input, key hints, column headers, tree rows (last column = scrollbar), blank fill, footer on the
+ * last row.
  * `view()` must have been computed for `rows - 1` body rows (the close row belongs to the renderer).
  */
 export function renderPane(
@@ -359,10 +360,23 @@ export function renderPane(
 			const y = lines.length;
 			push(buttonRow(v.nav.buttons, v.nav.gap, y));
 		}
-		rowsTop = lines.length;
 		const rd = v.rows;
 		const hasBar = Boolean(rd.bar);
 		const contentW = columns - (hasBar ? 1 : 0);
+		// Column headers: "    Name", then the git and value labels right-aligned over their columns.
+		if (v.headerRow) {
+			const h = v.headerRow;
+			const st = { fg: h.color, dim: true };
+			const right = [
+				...(h.git ? cellsOf(h.git.label.padStart(h.git.width), st) : []),
+				...(h.metric ? cellsOf(h.metric.label.padStart(h.metric.width), st) : []),
+				...spaces(h.badge),
+			];
+			const rightW = Math.min(width(right), contentW);
+			const left = cellsOf(`    ${h.name}`, st);
+			push([...pad(clip(left, contentW - rightW, "none"), contentW - rightW), ...clip(right, rightW, "start")]);
+		}
+		rowsTop = lines.length;
 		const kept = cutRows(rd.rows, costOf);
 		const specs: RowSpec[] = rd.rows.slice(0, kept);
 		if (kept < rd.rows.length)

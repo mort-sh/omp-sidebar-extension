@@ -55,6 +55,7 @@ test("the right token connects; messages queue until ready, hello goes out at on
 			start: "on",
 			column: "date",
 			hints: "on",
+			headers: "on",
 			open: "",
 			edit: "",
 			nerdHint: false,

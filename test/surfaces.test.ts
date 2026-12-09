@@ -1668,7 +1668,43 @@ for (const hints of ["on", "off"] as const) {
 		await world.clock.settle();
 		const drawn = ui.drawn();
 		expect(JSON.stringify(drawn).includes("git init")).toBe(hints === "on");
-		expect(drawn.rows.rows.length).toBe(hints === "on" ? 16 : 17);
+		expect(drawn.rows.rows.length).toBe(hints === "on" ? 15 : 16);
+	});
+}
+
+for (const headers of ["on", "off"] as const) {
+	test(`headers ${headers}: ${headers === "on" ? "a Name / Modified header row, Size with sizes, Git once there are changes" : "no header row and the tree takes its row"}`, async () => {
+		const root = "/home/k/proj";
+		const names = Array.from({ length: 30 }, (_, i) => [`f${i}.txt`, "file"] as [string, "file"]);
+		const world = makeWorld(
+			{
+				os: "linux",
+				env: { HOME: "/home/k" },
+				cwd: root,
+				top: root,
+				dirs: { [root]: names },
+				status: "## main\0",
+				numstat: "",
+			},
+			{ headers },
+		);
+		await start(world);
+		const ui = mount(world, paneSize(60, 20));
+		await world.clock.settle();
+		const shown = ui.tree();
+		expect(shown.rows.rows.length).toBe(headers === "on" ? 15 : 16);
+		if (headers === "off") {
+			expect(shown.headerRow).toBeNull();
+			return;
+		}
+		expect(shown.headerRow).toMatchObject({ name: "Name", git: null, metric: { label: "Modified" } });
+		await ui.press({ key: "size" });
+		expect(ui.tree().headerRow?.metric?.label).toBe("Size");
+		world.w.status = "## main\0 M f0.txt\0";
+		world.w.numstat = "2\t0\tf0.txt\0";
+		await ui.press({ key: "refresh" });
+		await world.clock.settle();
+		expect(ui.tree().headerRow?.git?.label).toMatch(/^Git/);
 	});
 }
 

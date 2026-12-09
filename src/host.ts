@@ -77,7 +77,7 @@ export interface Host {
 	focusPane(key: FocusKey): Promise<void>;
 }
 
-/** The eight upstream `userConfig` options (plugin.json:16-93), same allowed values and defaults. */
+/** The upstream `userConfig` options this port carries (plugin.json), same allowed values and defaults except `column`. */
 export interface Options {
 	/** Which Claude activity shimmers: `reads and writes` | `writes` | `reads` | `none`. */
 	activity: "reads and writes" | "writes" | "reads" | "none";
@@ -91,6 +91,8 @@ export interface Options {
 	column: "date" | "age" | "size";
 	/** `on`: show the git hint line outside a repo. */
 	hints: "on" | "off";
+	/** `on`: a Name / Git / value header row above the tree (upstream v0.8.3 `headers`). */
+	headers: "on" | "off";
 	/** Open-with: `""` default app, `editor`, `preview`, or a command with `{path}`/`{dir}`. */
 	open: string;
 	/** Edit-with command (`{path}`/`{line}`), `""` = `$VISUAL`/`$EDITOR`/`vi` in tmux. */
@@ -107,6 +109,7 @@ export const DEFAULT_OPTIONS: Options = {
 	start: "on",
 	column: "age",
 	hints: "on",
+	headers: "on",
 	open: "",
 	edit: "",
 };

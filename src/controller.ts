@@ -210,6 +210,8 @@ export class FileTreeController {
 	pointer = true;
 	showAge: boolean;
 	showHints: boolean;
+	/** `headers` option: the Name / Git / value header row above the tree (upstream v0.8.3). */
+	showHeaders: boolean;
 	showReads: boolean;
 	showWrites: boolean;
 	followClaude: boolean;
@@ -263,6 +265,7 @@ export class FileTreeController {
 		this.sizeDefault = options.column === "size";
 		this.showAge = options.column === "age";
 		this.showHints = options.hints !== "off";
+		this.showHeaders = options.headers !== "off";
 		this.openWithSetting = typeof options.open === "string" ? options.open : "";
 		this.editWithSetting = typeof options.edit === "string" ? options.edit.trim() : "";
 		this.noDock = options.start === "off";

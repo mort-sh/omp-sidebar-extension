@@ -94,7 +94,21 @@ describe("hit rectangles", () => {
 		expect(targetAt(f, 20, rowOf(f, "render.ts"))).toBe(`${ROOT}/src/render.ts`);
 		expect(targetAt(f, 20, rowOf(f, "agents"))).toBe(`${ROOT}/.claude/agents`);
 		expect(targetAt(f, 20, 28)).toBeUndefined();
-		expect(f.rowsTop).toBe(5);
+		expect(targetAt(f, 20, 5)).toBeUndefined();
+		expect(f.rowsTop).toBe(6);
+	});
+
+	test("the column header row sits above the tree rows, its labels ending where their columns end", async () => {
+		const scene = await openedRepo();
+		const f = frameOf(scene, { columns: 48, rows: 30 });
+		const lines = plain(f.lines).split("\n");
+		const head = lines[f.rowsTop - 1] ?? "";
+		expect(head.startsWith("    Name")).toBe(true);
+		const date = lines[rowOf(f, "extension.ts")] ?? "";
+		expect(head.indexOf("Modified") + "Modified".length).toBe(date.indexOf("2023") + 4);
+		const git = lines[rowOf(f, "render.ts")] ?? "";
+		expect(head.indexOf("Git")).toBeLessThan(git.indexOf("+10"));
+		expect(targetAt(f, 6, f.rowsTop - 1)).toBeUndefined();
 	});
 
 	test("the clear button, the scrollbar and tab segments", async () => {
@@ -104,8 +118,8 @@ describe("hit rectangles", () => {
 		const f = frameOf(scene, { columns: 30, rows: 12 });
 		expect(targetAt(f, colOf(f, 3, "×"), 3)).toBe("clear");
 		expect(targetAt(f, 5, 3)).toBe("q");
-		expect(targetAt(f, 29, 6)).toBe("bar");
-		expect(targetAt(f, 28, 6)).toBe("/w/big/file01.txt");
+		expect(targetAt(f, 29, 7)).toBe("bar");
+		expect(targetAt(f, 28, 7)).toBe("/w/big/file01.txt");
 		const v = view(scene.ctl, { columns: 30, rows: 11 });
 		v.rows.rows[0]?.left.push({ t: "[tab]", tab: "t1" });
 		const g = renderPane(v, defaultUi(), { columns: 30, rows: 12 }, { color: "none" });

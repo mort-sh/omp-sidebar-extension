@@ -211,33 +211,33 @@ describe("tools and messages from omp", () => {
 describe("scrolling", () => {
 	test("the wheel scrolls three rows per notch", async () => {
 		const b = await boot(many());
-		expect(frameText(b)[5]).toContain("file00.txt");
+		expect(frameText(b)[6]).toContain("file00.txt");
 		await type(b, mouse.wheel(5, 10));
-		expect(frameText(b)[5]).toContain("file03.txt");
+		expect(frameText(b)[6]).toContain("file03.txt");
 		await type(b, mouse.wheel(5, 10));
-		expect(frameText(b)[5]).toContain("file06.txt");
+		expect(frameText(b)[6]).toContain("file06.txt");
 		await type(b, mouse.wheel(5, 10, false));
-		expect(frameText(b)[5]).toContain("file03.txt");
+		expect(frameText(b)[6]).toContain("file03.txt");
 	});
 
 	test("dragging the scrollbar follows the pointer and stops on release", async () => {
 		const b = await boot(many());
 		const last = b.term.columns - 1;
 		await type(b, mouse.down(last, 29));
-		expect(frameText(b)[5]).toContain("file35.txt");
-		await type(b, mouse.move(last, 5, 32));
-		expect(frameText(b)[5]).toContain("file00.txt");
-		await type(b, mouse.up(last, 5));
+		expect(frameText(b)[6]).toContain("file36.txt");
+		await type(b, mouse.move(last, 6, 32));
+		expect(frameText(b)[6]).toContain("file00.txt");
+		await type(b, mouse.up(last, 6));
 		await type(b, mouse.move(last, 29, 35));
-		expect(frameText(b)[5]).toContain("file00.txt");
+		expect(frameText(b)[6]).toContain("file00.txt");
 	});
 
 	test("a click does not move the view", async () => {
 		const b = await boot(many());
 		await type(b, mouse.wheel(5, 10));
-		const first = frameText(b)[5];
+		const first = frameText(b)[6];
 		await clickRow(b, "file10.txt");
-		expect(frameText(b)[5]).toBe(first);
+		expect(frameText(b)[6]).toBe(first);
 	});
 });
 
@@ -250,7 +250,7 @@ describe("search", () => {
 		expect([b.term.x.buffer.active.cursorX, b.term.x.buffer.active.cursorY]).toEqual([4, 3]);
 		await type(b, "e1");
 		expect((await b.term.screen())[3]).toContain("/ : e1");
-		expect(frameText(b)[5]).toContain("file10.txt");
+		expect(frameText(b)[6]).toContain("file10.txt");
 		expect(b.term.x.buffer.active.cursorX).toBe(6);
 		await type(b, "2");
 		await type(b, "\x7f");

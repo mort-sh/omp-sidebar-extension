@@ -1,7 +1,7 @@
 /**
- * Persisted settings: the eight upstream options (same allowed values and defaults), the pane `size` and the `launch`
- * command template. Stored as tab-indented JSON in omp's agent dir; a missing, unreadable or malformed file falls back
- * to defaults field by field.
+ * Persisted settings: the upstream options this port carries (same allowed values and defaults, except `column`), the
+ * pane `size` and the `launch` command template. Stored as tab-indented JSON in omp's agent dir; a missing, unreadable
+ * or malformed file falls back to defaults field by field.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	start: DEFAULT_OPTIONS.start,
 	column: DEFAULT_OPTIONS.column,
 	hints: DEFAULT_OPTIONS.hints,
+	headers: DEFAULT_OPTIONS.headers,
 	open: DEFAULT_OPTIONS.open,
 	edit: DEFAULT_OPTIONS.edit,
 	size: DEFAULT_SIZE,
@@ -43,6 +44,7 @@ export const ENUM_VALUES = {
 	start: ["on", "off"],
 	column: ["date", "age", "size"],
 	hints: ["on", "off"],
+	headers: ["on", "off"],
 } as const;
 
 /** Keys taking free text (or a number for `size`). */
@@ -55,6 +57,7 @@ export const SETTING_KEYS: SettingKey[] = [
 	"start",
 	"column",
 	"hints",
+	"headers",
 	"open",
 	"edit",
 	"size",
@@ -69,6 +72,7 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	start: "open the pane when a session starts: on | off",
 	column: "right column: date | age | size",
 	hints: "git-init hint line outside a repo: on | off",
+	headers: "Name / Git / Modified header row above the tree: on | off",
 	open: 'what a double-click/Enter does with a file: "" (default app) | editor | preview | a command with {path}/{dir}',
 	edit: 'what `e` does in the preview: "" ($VISUAL/$EDITOR/vi in tmux) | a command with {path}/{line}',
 	size: `fraction of the window the pane takes (${SIZE_MIN}-${SIZE_MAX}, default ${DEFAULT_SIZE})`,
@@ -98,6 +102,7 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		start: isEnum("start", data.start) ? data.start : d.start,
 		column: isEnum("column", data.column) ? data.column : d.column,
 		hints: isEnum("hints", data.hints) ? data.hints : d.hints,
+		headers: isEnum("headers", data.headers) ? data.headers : d.headers,
 		open: typeof data.open === "string" ? data.open : d.open,
 		edit: typeof data.edit === "string" ? data.edit : d.edit,
 		size: typeof data.size === "number" ? clampSize(data.size) : d.size,
@@ -152,6 +157,7 @@ export function toOptions(settings: Settings, nerdHint: boolean): Options {
 		start: settings.start,
 		column: settings.column,
 		hints: settings.hints,
+		headers: settings.headers,
 		open: settings.open,
 		edit: settings.edit,
 		nerdHint,
