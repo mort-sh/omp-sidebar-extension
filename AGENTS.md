@@ -126,3 +126,22 @@ cbm index_repository        # full mode: fast mode skips test files
 The index does not update itself: re-index after pulling or a large edit. An empty result
 usually means the wrong checkout or a stale index (`cbm names -v`, `cbm index_status`), not
 missing code. It misses `obj.method()` calls where `obj` is not `self`: grep `\.name\(` too.
+
+## Issue tracking (beads)
+
+Issues live in [beads](https://github.com/steveyegge/beads) (`bd`, prefix `sidebar-`), not in markdown TODOs. `.beads/`
+holds the tracked `config.yaml` + `metadata.json`; the Dolt database (`.beads/embeddeddolt/`) is gitignored and lives in
+the main checkout. Linked worktrees resolve to that same database (`bd where`), so never `bd init` in one. Issues sync
+through the Dolt remote (`refs/dolt/data` on `origin`), not git commits; `.beads/issues.jsonl` is an optional export.
+
+```bash
+bd ready                         # unblocked open issues
+bd show <id>                     # details + dependencies
+bd create "title" -t task -p 2   # new issue (-t bug|feature|task|chore, -p 0 highest .. 4)
+bd update <id> --claim           # take it (sets in_progress)
+bd close <id> --reason "..."     # done
+bd prime                         # full workflow context (a Claude Code SessionStart hook runs it)
+```
+
+Do not run `bd dolt push`/`pull` unless asked. Fresh clone: `bd bootstrap` builds the database (from the remote,
+else a fresh one).

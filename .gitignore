@@ -14,3 +14,6 @@ CLAUDE.local.md
 
 # codebase-memory-mcp local caches
 .codebase-memory/
+
+# beads: workspace gate lock written at the repo root
+.beads.gate.lock
