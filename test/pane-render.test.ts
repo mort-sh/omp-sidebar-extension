@@ -302,7 +302,7 @@ describe("truncation", () => {
 		expect(footer.endsWith("ran git branch")).toBe(true);
 	});
 
-	test("a narrow pane drops the size, collapse and refresh buttons, in that order, before it cuts the title", async () => {
+	test("a narrow pane drops the auto-collapse, size, collapse and refresh buttons, in that order, before it cuts the title", async () => {
 		const scene = await openedRepo();
 		const ids = (columns: number) => {
 			const v = view(scene.ctl, { columns, rows: 20 });

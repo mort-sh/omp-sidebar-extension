@@ -4,6 +4,7 @@ import {
 	ACTIVITY_TTL_MS,
 	AGE_TICK_MS,
 	BRANCH_ROW,
+	COLLAPSE_MS,
 	DOUBLE_MS,
 	FIND_LIMIT,
 	FLASH_MS,
@@ -219,6 +220,13 @@ export class FileTreeController {
 	private openWithSetting: string;
 	private sizeDefault: boolean;
 	private noDock: boolean;
+	private autoCollapseDefault: boolean;
+	/** Auto-collapse toggled for the current root (upstream `t.autoCollapse`); null = follow the option. */
+	private autoCollapse: boolean | null = null;
+	/** Folders opened for the agent, with the time they close (upstream `autoOpened`). */
+	private autoOpened = new Map<string, number>();
+	private collapseTimer: Timer | null = null;
+	private collapseAt = 0;
 	private blink: Timer | null = null;
 	private themePoll: Timer | null = null;
 	private ageTick: Timer | null = null;
@@ -269,6 +277,7 @@ export class FileTreeController {
 		this.openWithSetting = typeof options.open === "string" ? options.open : "";
 		this.editWithSetting = typeof options.edit === "string" ? options.edit.trim() : "";
 		this.noDock = options.start === "off";
+		this.autoCollapseDefault = options.collapse === "on";
 	}
 
 	// ---------------------------------------------------------------- view-facing helpers
@@ -517,6 +526,8 @@ export class FileTreeController {
 		this.generation += 1;
 		this.blink?.cancel();
 		this.blink = null;
+		this.clearAutoCollapse();
+		this.autoCollapse = null;
 		this.lastRoot = root;
 		this.searchIndex = null;
 		this.sizeEpoch += 1;
@@ -856,6 +867,7 @@ export class FileTreeController {
 		const root = this.tree.root;
 		this.blink?.cancel();
 		this.blink = null;
+		const opened: string[] = [];
 		this.patch(cur => {
 			if (cur.root !== root) return {};
 			const open = new Set(cur.expanded);
@@ -873,6 +885,7 @@ export class FileTreeController {
 				if (!chain.some(a => !open.has(a))) continue;
 				for (const a of chain) {
 					if (!open.has(a)) {
+						opened.push(a);
 						dim.add(a);
 						all[a] = all[a] ?? tone;
 					}
@@ -889,6 +902,7 @@ export class FileTreeController {
 				...this.keepTop(cur, [...open]),
 			};
 		});
+		this.markOpened(opened, unique);
 		if (this.generation !== mine) return;
 		this.blink = this.host.after(FLASH_MS, () => {
 			if (this.generation !== mine || this.disposed) return;
@@ -1172,11 +1186,79 @@ export class FileTreeController {
 	private async reveal(paths: string[]): Promise<void> {
 		if (await this.followCwd()) return;
 		await this.revealPaths(paths);
+		const opened: string[] = [];
 		this.patch(cur => {
 			const open = new Set(cur.expanded);
-			for (const p of paths) for (const a of ancestorsOf(p, cur.root)) open.add(a);
+			for (const p of paths)
+				for (const a of ancestorsOf(p, cur.root))
+					if (!open.has(a)) {
+						open.add(a);
+						opened.push(a);
+					}
 			return { expanded: [...open], cursor: paths[paths.length - 1] ?? cur.cursor, scroll: null };
 		});
+		this.markOpened(opened, paths);
+	}
+
+	// ---------------------------------------------------------------- auto-collapse (upstream v0.8.3)
+
+	/** Auto-collapse is on: the toolbar toggle for this root, else the `collapse` option. */
+	get autoCollapseOn(): boolean {
+		return this.autoCollapse ?? this.autoCollapseDefault;
+	}
+
+	/** Folders opened to show the agent's reads and writes close `COLLAPSE_MS` after it last touched them. */
+	private markOpened(opened: string[], touched: string[]): void {
+		const until = this.host.now() + COLLAPSE_MS;
+		for (const d of opened) if (!this.autoOpened.has(d)) this.autoOpened.set(d, until);
+		for (const d of this.autoOpened.keys())
+			if (touched.some(p => p === d || inside(d, p))) this.autoOpened.set(d, until);
+		if (this.autoCollapseOn) this.armCollapse();
+	}
+
+	private armCollapse(): void {
+		if (!this.autoOpened.size) return;
+		const next = Math.min(...this.autoOpened.values());
+		if (this.collapseTimer && this.collapseAt <= next) return;
+		this.collapseTimer?.cancel();
+		this.collapseAt = next;
+		this.collapseTimer = this.after(Math.max(1, next - this.host.now() + 50), () => {
+			this.collapseTimer = null;
+			this.collapseAt = 0;
+			this.collapseExpired();
+		});
+	}
+
+	private collapseExpired(): void {
+		if (!this.autoCollapseOn) return;
+		const now = this.host.now();
+		const shut: string[] = [];
+		for (const [dir, until] of [...this.autoOpened]) {
+			if (until > now) continue;
+			this.autoOpened.delete(dir);
+			shut.push(dir);
+		}
+		this.armCollapse();
+		if (!shut.length) return;
+		const gone = new Set(shut);
+		this.patch(cur => {
+			const hidden = cur.cursor && shut.some(d => inside(d, cur.cursor) && cur.cursor !== d);
+			const top = shut.filter(d => !shut.some(o => o !== d && inside(o, d)));
+			const to = hidden ? (top.find(d => inside(d, cur.cursor)) ?? cur.cursor) : cur.cursor;
+			return { expanded: cur.expanded.filter(d => !gone.has(d)), cursor: to, selected: hidden ? to : cur.selected };
+		});
+	}
+
+	/** The user moved to or into these folders: they are theirs now and stay open. */
+	private claimMarks(cursor: string): void {
+		for (const d of [...this.autoOpened.keys()]) if (cursor === d || inside(d, cursor)) this.autoOpened.delete(d);
+	}
+
+	private clearAutoCollapse(): void {
+		this.autoOpened.clear();
+		this.collapseTimer?.cancel();
+		this.collapseTimer = null;
+		this.collapseAt = 0;
 	}
 
 	// ---------------------------------------------------------------- search
@@ -1411,6 +1493,7 @@ export class FileTreeController {
 	// ---------------------------------------------------------------- tree interaction
 
 	private async toggle(n: FileNode): Promise<void> {
+		this.autoOpened.delete(n.id);
 		if (n.kind === "dir" && !this.tree.expanded.includes(n.id)) await this.loadDirs([n.id]);
 		this.patch(t => {
 			const open = new Set(t.expanded);
@@ -1461,6 +1544,8 @@ export class FileTreeController {
 		} else if (cur && key === "return") await (cur.kind !== "dir" ? this.openNode(cur) : this.toggle(cur));
 		else if (cur && (key === " " || key === "space"))
 			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : this.toggle(cur));
+		else if (key === "a") await this.pressHeader("autocollapse");
+		if (this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
 	private async loadTheme(): Promise<void> {
@@ -1723,7 +1808,20 @@ export class FileTreeController {
 				),
 			}));
 		else if (id === "unselect") this.patch(() => ({ selected: "" }));
-		else if (id === "external" && t.preview) await this.openFile(t.preview, { mode: "" });
+		else if (id === "autocollapse") {
+			this.autoCollapse = !this.autoCollapseOn;
+			if (this.autoCollapseOn) {
+				// Turning it on also closes, at once, what was opened for the agent while it was off.
+				const open = new Set(this.tree.expanded);
+				for (const d of [...this.autoOpened.keys()]) if (!open.has(d)) this.autoOpened.delete(d);
+				this.armCollapse();
+			} else {
+				this.collapseTimer?.cancel();
+				this.collapseTimer = null;
+				this.collapseAt = 0;
+			}
+			this.host.invalidate();
+		} else if (id === "external" && t.preview) await this.openFile(t.preview, { mode: "" });
 	}
 
 	/** Rows message `{press: id, ctrl, shift}` (click on a row). */
@@ -1735,6 +1833,7 @@ export class FileTreeController {
 		if (t.scroll === null) this.patch(() => ({ scroll: this.viewport.from }));
 		if (mods.ctrl || mods.shift) await this.openNode(n);
 		else await this.press(n);
+		if (this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
 	/** Rows message `{copy: id, shift}` (right click): copy the relative path, absolute with `shift`. */

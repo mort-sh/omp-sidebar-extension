@@ -2,6 +2,8 @@
 
 export const BRANCH_ROW = "#branch";
 export const FLASH_MS = 2700;
+/** Upstream v0.8.3: with auto-collapse on, a folder opened for the agent closes this long after its last touch. */
+export const COLLAPSE_MS = 10_000;
 export const RUNNING_MAX_MS = 600_000;
 export const NO_REPO_DEPTH = 4;
 export const DOUBLE_MS = 450;

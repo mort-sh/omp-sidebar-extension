@@ -93,6 +93,8 @@ export interface Options {
 	hints: "on" | "off";
 	/** `on`: a Name / Git / value header row above the tree (upstream v0.8.3 `headers`). */
 	headers: "on" | "off";
+	/** `on`: folders opened for the agent close 10 s after its last touch (upstream v0.8.3 `collapse`). */
+	collapse: "on" | "off";
 	/** Open-with: `""` default app, `editor`, `preview`, or a command with `{path}`/`{dir}`. */
 	open: string;
 	/** Edit-with command (`{path}`/`{line}`), `""` = `$VISUAL`/`$EDITOR`/`vi` in tmux. */
@@ -110,6 +112,7 @@ export const DEFAULT_OPTIONS: Options = {
 	column: "age",
 	hints: "on",
 	headers: "on",
+	collapse: "off",
 	open: "",
 	edit: "",
 };

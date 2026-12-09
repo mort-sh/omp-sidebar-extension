@@ -7,7 +7,7 @@ export const GRIDS: Record<
 		size: { columns: 48, rows: 30 },
 		lines: [
 			"                                              X ",
-			"worktrunk-extension              ⊘ ↑ ⌂ ◉ Σ ⊟ ↻  ",
+			"worktrunk-extension            ⊘ ↑ ⌂ ◉ Σ ⊟ ◷ ↻  ",
 			"⑂ main ↑1 origin/main           +79 -326 ?:1 M:2",
 			"/ : search                                      ",
 			"j: ↓  k: ↑  h: ←  l: →  o: open  s: search      ",
@@ -61,7 +61,7 @@ export const GRIDS: Record<
 		size: { columns: 30, rows: 12 },
 		lines: [
 			"                            X ",
-			"big              ↑ ⌂ ◉ Σ ⊟ ↻  ",
+			"big            ↑ ⌂ ◉ Σ ⊟ ◷ ↻  ",
 			"± no git repo · git status st…",
 			"/ : search                    ",
 			"j: ↓  k: ↑  h: ←  l: →  o: ope",
@@ -78,7 +78,7 @@ export const GRIDS: Record<
 		size: { columns: 40, rows: 8 },
 		lines: [
 			"                                      X ",
-			"big                        ↑ ⌂ ◉ Σ ⊟ ↻  ",
+			"big                      ↑ ⌂ ◉ Σ ⊟ ◷ ↻  ",
 			"± no git repo · git status starts after…",
 			"/ : search                              ",
 			"j: ↓  k: ↑  h: ←  l: →  o: open  s: sear",
@@ -91,7 +91,7 @@ export const GRIDS: Record<
 		size: { columns: 30, rows: 12 },
 		lines: [
 			"                            X ",
-			"big              ↑ ⌂ ◉ Σ ⊟ ↻  ",
+			"big            ↑ ⌂ ◉ Σ ⊟ ◷ ↻  ",
 			"± no git repo · git status st…",
 			"/ : file1                   × ",
 			"j: ↓  k: ↑  h: ←  l: →  o: ope",
@@ -109,7 +109,7 @@ export const GRIDS: Record<
 		size: { columns: 40, rows: 6 },
 		lines: [
 			"                                      X ",
-			"big    reload tree and git ↑ ⌂ ◉ Σ ⊟ ↻  ",
+			"big  reload tree and git ↑ ⌂ ◉ Σ ⊟ ◷ ↻  ",
 			"± no git repo · git status starts after…",
 			"/ : search                              ",
 			"j: ↓  k: ↑  h: ←  l: →  o: open  s: sear",
@@ -120,7 +120,7 @@ export const GRIDS: Record<
 		size: { columns: 28, rows: 10 },
 		lines: [
 			"                          X ",
-			"c              ↑ ⌂ ◉ Σ ⊟ ↻  ",
+			"c            ↑ ⌂ ◉ Σ ⊟ ◷ ↻  ",
 			"± no git repo · git status …",
 			"/ : search                  ",
 			"j: ↓  k: ↑  h: ←  l: →  o: o",

@@ -2,6 +2,7 @@
 // (terminal surface) rebuilt on the host-agnostic controller + view data.
 import { afterEach, expect, test } from "bun:test";
 import { NEWEST_SH } from "../src/constants";
+import type { Options } from "../src/host";
 import { LINUX_LAUNCH, TMUX_OPEN } from "../src/open";
 import { useDrives } from "../src/paths";
 import {
@@ -1707,6 +1708,119 @@ for (const headers of ["on", "off"] as const) {
 		expect(ui.tree().headerRow?.git?.label).toMatch(/^Git/);
 	});
 }
+
+const deepWorld = (options: Partial<Options> = {}) =>
+	makeWorld(
+		{
+			os: "linux",
+			env: { HOME: "/home/k" },
+			cwd: "/home/k/proj",
+			top: "/home/k/proj",
+			dirs: {
+				"/home/k/proj": [
+					["src", "dir"],
+					["docs", "dir"],
+				],
+				"/home/k/proj/src": [["deep", "dir"]],
+				"/home/k/proj/src/deep": [
+					["x.ts", "file"],
+					["y.ts", "file"],
+				],
+				"/home/k/proj/docs": [["a.md", "file"]],
+			},
+			status: "## main\0",
+			numstat: "",
+		},
+		options,
+	);
+const SRC = "/home/k/proj/src";
+const DEEP = "/home/k/proj/src/deep";
+
+test("auto-collapse on: folders opened for a read close 10 s after the agent last touched them", async () => {
+	const world = deepWorld({ collapse: "on" });
+	const { clock } = world;
+	await start(world);
+	mount(world);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await clock.settle();
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await clock.advance(6_000);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/y.ts` });
+	await clock.settle();
+	await clock.advance(6_000);
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await clock.advance(5_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+	expect(world.ctl.tree.expanded).not.toContain(DEEP);
+});
+
+test("auto-collapse leaves open the folders the user moved into, or opened and closed themselves", async () => {
+	const world = deepWorld({ collapse: "on" });
+	const { clock } = world;
+	await start(world);
+	const ui = mount(world);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await clock.settle();
+	await ui.post({ press: `${DEEP}/x.ts` });
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await tool(world, { tool: "Read", file_path: "/home/k/proj/docs/a.md" });
+	await clock.settle();
+	expect(world.ctl.tree.expanded).toContain("/home/k/proj/docs");
+	await ui.post({ press: "/home/k/proj/docs" });
+	expect(world.ctl.tree.expanded).not.toContain("/home/k/proj/docs");
+	await clock.advance(1_000);
+	await ui.post({ press: "/home/k/proj/docs" });
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toContain("/home/k/proj/docs");
+});
+
+test("auto-collapse is off by default; the a key or the ◷ button turns it on and closes what is already past due", async () => {
+	const world = deepWorld();
+	const { clock } = world;
+	await start(world);
+	const ui = mount(world);
+	expect(ui.tree().header.buttons.find(b => b.id === "autocollapse")).toMatchObject({ label: "◷", dim: true });
+	await tool(world, { tool: "Read", file_path: `${DEEP}/x.ts` });
+	await clock.settle();
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toEqual(expect.arrayContaining([SRC, DEEP]));
+	await ui.post({ key: "a" });
+	expect(ui.tree().header.buttons.find(b => b.id === "autocollapse")?.dim).toBe(false);
+	await clock.advance(100);
+	expect(world.ctl.tree.expanded).not.toContain(DEEP);
+	await tool(world, { tool: "Read", file_path: `${DEEP}/y.ts` });
+	await clock.settle();
+	await ui.press({ key: "autocollapse" });
+	await clock.advance(20_000);
+	expect(world.ctl.tree.expanded).toContain(DEEP);
+});
+
+test("a cursor inside a folder that auto-collapses moves to the closed folder", async () => {
+	const world = deepWorld({ collapse: "on" });
+	const { clock } = world;
+	await start(world);
+	mount(world);
+	await world.ctl.promptSubmit(`look at @src/deep/x.ts`);
+	await clock.settle();
+	expect(world.ctl.tree.cursor).toBe(`${DEEP}/x.ts`);
+	await clock.advance(11_000);
+	expect(world.ctl.tree.expanded).not.toContain(SRC);
+	expect(world.ctl.tree.cursor).toBe(SRC);
+});
+
+test("a new tree root goes back to the auto-collapse setting", async () => {
+	const world = deepWorld();
+	const { clock } = world;
+	await start(world);
+	const ui = mount(world);
+	await ui.post({ key: "a" });
+	expect(world.ctl.autoCollapseOn).toBe(true);
+	await ui.press({ key: "up" });
+	await clock.settle();
+	expect(world.ctl.autoCollapseOn).toBe(false);
+	expect(ui.tree().header.buttons.find(b => b.id === "autocollapse")?.dim).toBe(true);
+});
 
 for (const os of ["linux", "win32"] as const) {
 	test(`${os}: a failed file opener is visible`, async () => {

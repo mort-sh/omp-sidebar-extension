@@ -294,7 +294,7 @@ export async function start(world: ReturnType<typeof makeWorld>): Promise<void> 
 	await world.clock.settle();
 }
 
-const HEADER_IDS = ["up", "cwd", "refresh", "hidden", "size", "collapse", "unselect"];
+const HEADER_IDS = ["up", "cwd", "refresh", "hidden", "size", "collapse", "autocollapse", "unselect"];
 
 /** The mounted pane: stands in for upstream's `ui.mount` handle (draw, press, input, post, pointer, find). */
 export class Pane {

@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	column: DEFAULT_OPTIONS.column,
 	hints: DEFAULT_OPTIONS.hints,
 	headers: DEFAULT_OPTIONS.headers,
+	collapse: DEFAULT_OPTIONS.collapse,
 	open: DEFAULT_OPTIONS.open,
 	edit: DEFAULT_OPTIONS.edit,
 	size: DEFAULT_SIZE,
@@ -45,6 +46,7 @@ export const ENUM_VALUES = {
 	column: ["date", "age", "size"],
 	hints: ["on", "off"],
 	headers: ["on", "off"],
+	collapse: ["on", "off"],
 } as const;
 
 /** Keys taking free text (or a number for `size`). */
@@ -58,6 +60,7 @@ export const SETTING_KEYS: SettingKey[] = [
 	"column",
 	"hints",
 	"headers",
+	"collapse",
 	"open",
 	"edit",
 	"size",
@@ -73,6 +76,7 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	column: "right column: date | age | size",
 	hints: "git-init hint line outside a repo: on | off",
 	headers: "Name / Git / Modified header row above the tree: on | off",
+	collapse: "close folders opened for the agent 10 s after its last touch (also `a`): on | off",
 	open: 'what a double-click/Enter does with a file: "" (default app) | editor | preview | a command with {path}/{dir}',
 	edit: 'what `e` does in the preview: "" ($VISUAL/$EDITOR/vi in tmux) | a command with {path}/{line}',
 	size: `fraction of the window the pane takes (${SIZE_MIN}-${SIZE_MAX}, default ${DEFAULT_SIZE})`,
@@ -103,6 +107,7 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		column: isEnum("column", data.column) ? data.column : d.column,
 		hints: isEnum("hints", data.hints) ? data.hints : d.hints,
 		headers: isEnum("headers", data.headers) ? data.headers : d.headers,
+		collapse: isEnum("collapse", data.collapse) ? data.collapse : d.collapse,
 		open: typeof data.open === "string" ? data.open : d.open,
 		edit: typeof data.edit === "string" ? data.edit : d.edit,
 		size: typeof data.size === "number" ? clampSize(data.size) : d.size,
@@ -158,6 +163,7 @@ export function toOptions(settings: Settings, nerdHint: boolean): Options {
 		column: settings.column,
 		hints: settings.hints,
 		headers: settings.headers,
+		collapse: settings.collapse,
 		open: settings.open,
 		edit: settings.edit,
 		nerdHint,

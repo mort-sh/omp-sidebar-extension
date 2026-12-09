@@ -293,7 +293,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		return out;
 	};
 	const rootCounts = t.top ? countSegs(t.counts[t.root]) : [];
-	// Upstream v0.8.3 order: [unselect], up, cwd, hidden, size, collapse, ..., refresh.
+	// Upstream v0.8.3 order: [unselect], up, cwd, hidden, size, collapse, autocollapse, ..., refresh.
 	const buttons = [
 		...(t.selected
 			? [{ id: "unselect", label: unicode ? "⊘" : "\u{f0777}", dim: false, hint: "clear selection" }]
@@ -313,6 +313,12 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			hint: t.showSize ? "show dates" : "show sizes",
 		},
 		{ id: "collapse", label: unicode ? "⊟" : "\u{eac5}", dim: true, hint: "collapse all" },
+		{
+			id: "autocollapse",
+			label: unicode ? "◷" : "\u{ea82}",
+			dim: !c.autoCollapseOn,
+			hint: "auto-collapse opened folders",
+		},
 		{ id: "refresh", label: unicode ? "↻" : "\u{f0450}", dim: true, hint: "reload tree and git" },
 	];
 	const header = t.top
