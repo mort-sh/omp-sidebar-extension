@@ -1254,10 +1254,15 @@ export class FileTreeController {
 		if (!shut.length) return;
 		const gone = new Set(shut);
 		this.patch(cur => {
-			const hidden = cur.cursor && shut.some(d => inside(d, cur.cursor) && cur.cursor !== d);
+			// A cursor or selection hidden by a closing folder moves to the topmost closed folder; nothing else moves,
+			// so auto-collapse never selects a folder the user did not pick (the extension reports selections).
 			const top = shut.filter(d => !shut.some(o => o !== d && inside(o, d)));
-			const to = hidden ? (top.find(d => inside(d, cur.cursor)) ?? cur.cursor) : cur.cursor;
-			return { expanded: cur.expanded.filter(d => !gone.has(d)), cursor: to, selected: hidden ? to : cur.selected };
+			const outOfSight = (p: string) => (p ? top.find(d => d !== p && inside(d, p)) : undefined);
+			return {
+				expanded: cur.expanded.filter(d => !gone.has(d)),
+				cursor: outOfSight(cur.cursor) ?? cur.cursor,
+				selected: outOfSight(cur.selected) ?? cur.selected,
+			};
 		});
 	}
 

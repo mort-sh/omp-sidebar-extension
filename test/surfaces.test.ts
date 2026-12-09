@@ -1809,6 +1809,45 @@ test("a cursor inside a folder that auto-collapses moves to the closed folder", 
 	expect(world.ctl.tree.cursor).toBe(SRC);
 });
 
+test("auto-collapse never invents a selection, keeps one outside, and moves one inside to the closed folder", async () => {
+	const none = deepWorld({ collapse: "on" });
+	await start(none);
+	const noneUi = mount(none);
+	await none.ctl.promptSubmit("look at @src/deep/x.ts");
+	await none.clock.settle();
+	await none.clock.advance(11_000);
+	expect(none.ctl.tree.cursor).toBe(SRC);
+	expect(none.ctl.tree.selected).toBe("");
+	expect(noneUi.tree().footer).toBeNull();
+	expect(noneUi.tree().header.buttons.some(b => b.id === "unselect")).toBe(false);
+
+	const outside = deepWorld({ collapse: "on" });
+	await start(outside);
+	const outsideUi = mount(outside);
+	await outsideUi.post({ press: "/home/k/proj/docs" });
+	await outsideUi.post({ press: "/home/k/proj/docs/a.md" });
+	await outside.ctl.promptSubmit("look at @src/deep/x.ts");
+	await outside.clock.settle();
+	await outside.clock.advance(11_000);
+	expect(outside.ctl.tree.expanded).not.toContain(SRC);
+	expect(outside.ctl.tree.selected).toBe("/home/k/proj/docs/a.md");
+
+	const inside = deepWorld({ collapse: "on" });
+	await start(inside);
+	const insideUi = mount(inside);
+	await insideUi.post({ press: SRC });
+	await insideUi.post({ press: DEEP });
+	await insideUi.post({ press: `${DEEP}/x.ts` });
+	await inside.clock.advance(1_000);
+	await insideUi.post({ press: SRC });
+	expect(inside.ctl.tree.expanded).not.toContain(SRC);
+	await inside.ctl.promptSubmit("look at @src/deep/y.ts");
+	await inside.clock.settle();
+	await inside.clock.advance(11_000);
+	expect(inside.ctl.tree.expanded).not.toContain(SRC);
+	expect(inside.ctl.tree.selected).toBe(SRC);
+});
+
 test("a new tree root goes back to the auto-collapse setting", async () => {
 	const world = deepWorld();
 	const { clock } = world;

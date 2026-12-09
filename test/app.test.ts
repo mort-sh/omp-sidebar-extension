@@ -198,6 +198,17 @@ describe("tools and messages from omp", () => {
 		expect(b.app.frame?.lines[1]).toContain("38;2;30;58;138");
 	});
 
+	test("an auto-collapse after an @-mention reports no selection to omp", async () => {
+		const b = await boot(small(), { options: { collapse: "on" } });
+		b.transport.emit({ t: "prompt", text: "look at @sub/x.txt", cwd: root });
+		await flush(b);
+		expect(b.app.ctl?.tree.expanded).toContain(`${root}/sub`);
+		await b.clock.advance(11_000);
+		expect(b.app.ctl?.tree.expanded).not.toContain(`${root}/sub`);
+		expect(b.transport.of("selected")).toEqual([]);
+		expect(frameText(b).some(l => l.includes("selected:"))).toBe(false);
+	});
+
 	test("a prompt message is accepted and the selected file stays reported", async () => {
 		const b = await boot(small());
 		await clickRow(b, "a.txt");
