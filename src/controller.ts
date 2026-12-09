@@ -342,6 +342,15 @@ export class FileTreeController {
 		this.unwatch = null;
 	}
 
+	/** Redraw every minute while the age column is on screen (upstream `ageTick`), and only then. */
+	private syncAgeTick(): void {
+		this.ageTick?.cancel();
+		this.ageTick =
+			this.showAge && !this.tree.showSize && !this.disposed
+				? this.host.every(AGE_TICK_MS, () => this.host.invalidate())
+				: null;
+	}
+
 	// ---------------------------------------------------------------- listing
 
 	private async exists(path: string): Promise<boolean> {
@@ -506,6 +515,7 @@ export class FileTreeController {
 			showHidden: prev.showHidden,
 			showSize: prev.root ? prev.showSize : this.sizeDefault,
 		};
+		if ((this.ageTick !== null) !== (this.showAge && !this.tree.showSize)) this.syncAgeTick();
 		this.host.invalidate();
 		const title = `Files: ${root.split("/").pop() || root}`;
 		if (focus) await this.host.openPane({ title, focus: true });
@@ -1349,8 +1359,7 @@ export class FileTreeController {
 			this.themeChanged();
 			this.themePoll?.cancel();
 			this.themePoll = this.themeMtime ? this.host.every(THEME_POLL_MS, () => void this.loadTheme()) : null;
-			this.ageTick?.cancel();
-			this.ageTick = this.showAge ? this.host.every(AGE_TICK_MS, () => this.host.invalidate()) : null;
+			this.syncAgeTick();
 			const t = this.tree;
 			if (t.flashOn) this.patch(() => ({ flash: [], flashDim: [], flashOn: false, flashTones: {} }));
 			if (t.preview) this.patch(() => ({ preview: "", previewTop: 0 }));
@@ -1559,8 +1568,10 @@ export class FileTreeController {
 			await this.refreshGit();
 			if (t.query.trim()) await this.search(t.query);
 		} else if (id === "hidden") this.patch(cur => ({ showHidden: !cur.showHidden }));
-		else if (id === "size") this.patch(cur => ({ showSize: !cur.showSize }));
-		else if (id === "collapse")
+		else if (id === "size") {
+			this.patch(cur => ({ showSize: !cur.showSize }));
+			this.syncAgeTick();
+		} else if (id === "collapse")
 			this.patch(cur => ({
 				expanded: [],
 				nodes: dropBelow(

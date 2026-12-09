@@ -309,13 +309,11 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				: n.kind === "file" || (n.kind === "link" && n.size > 0)
 					? formatSize(n.size)
 					: ""
-			: loc
-				? ""
-				: n.kind === "file"
-					? c.showAge
-						? age(n.mtime, now)
-						: stamp(n.mtime)
-					: "";
+			: n.kind === "file"
+				? c.showAge
+					? age(n.mtime, now)
+					: stamp(n.mtime)
+				: "";
 		const locText = loc ? `${loc[0] ? ` +${loc[0]}` : ""}${loc[1] ? ` -${loc[1]}` : ""}` : "";
 		const dirCounts = n.kind === "dir" ? countSegs(t.counts[n.id]) : [];
 		const badge = dirCounts.length ? "" : status ? ` ${status}` : isIgnored ? (unicode ? " ⊘" : " \u{f05e}") : "  ";

@@ -87,7 +87,7 @@ export interface Options {
 	follow: "on" | "off";
 	/** `on`: open the pane at session start. */
 	start: "on" | "off";
-	/** Default right column: `date` | `age` | `size`. */
+	/** Default right column: `date` | `age` | `size` (host difference: `age` by default, upstream `date`). */
 	column: "date" | "age" | "size";
 	/** `on`: show the git hint line outside a repo. */
 	hints: "on" | "off";
@@ -99,13 +99,13 @@ export interface Options {
 	nerdHint?: boolean;
 }
 
-/** Upstream defaults. */
+/** Upstream defaults, except `column` (`age` here, `date` upstream). */
 export const DEFAULT_OPTIONS: Options = {
 	activity: "reads and writes",
 	glyphs: "auto",
 	follow: "on",
 	start: "on",
-	column: "date",
+	column: "age",
 	hints: "on",
 	open: "",
 	edit: "",

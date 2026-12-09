@@ -1329,22 +1329,25 @@ test("a light theme setting draws every color at AAA contrast, and a dark theme 
 
 test("size column: the toggle swaps dates for sizes, folders are sized with du, an edit re-sizes its folders", async () => {
 	const root = "/home/k/proj";
-	const world = makeWorld({
-		os: "linux",
-		env: { HOME: "/home/k" },
-		cwd: root,
-		top: root,
-		dirs: {
-			[root]: [
-				["src", "dir"],
-				["README.md", "file"],
-			],
-			[`${root}/src`]: [["a.ts", "file"]],
+	const world = makeWorld(
+		{
+			os: "linux",
+			env: { HOME: "/home/k" },
+			cwd: root,
+			top: root,
+			dirs: {
+				[root]: [
+					["src", "dir"],
+					["README.md", "file"],
+				],
+				[`${root}/src`]: [["a.ts", "file"]],
+			},
+			status: "## main\0",
+			numstat: "",
+			du: { [`${root}/src`]: `2048\t${root}/src\n` },
 		},
-		status: "## main\0",
-		numstat: "",
-		du: { [`${root}/src`]: `2048\t${root}/src\n` },
-	});
+		{ column: "date" },
+	);
 	const { ran, clock } = world;
 	await start(world);
 	const ui = mount(world);
@@ -1501,6 +1504,29 @@ test("age column: files show how long ago they changed, the toggle swaps ages fo
 	shown = texts(ui);
 	expect(shown).toContain(" 3m");
 	expect(shown).toContain(" 15m");
+});
+
+test("by default the right column says how long ago a file changed, also next to its line counts", async () => {
+	const root = "/home/k/proj";
+	const now = 1_800_000_000_000;
+	const world = makeWorld({
+		os: "linux",
+		env: { HOME: "/home/k" },
+		cwd: root,
+		top: root,
+		dirs: { [root]: [["a.ts", "file"]] },
+		mtimes: { [`${root}/a.ts`]: now - 4 * 86_400_000 },
+		status: "## main\0 M a.ts\0",
+		numstat: "3\t1\ta.ts\0",
+	});
+	await start(world);
+	const ui = mount(world);
+	await world.clock.settle();
+	const row = ui.tree().rows.rows.find(r => r.id === `${root}/a.ts`);
+	const right = (row?.right ?? []).map(s => s.t).join("");
+	expect(right).toContain(" 4d");
+	expect(right).toContain(" +3");
+	expect(texts(ui)).not.toMatch(STAMP);
 });
 
 for (const hints of ["on", "off"] as const) {
