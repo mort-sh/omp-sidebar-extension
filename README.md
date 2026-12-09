@@ -1,122 +1,271 @@
-# File Tree Sidebar
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/logos/SOLID/SOLID_MORT_2.png" alt="Mort sigil" width="140">
+</p>
 
-An IDE-style file tree for [omp](https://omp.sh) that shows what the agent is doing and where in your files: folders
-expand to the files it reads and writes, edited files shimmer, and git status, sizes and ages sit in a right-hand column.
-It is a port of the Claude Code mod [claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26.
+<h1 align="center">filetree for omp</h1>
 
-omp 19 extensions cannot draw a side panel, so the tree runs as its own program in a **terminal split pane** next to omp.
-A small extension launches the pane, feeds it omp's tool activity over a local socket and relays its answers.
+<p align="center">
+  An IDE-style file tree that follows what the agent reads and writes in <a href="https://omp.sh">omp</a>, ported from
+  the Claude Code mod <a href="https://github.com/data-goblin/claude-code-filetree">claude-code-filetree</a>.
+</p>
 
-```
-                                              X     <- close
-sidebar-extension.filetree-port    ↑ ⌂ ↻ ◉ Σ ⊟      <- folder, header buttons
-⑂ filetree-port                      +86 -13 M:2    <- branch, lines added/removed, modified files
-/ : search                                          <- search box
-j: ↓  k: ↑  h: ←  l: →  o: open  s: search          <- key hints
-  ▸ ■ yargs-parser                            ⊘│    <- ⊘ = ignored by git
-  ▸ ■ zod                                     ⊘│
-▸ ■ scripts                                    │
-▸ ■ src                             +30 -12 M:1│    <- folder with changes below it
-▸ ■ test                             +56 -1 M:1│
-  · .gitignore               2026-12-08 12:48  │    <- right column: date (or age / size)
-  · AGENTS.md                2026-12-08 14:10  │
-  · bun.lock                 2026-12-08 14:01  ┃    <- ┃ scrollbar thumb
-  · package.json             2026-12-08 14:11  ┃
-  · README.md                2026-12-08 14:11  ┃
-  · tsconfig.json            2026-12-08 12:48  ┃
-```
-(The pane at 48×30 on this repository, scrolled to the end. Files the agent reads or writes expand their folders and
-shimmer; the footer names the selected file.)
+<p align="center">
+  <img src="docs/images/hero.svg" alt="omp on the left with a Read and an Edit tool block, the file tree pane on the right with the read file in purple, the edited file in orange, git counts and a committed chip in the footer" width="809">
+</p>
 
-## Requirements
+This is a terminal split pane, not an in-app sidebar. omp 19 extensions cannot draw a non-modal side panel, so the tree
+runs as its own Bun program in a pane to the right of omp. A thin extension launches that pane, feeds it omp's tool
+activity over a local socket and relays its answers.
 
-- omp 19 or newer (`@oh-my-pi/pi-coding-agent ^19`).
-- [Bun](https://bun.sh) on `PATH` (the pane is a Bun program).
-- A terminal that can place a split pane: **Windows Terminal**, **tmux** or **Zellij**, or any other terminal through a
-  `launch` command (below). The omp terminal must be at least 110 columns wide.
+| Piece | What it does |
+|---|---|
+| **The pane** | A file tree with git status, line counts and a date, age or size column. Folders open to the files the agent touches, and those files shimmer. |
+| **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory). |
+| **`/filetree-config [key] [value]`** | Changes a setting; a running pane restarts so the setting applies. |
+| **Selected file** | The file you select in the tree is added to your next prompt as context. |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## Install
 
-```sh
+Requires omp 19 or newer, [Bun](https://bun.sh) on `PATH` (the pane is a Bun program), and a terminal that can place a
+split pane: Windows Terminal, tmux or Zellij, or any other terminal through a `launch` command (see
+[Settings](#settings)). The omp terminal must be at least 110 columns wide.
+
+```bash
+git clone https://github.com/mort-sh/omp-sidebar-extension
+cd omp-sidebar-extension
 bun install
-bun run install-extension      # adds this checkout to ~/.omp/agent/config.yml (--dry-run previews)
+bun run install-extension
 ```
 
-Or load it for one session only: `omp --extension /path/to/this/repo`.
+`install-extension` adds this checkout to the `extensions:` list in `~/.omp/agent/config.yml`; `--dry-run` previews the
+change. To try the extension once without installing it:
 
-Once registered, a pane opens at every omp start; `/filetree-config start off` turns that off.
+```bash
+omp --extension path/to/omp-sidebar-extension
+```
+
+> [!NOTE]
+> Once the extension is registered, a pane opens at every omp start. `/filetree-config start off` stops that; you can
+> still open the pane with `/filetree`.
+
+> [!NOTE]
+> On Windows, Windows Terminal's `wt.exe` is located by its full path, because `wt` on `PATH` may be worktrunk's.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
+
+## The pane
+
+<p align="center">
+  <img src="docs/images/tree-activity.svg" alt="The pane alone: users.ts in purple, server.ts in orange, git line with branch, ahead count and totals, and a footer with the selected file and a committed chip" width="809">
+</p>
+
+From top to bottom:
+
+- **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `↑` parent folder, `⌂` back to the
+  session's working directory (dim while the tree is not following it), `↻` reload tree and git, `◉` / `○` show or hide
+  hidden files, `Σ` switch between dates and sizes, `⊟` collapse all, and `⊘` clear the selection (only while a file is
+  selected).
+- **Git line.** Branch, commits ahead (`↑`) and behind (`↓`) the upstream, the upstream name, lines added and removed
+  against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
+- **Search box and key hints.** `/ : search`, then the keys for moving around.
+- **Rows.** A caret and icon per folder or file, the name, then on the right the line counts (`+14 -3`), the folder's
+  change counts or the file's date, age or size, and the git mark (`M`, `?`, `D`, ...). Ignored paths are grey with `⊘`.
+  A folder row also rolls up the counts of everything below it.
+- **Footer.** `selected: <file>` on the left. On the right, the latest git or `gh` command the agent ran, such as
+  `committed a41be09`, for 45 seconds after it finishes.
+
+Files the agent reads shimmer purple, files it writes shimmer orange, and files in a commit it made turn green. Folders
+open to them and the tree scrolls to the newest one unless `follow` is `off`. `activity` picks which of these show.
+
+The right-hand column is a date by default. `column` (or the `Σ` button) switches it:
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/column-age.svg" alt="The pane with an age column: 2d, 8m, 1d, 6d and 5h next to the files"></td>
+<td width="50%"><img src="docs/images/column-size.svg" alt="The pane with a size column: 412 B, 427 B, 2.2 K and folder totals such as 41.0 M for node_modules"></td>
+</tr>
+<tr>
+<td align="center"><code>/filetree-config column age</code></td>
+<td align="center"><code>/filetree-config column size</code></td>
+</tr>
+</table>
+
+Search narrows the tree to paths that contain what you type, and a file opens in the pane's own preview:
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/search.svg" alt="Search for route: the tree shows only the src and routes folders with health.ts and users.ts"></td>
+<td width="50%"><img src="docs/images/preview.svg" alt="Preview of src/server.ts: numbered lines of TypeScript replace the tree"></td>
+</tr>
+<tr>
+<td align="center"><code>s</code>, then <code>route</code></td>
+<td align="center"><code>/filetree-config open preview</code>, then double-click a file</td>
+</tr>
+</table>
+
+In the search box, Enter jumps to the first match and gives the focus back to the tree, Esc leaves the box and keeps the
+query, and the box's `×` clears it. Folders that hold a match open automatically.
+
+| Input | Effect |
+|---|---|
+| `j` `k` or arrow keys | Move down and up. |
+| `l` / `h` | Expand a folder / collapse it, or step to the parent. |
+| Enter | Open a file, or toggle a folder. |
+| Space | Toggle a folder. |
+| `y` / `Y` | Copy the relative / absolute path. |
+| `s` or `/` | Search. |
+| `X` or Ctrl+C | Close the pane. |
+| Click | Select. |
+| Double-click | Open a file (what `open` says). |
+| Right-click | Copy the path. |
+| Wheel, scrollbar drag | Scroll. |
+| Header buttons | Act as described above. |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## Commands
 
-- `/filetree [path]` opens the pane with focus (or focuses it) and shows the tree for `path`, default the session cwd.
-  Without a pane host it says so; in a terminal narrower than 110 columns it asks you to widen it.
-- `/filetree-config [key] [value]` changes a setting. Without arguments it asks for a key, then a value; with arguments
-  it sets directly. A running pane restarts so the option applies. Keys and enumerated values complete with Tab.
+| Command | Effect |
+|---|---|
+| `/filetree [path]` | Opens the pane with focus, or focuses it, and shows the tree for `path`. Default: the session's working directory. |
+| `/filetree-config` | Asks for a key, then a value. |
+| `/filetree-config <key> <value>` | Sets the value directly. A running pane restarts so the option applies. |
 
-Settings live in `sidebar-extension.json` in omp's agent directory:
+Keys and enumerated values complete with Tab. Settings are saved in `sidebar-extension.json` in omp's agent directory.
+
+Without a pane host, `/filetree` says so instead of opening anything. In a terminal narrower than 110 columns it asks
+you to widen it first.
+
+<p align="center">
+  <img src="docs/images/no-host.svg" alt="The /filetree command followed by omp's warning that filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij, or a launch command" width="809">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
+
+## Settings
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `activity` | `reads and writes`, `writes`, `reads`, `none` | `reads and writes` | which agent activity shimmers |
-| `glyphs` | `auto`, `nerd`, `plain` | `auto` | icon set (`auto` follows omp's symbol preset) |
-| `follow` | `on`, `off` | `on` | the tree scrolls to what the agent touches |
-| `start` | `on`, `off` | `on` | open the pane when a session starts (only in a wide enough, supported terminal) |
-| `column` | `date`, `age`, `size` | `date` | the right-hand column |
-| `hints` | `on`, `off` | `on` | git-init hint outside a repo |
-| `open` | `""`, `editor`, `preview`, or a command with `{path}` / `{dir}` | `""` | what double-click / Enter does to a file (`""` = default app) |
-| `edit` | `""` or a command with `{path}` / `{line}` | `""` | what the preview's edit action does |
-| `size` | `0.1`–`0.6` | `0.25` | fraction of the window the pane takes; updated when you drag the pane wider or narrower |
-| `launch` | `""` or a command template | `""` | `""` = auto-detect Windows Terminal / tmux / Zellij |
+| `activity` | `reads and writes`, `writes`, `reads`, `none` | `reads and writes` | Which agent activity shimmers. |
+| `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set; `auto` follows omp's symbol preset. |
+| `follow` | `on`, `off` | `on` | The tree scrolls to what the agent touches. |
+| `start` | `on`, `off` | `on` | Open the pane when a session starts (only in a wide enough, supported terminal). |
+| `column` | `date`, `age`, `size` | `date` | The right-hand column. |
+| `hints` | `on`, `off` | `on` | Show the git-init hint outside a repo. |
+| `open` | `""`, `editor`, `preview`, or a command with `{path}` / `{dir}` | `""` | What double-click and Enter do to a file (`""` is the default app). |
+| `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. |
+| `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes; updated when you drag the pane wider or narrower. |
+| `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
 
-`launch` is split into words like `open` (quotes keep a word whole, no shell). `{command}` expands in place to the pane's
-argv words and `{cwd}` to the session cwd; without `{command}` the pane words are appended. For example:
+`launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
+the pane's argv words and `{cwd}` to the session's working directory; without `{command}` the pane words are appended.
+For example, in WezTerm:
 
-```
+```text
 /filetree-config launch wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}
 ```
 
-On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>` (found by full path,
-because `wt` on `PATH` may be worktrunk's) and focus goes back to omp. tmux and Zellij panes go through omp's own
-terminal launcher.
+On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>` and focus goes back to
+omp. tmux and Zellij panes go through omp's own terminal launcher.
 
-## Keys and mouse (tree focus)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
-`j` `k` / arrows move, `l` `h` expand / collapse (and step to the parent), Enter opens a file or toggles a folder,
-Space toggles a folder, `y` / `Y` copy the relative / absolute path, `s` or `/` searches, `X` or Ctrl+C closes the pane.
-Mouse: click selects, double-click opens, right-click copies the path, the wheel scrolls, the scrollbar drags, header
-buttons act. A file selected in the tree is added to your next prompt as context ("the user has this file selected").
+## How it differs from the Claude Code mod
 
-## Differences from the Claude Code mod
+**It is a separate pane instead of an in-app sidebar.** omp 19 extensions cannot draw a non-modal panel, so the tree
+is a second program in a terminal pane. It needs a terminal that can split, or a `launch` command.
 
-- **A separate pane instead of an in-app sidebar.** omp 19 extensions cannot draw a non-modal panel, so the tree is a
-  second program in a terminal pane. It needs a terminal that can split (or a `launch` command).
-- **Pane width is remembered** as `size` (a fraction of the window), because the terminal, not omp, owns the layout.
-- **Resize, close and focus are the terminal's.** You drag the divider, close the pane with `X` or the terminal's own
-  shortcut, and move focus with the terminal's shortcuts; `/filetree` reopens a closed pane.
-- **No desktop surface** and no Claude Code layout rules (`/tui fullscreen` does not exist here).
-- **Preview without syntax highlighting.**
-- **No `gitOperation` / background-task evidence from the host.** omp does not report these; git and `gh` commands are
-  recognised from the bash command line only, and background jobs are not shown.
-- **Tool events come from omp's `tool_call` / `tool_result` events** (bash, read, write, edit, ast_edit, grep, glob,
-  find). Subagent activity is forwarded into the same tree. A denied or failed call ends its activity via
-  `tool_execution_end`.
-- **Settings are omp's:** `sidebar-extension.json` plus `/filetree-config`, with the added `size` and `launch` keys.
+**The pane width is remembered as `size`.** The terminal, not omp, owns the layout, so the width is stored as a fraction
+of the window.
+
+**Resize, close and focus belong to the terminal.** You drag the divider, close the pane with `X` or the terminal's own
+shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a closed pane.
+
+**There is no desktop surface** and no Claude Code layout rules; `/tui fullscreen` does not exist here.
+
+**The preview has no syntax highlighting.**
+
+**There is no `gitOperation` or background-task evidence from the host.** omp does not report these, so git and `gh`
+commands are recognised from the bash command line only, and background jobs are not shown.
+
+**Tool events come from omp's `tool_call` and `tool_result` events** (bash, read, write, edit, ast_edit, grep, glob,
+find). Subagent activity is forwarded into the same tree. A denied or failed call ends its activity through
+`tool_execution_end`.
+
+**Settings are omp's.** They live in `sidebar-extension.json` and are changed with `/filetree-config`, which adds the
+`size` and `launch` keys.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## Development
 
-```sh
-bun run fix && bun run verify    # biome, tsc, bun test
+```bash
+bun run verify                   # tsc --noEmit, biome check, bun test
+bun run fix                      # biome check --write
+bun run screenshots              # regenerate docs/images/*.svg
 bun src/pane/main.ts --demo .    # try the pane on a directory
-bun scripts/e2e-smoke.ts         # real bridge + real pane in a PTY
-bun scripts/omp-smoke.ts         # the installed omp with this extension
-bun scripts/wt-smoke.ts          # opens a real pane in Windows Terminal for a few seconds
-bun scripts/host-smoke.ts        # real omp, one prompt: tool events into the pane (spends one model turn)
-bun scripts/wt-omp-smoke.ts      # real omp + real Windows Terminal pane through the extension
 ```
 
-See `AGENTS.md` for the layout and conventions.
+Manual checks that run the real pieces. `wt-smoke` and `wt-omp-smoke` open real Windows Terminal panes, and
+`host-smoke` spends a model turn:
+
+```bash
+bun scripts/pane-smoke.ts        # the pane in a PTY at 48x30 through @xterm/headless
+bun scripts/e2e-smoke.ts         # real bridge and real pane in a PTY
+bun scripts/omp-smoke.ts         # the installed omp with this extension
+bun scripts/wt-smoke.ts          # opens a real pane in Windows Terminal for a few seconds
+bun scripts/host-smoke.ts        # real omp, one prompt: spends one model turn
+bun scripts/wt-omp-smoke.ts      # real omp and a real Windows Terminal pane
+```
+
+```text
+src/
+  extension.ts      omp entry point: launches the pane, feeds tool events, /filetree, /filetree-config
+  bridge.ts         IPC server for one pane (named pipe or unix socket)
+  launch.ts         pane host detection and launch commands (Windows Terminal, tmux, Zellij, custom)
+  settings.ts       settings persisted as JSON in omp's agent directory
+  tool-map.ts       omp tool events to the pane's tool calls
+  protocol.ts       messages between the extension and the pane
+  controller.ts     all tree state and behaviour, independent of the terminal
+  view.ts           what the pane shows, as plain data
+  tree.ts, shell.ts git and tree parsing, bash command classifier
+  pane/             the Bun program: input, rendering, the real host, main.ts
+scripts/            installer, smoke checks, screenshot generator
+test/               bun:test suites; world.ts is a fake host on a manual clock
+docs/               omp19-findings.md and the generated pictures in images/
+```
+
+The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
+terminal with a fake host and a manual clock, and converts the terminal's cells to SVG. The script itself draws only the
+window frame, the omp stand-in on the left of the hero and the `/filetree` prompt line. Two runs give identical files.
+
+Contributor and agent guidelines are in [AGENTS.md](AGENTS.md); the verified omp 19 facts behind the design, and what is
+still unverified, are in [docs/omp19-findings.md](docs/omp19-findings.md).
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
+</p>
 
 ## Attribution
 
 Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, MIT
-licensed, Copyright (c) 2026 Kurt Buhler (see `THIRD_PARTY_NOTICES.md`). This extension is MIT licensed (`LICENSE`).
+licensed, Copyright (c) 2026 Kurt Buhler; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is
+licensed under [MIT](LICENSE).
+
+<p align="center">
+  <a href="https://github.com/mort-sh"><img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Set/0.25x/mort-divider-horizontal-thin@0.25x.png" alt="m0rt.sh" width="150"></a>
+</p>
