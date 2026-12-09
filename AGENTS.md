@@ -5,7 +5,8 @@ Harness-neutral guide: Claude Code, Oh My Pi (omp), Codex and Hermes all read th
 
 An [omp](https://omp.sh) coding-agent extension that gives omp a file-tree sidebar (file tree, git status, Claude/omp
 activity), ported from the Claude Code mod [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree)
-v0.2.26 (MIT, see `THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
+v0.2.26, with the column headers, folder dates, auto-collapse and split preview of v0.8.3 (MIT, see
+`THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
 **standalone TUI program** (`src/pane/main.ts`) that runs under plain `bun` in a terminal split pane next to omp (Windows
 Terminal, tmux, Zellij or a user `launch` command); a thin omp extension (`src/extension.ts`) launches it and feeds it over
 local IPC (`src/protocol.ts`). One bridge + pane per omp process; subagent sessions only forward tool events.
@@ -20,18 +21,18 @@ src/icons.ts          Nerd Font icons, git colours, status priority             
 src/shell.ts          Bash command classifier (git/gh actions, read-only, read targets)          ported, pure
 src/open.ts           open/edit command builders (xdg-open, tmux, PowerShell, {path}/{line})     ported, pure
 src/host.ts           the `Host` contract (fs, run, clock, clipboard, pane control...) and `Options`
-src/constants.ts      upstream constants (timeouts, limits, colours, FONT_SCRIPT)
+src/constants.ts      upstream constants (timeouts, limits, colours, FONT_SCRIPT, NEWEST_SH) and the pane size/fit limits
 src/rows.ts           row/segment data types, shimmer, row-cut rule, faint()
 src/controller.ts     FileTreeController: all upstream state and behaviour (register.tsx), host-agnostic
 src/view.ts           view(controller, size) -> PaneView: pure data of what the pane shows
 src/protocol.ts       JSON-lines IPC between the omp glue and the pane (message unions, encode, LineDecoder)
 src/pane/input.ts     terminal input parser (keys, paste, SGR mouse, focus)
 src/pane/render.ts    PaneView -> terminal lines + hit rectangles (colour modes, wide chars, scrollbar)
-src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch)
-src/pane/app.ts       pane program logic over injectable Terminal/Transport (input mapping, painting, resize)
+src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch) and the tmux PaneSizer
+src/pane/app.ts       pane program logic over injectable Terminal/Transport/PaneSizer (input, painting, resize, auto-sizing)
 src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t]` or `--demo [dir]`
 src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /filetree-config
-src/settings.ts       settings persisted as JSON in omp's agent dir (eight upstream options + size + launch)
+src/settings.ts       settings persisted as JSON in omp's agent dir (the upstream options + size + autosize + launch)
 src/launch.ts         pure: pane host detection (wt/tmux/zellij), wt argv, custom launch template, openTerminal requests
 src/bridge.ts         IPC server for one pane (named pipe / 0700 unix socket, token first line, queue until ready)
 src/tool-map.ts       pure: omp tool_call/tool_result events -> the pane's ToolCall/ToolResult (path normalisation)
