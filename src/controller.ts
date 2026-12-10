@@ -380,7 +380,9 @@ export class FileTreeController {
 	 * cursor stays on its node; a scrolled tree moves so that node keeps its screen row.
 	 */
 	private sortBy(col: "name" | "git" | "metric"): void {
-		const { cursor, scroll } = this.tree;
+		const { cursor } = this.tree;
+		const { max } = this.viewport;
+		const scroll = this.tree.scroll === null ? null : Math.min(this.tree.scroll, max);
 		const before = scroll === null || !cursor ? -1 : this.rows().findIndex(r => r.node.id === cursor);
 		this.patch(cur =>
 			cur.sortCol !== col
@@ -391,7 +393,8 @@ export class FileTreeController {
 		);
 		if (before < 0 || scroll === null) return;
 		const after = this.rows().findIndex(r => r.node.id === cursor);
-		if (after >= 0 && after !== before) this.patch(() => ({ scroll: Math.max(0, scroll + after - before) }));
+		if (after >= 0 && after !== before)
+			this.patch(() => ({ scroll: Math.max(0, Math.min(max, scroll + after - before)) }));
 	}
 
 	// ---------------------------------------------------------------- state plumbing

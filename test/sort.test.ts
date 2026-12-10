@@ -257,6 +257,51 @@ describe("sorting the pane", () => {
 		}
 	});
 
+	test("a re-sort never scrolls past the end: a short tree stays put, a bottomed-out tree scrolls back at once", async () => {
+		const root = "/w/s";
+		const kids = Array.from(
+			{ length: 30 },
+			(_, i) => [`in${String(i).padStart(2, "0")}.txt`, "file"] as [string, "file"],
+		);
+		const files = Array.from({ length: 6 }, (_, i) => [`f${i}.txt`, "file"] as [string, "file"]);
+		const a = makeWorld(
+			{
+				os: "linux",
+				env: { HOME: "/home/k" },
+				cwd: root,
+				top: "",
+				dirs: { [root]: [["d", "dir"], ...files], [`${root}/d`]: kids },
+				status: "",
+				numstat: "",
+			},
+			{ column: "age" },
+		);
+		await start(a);
+		const small = { columns: 40, rows: 24 };
+		frameOf(a, small);
+		await a.ctl.rowsPress(`${root}/f0.txt`);
+		frameOf(a, small);
+		await a.ctl.pressHeader("sort-name");
+		expect(a.ctl.tree.scroll ?? 0).toBeLessThanOrEqual(a.ctl.viewport.max);
+		frameOf(a, small);
+		await a.ctl.rowsPress(`${root}/d`);
+		await a.clock.settle();
+		expect(plain(frameOf(a, small).lines)).toContain("in29.txt");
+
+		const b = await bigScene(40);
+		const size = { columns: 30, rows: 20 };
+		frameOf(b, size);
+		await b.ctl.rowsPress("/w/big/file05.txt");
+		frameOf(b, size);
+		await b.ctl.scroll(100);
+		frameOf(b, size);
+		await b.ctl.pressHeader("sort-name");
+		expect(b.ctl.tree.scroll ?? 0).toBeLessThanOrEqual(b.ctl.viewport.max);
+		const sorted = plain(frameOf(b, size).lines);
+		await b.ctl.scroll(-3);
+		expect(plain(frameOf(b, size).lines)).not.toBe(sorted);
+	});
+
 	test("folders move to their place once their newest-file dates arrive", async () => {
 		const root = "/w/f";
 		const s = makeWorld(
