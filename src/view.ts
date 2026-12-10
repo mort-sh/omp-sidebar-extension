@@ -16,17 +16,7 @@ import { CHEVRON_CLOSED, CHEVRON_OPEN, fileIcon, GIT_COLOR, LIGHT_GIT_COLOR } fr
 import { dirname, inside, relative } from "./paths";
 import { type Bar, faint, type RowSpec, type RowsData, type Seg } from "./rows";
 import { BRANCH_ICON, LIGHT_TONES, TONES } from "./shell";
-import {
-	type Activity,
-	age,
-	type FileNode,
-	formatSize,
-	LIGHT_THEME,
-	type PaneTheme,
-	stamp,
-	underAny,
-	visibleRows,
-} from "./tree";
+import { type Activity, age, type FileNode, formatSize, LIGHT_THEME, type PaneTheme, stamp, underAny } from "./tree";
 
 /** Upstream v0.8.3 grid columns right of a name: git line and file counts, then the date, age or size. */
 const GIT_COLS = ["+", "-", "?", "M", "D"] as const;
@@ -38,15 +28,24 @@ const NAME_MIN = 10;
 
 /**
  * The column header row above the tree rows (upstream v0.8.3 `headers`): `Name` after a four-column indent, then the
- * git and value labels right-aligned in boxes `width` wide, then `badge` blank columns over the git mark.
+ * git and value labels right-aligned in boxes `width` wide, then `badge` blank columns over the git mark. A box is
+ * at least its label plus three columns, so the sort mark fits without moving the box.
  */
 export type ColumnHeaders = {
-	name: string;
-	git: { label: string; width: number } | null;
-	metric: { label: string; width: number } | null;
+	name: HeaderCell;
+	git: (HeaderCell & { width: number }) | null;
+	metric: (HeaderCell & { width: number }) | null;
 	badge: number;
 	color: string;
+	/** Colour of the sorted column's label. */
+	accent: string;
 };
+
+/**
+ * A clickable column header (upstream `sortCell`, hooks/register.tsx:4134-4152): `key` is `button-sort-<col>`;
+ * the sorted column has `active` and a `mark`, ` ▾` descending or ` ▴` ascending.
+ */
+export type HeaderCell = { key: string; label: string; mark: string; active: boolean };
 
 /** A header button. `key` is `button-<id>`; `hint` is what the header says while it is hovered. */
 export type HeaderButton = { id: string; key: string; label: string; dim: boolean; hint: string };
@@ -259,7 +258,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	const ignored = new Set(t.ignored);
 	const untracked = new Set(t.untrackedDirs);
 	const width = Math.max(24, size.columns);
-	const rows = visibleRows(t);
+	const rows = c.rows();
 	const fixed =
 		3 + (c.showHeaders ? 1 : 0) + (t.top ? (t.branch ? 1 : 0) : c.showHints ? 1 : 0) + (t.selected || latest ? 1 : 0);
 	// Upstream v0.8.3 split preview: about 45% of the body, at least 6 rows, only while the tree keeps 5 rows plus
@@ -451,13 +450,20 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	const metricSpan = widths.metric ? widths.metric + 1 : 0;
 	const gitLabel = size.columns - Math.max(metricSpan, 11) - 20 >= 12 ? "Git (LOC)" : "Git";
 	const metricLabel = t.showSize ? "Size" : "Modified";
+	const headCell = (col: "name" | "git" | "metric", label: string): HeaderCell => {
+		const active = t.sortCol === col;
+		return { key: `button-sort-${col}`, label, mark: active ? (t.sortDir === "desc" ? " ▾" : " ▴") : "", active };
+	};
 	const columnHeaders: ColumnHeaders | null = c.showHeaders
 		? {
-				name: "Name",
-				git: gitSpan ? { label: gitLabel, width: Math.max(gitSpan, gitLabel.length + 3) } : null,
-				metric: metricSpan ? { label: metricLabel, width: Math.max(metricSpan, metricLabel.length + 3) } : null,
+				name: headCell("name", "Name"),
+				git: gitSpan ? { ...headCell("git", gitLabel), width: Math.max(gitSpan, gitLabel.length + 3) } : null,
+				metric: metricSpan
+					? { ...headCell("metric", metricLabel), width: Math.max(metricSpan, metricLabel.length + 3) }
+					: null,
 				badge: 2,
 				color: theme.muted,
+				accent: theme.accent,
 			}
 		: null;
 
