@@ -161,6 +161,10 @@ Search ignores case and opens the folders of the first 60 matches. In a git repo
 disk) and skips `.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `dist` and `.next`, plus `Library`, `AppData`
 and `.Trash` when the tree's root is your home folder or a disk root.
 
+Both previews read at most 90,000 characters of a file and cut lines longer than 2,000 characters with `…`; past that
+the full preview says `first <n> lines of <m> characters`. A file over 4,000,000 bytes shows
+`<size>, too large to preview`, and a binary file `binary file, <size>`.
+
 | Input | Effect |
 |---|---|
 | `j` `k` or arrow keys | Move down and up. |
@@ -185,10 +189,6 @@ and `.Trash` when the tree's root is your home folder or a disk root.
 | In the preview: `j` `k` or arrow keys | Scroll a line; `f` `b` or PgUp PgDn scroll a page, Home and End go to the start and end. |
 | In the preview: `h` or `← files` | Go back to the tree. |
 | In the preview: `e` | Edit the file (see `edit` under [Settings](#settings)); the `↗` button opens it in the default app. |
-
-Both previews read at most 90,000 characters of a file and cut lines longer than 2,000 characters with `…`; past that
-the full preview says `first <n> lines of <m> characters`. A file over 4,000,000 bytes shows
-`<size>, too large to preview`, and a binary file `binary file, <size>`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
