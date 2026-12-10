@@ -2,7 +2,7 @@
 import { Terminal as XTerm } from "@xterm/headless";
 import { DEFAULT_OPTIONS, type Options } from "../src/host";
 import { PaneApp, type Terminal, type Transport } from "../src/pane/app";
-import type { HostHooks, PaneHost, PaneSizer } from "../src/pane/node-host";
+import type { HostHooks, PaneHost, PaneLanding, PaneSizer, PaneWindow } from "../src/pane/node-host";
 import { stripSgr } from "../src/pane/render";
 import type { OmpMessage, PaneMessage } from "../src/protocol";
 import { FakeClock, type Ran, TestHost, type World } from "./world";
@@ -152,8 +152,11 @@ export async function boot(
 		rows?: number;
 		ompColumns?: number;
 		env?: Record<string, string | undefined>;
-		/** Auto-sizing: `hello` carries `autosize`, and the pane gets a fake tmux sizer over this window (or none). */
-		autosize?: { size: number; window: number | null } & SizerOpts;
+		/**
+		 * Auto-sizing: `hello` carries `autosize`, and the pane gets a fake sizer over this window (or none): tmux-like, or
+		 * Zellij-like with `zellij`.
+		 */
+		autosize?: { size: number; window: number | null; zellij?: ZellijOpts } & SizerOpts;
 	} = {},
 ) {
 	const clock = new FakeClock();
@@ -161,7 +164,8 @@ export async function boot(
 	const term = new FakeTerminal(opts.columns ?? 48, opts.rows ?? 30);
 	const transport = new MemTransport();
 	const a = opts.autosize;
-	const sizer = a?.window ? new FakeSizer(term, clock, a.window, a) : null;
+	const sizer = a?.window && !a.zellij ? new FakeSizer(term, clock, a.window, a) : null;
+	const zellij = a?.window && a.zellij ? new FakeZellijSizer(term, clock, a.window, a.zellij) : null;
 	let host!: PaneTestHost;
 	let exitCode: number | null = null;
 	const app = new PaneApp({
@@ -171,7 +175,7 @@ export async function boot(
 			host = new PaneTestHost(w, ran, clock, hooks);
 			return host;
 		},
-		makeSizer: () => sizer,
+		makeSizer: () => sizer ?? zellij,
 		onExit: c => {
 			exitCode = c;
 		},
@@ -188,7 +192,7 @@ export async function boot(
 		...(opts.autosize ? { autosize: { size: opts.autosize.size } } : {}),
 	});
 	await clock.settle();
-	return { app, term, transport, clock, ran, host, w, sizer, exit: () => exitCode };
+	return { app, term, transport, clock, ran, host, w, sizer, zellij, exit: () => exitCode };
 }
 
 /** How the fake tmux treats `resize-pane`. */
@@ -203,30 +207,88 @@ export type SizerOpts = {
 	delay?: number;
 };
 
-/** A tmux pane in a window `window` columns wide: records what it is asked and resizes the fake terminal. */
+/** A tmux pane in a window `windowWidth` columns wide: records what it is asked and resizes the fake terminal. */
 export class FakeSizer implements PaneSizer {
 	resizes: number[] = [];
 	queries = 0;
 	constructor(
 		private term: FakeTerminal,
 		private clock: FakeClock,
-		public window: number,
+		public windowWidth: number,
 		public opts: SizerOpts = {},
 	) {}
-	async windowColumns(): Promise<number | null> {
+	async window(): Promise<PaneWindow | null> {
 		this.queries++;
-		return this.window;
+		return { columns: this.windowWidth, step: 1 };
 	}
-	async resize(columns: number): Promise<boolean> {
+	async resize(columns: number): Promise<PaneLanding | null> {
 		this.resizes.push(columns);
 		const o = this.opts;
-		if (o.failResize) return false;
+		if (o.failResize) return null;
 		const apply = () => {
 			if (!o.ignore) this.term.resize(Math.min(columns, o.max ?? Number.POSITIVE_INFINITY), this.term.rows);
 		};
 		if (o.delay) void this.clock.sleep(o.delay).then(apply);
 		else apply();
-		return true;
+		return { columns, readBack: false };
+	}
+}
+
+/** How the fake Zellij treats its panes. */
+export type ZellijOpts = {
+	/** The pane has no tiled neighbour, or `list-panes` is missing (before 0.44.0): the sizer reads no window. */
+	noWindow?: boolean;
+	/** `zellij action resize` exits non-zero. */
+	failResize?: boolean;
+	/** The neighbour cannot shrink further: the pane gets at most this many columns. */
+	max?: number;
+	/** Zellij rounds its layout its own way: lands at `round(width + skew)` where the sizer's arithmetic says `width`. */
+	skew?: number;
+	/** Milliseconds (manual clock) each `resize` step takes to run. */
+	stepMs?: number;
+};
+
+/**
+ * A Zellij pane beside another in a tab `windowWidth` columns wide: each step moves it by 5% of the tab (one terminal
+ * resize per step, nothing at a limit), and the sizer reads the landing back afterwards, like `zellijSizer`.
+ */
+export class FakeZellijSizer implements PaneSizer {
+	/** Widths asked, one per request. */
+	requests: number[] = [];
+	/** `zellij action resize` steps run. */
+	steps = 0;
+	/** Zellij's own (unrounded) width of the pane. */
+	private exact: number;
+	constructor(
+		private term: FakeTerminal,
+		private clock: FakeClock,
+		public windowWidth: number,
+		public opts: ZellijOpts = {},
+	) {
+		this.exact = term.columns;
+	}
+	get step(): number {
+		return this.windowWidth * 0.05;
+	}
+	async window(): Promise<PaneWindow | null> {
+		return this.opts.noWindow ? null : { columns: this.windowWidth, step: this.step };
+	}
+	async resize(columns: number): Promise<PaneLanding | null> {
+		this.requests.push(columns);
+		const o = this.opts;
+		// Someone else (the user, the window) moved the pane since: Zellij's width follows.
+		if (Math.abs(this.exact + (o.skew ?? 0) - this.term.columns) >= 1) this.exact = this.term.columns;
+		const n = Math.max(-20, Math.min(20, Math.round((columns - this.term.columns) / this.step)));
+		for (let i = 0; i < Math.abs(n); i++) {
+			if (o.stepMs) await this.clock.sleep(o.stepMs);
+			if (o.failResize) return i === 0 ? null : { columns: this.term.columns, readBack: true };
+			this.steps++;
+			const next = this.exact + Math.sign(n) * this.step;
+			if (n > 0 ? next > (o.max ?? this.windowWidth - 5) : next < 5) continue;
+			this.exact = next;
+			this.term.resize(Math.round(next + (o.skew ?? 0)), this.term.rows);
+		}
+		return { columns: this.term.columns, readBack: true };
 	}
 }
 

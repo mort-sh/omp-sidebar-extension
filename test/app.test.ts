@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ENTER } from "../src/pane/app";
 import { stripSgr } from "../src/pane/render";
-import { type Booted, boot, frameText, mouse, rowWith, type SizerOpts } from "./pane-harness";
+import { type Booted, boot, frameText, mouse, rowWith, type SizerOpts, type ZellijOpts } from "./pane-harness";
 import { NERD, type World } from "./world";
 
 const root = "/w/proj";
@@ -343,19 +343,20 @@ describe("split preview", () => {
 	});
 });
 
-describe("auto-sizing (tmux)", () => {
-	const longName = "a-file-name-long-enough-to-need-more-room.txt";
-	const deep = () =>
-		small({
-			dirs: {
-				[root]: [
-					["sub", "dir"],
-					["a.txt", "file"],
-				],
-				[`${root}/sub`]: [[longName, "file"]],
-			},
-		});
+const longName = "a-file-name-long-enough-to-need-more-room.txt";
+const deep = () =>
+	small({
+		dirs: {
+			[root]: [
+				["sub", "dir"],
+				["a.txt", "file"],
+			],
+			[`${root}/sub`]: [[longName, "file"]],
+		},
+	});
+const widths = (b: Booted) => b.transport.of("width").map(m => m.columns);
 
+describe("auto-sizing (tmux)", () => {
 	test("the pane fits the tree at start, grows when a long name shows, within its size, asking only on changes", async () => {
 		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
 		await b.clock.advance(1);
@@ -385,7 +386,6 @@ describe("auto-sizing (tmux)", () => {
 		expect(b.sizer?.resizes.at(-1)).toBe(30);
 	});
 
-	const widths = (b: Booted) => b.transport.of("width").map(m => m.columns);
 	const fitted = async (opts: SizerOpts = {}) => {
 		const b = await boot(deep(), { autosize: { size: 0.2, window: 200, ...opts } });
 		await b.clock.advance(1_000);
@@ -445,7 +445,7 @@ describe("auto-sizing (tmux)", () => {
 		await b.clock.advance(2_000);
 		expect(sizer.resizes).toEqual([30, 40]);
 		sizer.opts.ignore = false;
-		sizer.window = 201; // still a 40-column cap
+		sizer.windowWidth = 201; // still a 40-column cap
 		b.term.resize(30, 20);
 		await b.clock.advance(2_000);
 		expect(sizer.resizes).toEqual([30, 40, 40]);
@@ -487,7 +487,7 @@ describe("auto-sizing (tmux)", () => {
 		await clickRow(b, "sub");
 		await b.clock.advance(600);
 		const sizer = b.sizer as NonNullable<typeof b.sizer>;
-		sizer.window = 100;
+		sizer.windowWidth = 100;
 		b.term.resize(40, 30);
 		await b.clock.advance(1_500);
 		expect(sizer.resizes.at(-1)).toBe(30);
@@ -521,7 +521,7 @@ describe("auto-sizing (tmux)", () => {
 		expect(b.sizer?.resizes).toEqual([30, 60]);
 		expect(b.transport.of("width")).toEqual([]);
 		const sizer = b.sizer as NonNullable<typeof b.sizer>;
-		sizer.window = 100;
+		sizer.windowWidth = 100;
 		b.term.resize(41, 30);
 		await b.clock.advance(1_500);
 		expect(sizer.resizes.at(-1)).toBe(30);
@@ -537,6 +537,148 @@ describe("auto-sizing (tmux)", () => {
 		await failing.clock.advance(2_000);
 		expect(failing.sizer?.resizes).toEqual([30]);
 		for (const b of [none, failing]) expect(b.transport.of("toast")).toEqual([]);
+	});
+});
+
+describe("auto-sizing (Zellij)", () => {
+	// A pane 78 columns wide in a 157-column tab: Zellij steps 7.85 columns (5%), and `skew` makes it land a column off
+	// the sizer's own arithmetic, the way Zellij's layout rounding does.
+	const zellij = async (opts: ZellijOpts = {}, size = 0.3) => {
+		const b = await boot(deep(), { columns: 78, autosize: { size, window: 157, zellij: { skew: 0.6, ...opts } } });
+		await b.clock.advance(2_000);
+		if (!b.zellij) throw new Error("no sizer");
+		return { b, z: b.zellij };
+	};
+
+	test("the pane fits in steps, and its own landings a column off the asked width are not resizes by hand", async () => {
+		const { b, z } = await zellij();
+		expect(z.requests).toEqual([31]);
+		expect(z.steps).toBe(6);
+		expect(b.term.columns).toBe(32);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(z.requests).toEqual([31, 40]);
+		expect(b.term.columns).toBe(39);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(z.requests).toEqual([31, 40, 31]);
+		expect(b.term.columns).toBe(32);
+		await b.clock.advance(5_000);
+		expect(z.steps).toBe(8);
+		expect(widths(b)).toEqual([]);
+	});
+
+	test("within half a step of the width the tree wants the pane stays put, however often the want changes", async () => {
+		// size 0.27: at most 42 columns, half a step above the 39 the grown pane lands on.
+		const { b, z } = await zellij({}, 0.27);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(z.requests).toEqual([31, 40]);
+		expect(b.term.columns).toBe(39);
+		for (let i = 0; i < 4; i++) {
+			await b.app.ctl?.pressHeader("size");
+			await b.clock.advance(1_000);
+		}
+		expect(z.requests).toEqual([31, 40]);
+		expect(widths(b)).toEqual([]);
+	});
+
+	test("steps that settle one by one are judged once the landing is read back; nothing else is asked meanwhile", async () => {
+		const b = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { skew: 0.6, stepMs: 300 } },
+		});
+		await b.clock.advance(1);
+		// The tree grows while the first fit is still stepping (six steps, 300 ms each: settles happen in between).
+		await clickRow(b, "sub");
+		await b.clock.advance(1_000);
+		expect(b.zellij?.requests).toEqual([31]);
+		await b.clock.advance(3_000);
+		expect(b.zellij?.requests).toEqual([31, 40]);
+		expect(b.term.columns).toBe(39);
+		expect(widths(b)).toEqual([]);
+	});
+
+	test("a window resize fits the pane again in steps without saving a width", async () => {
+		const { b, z } = await zellij();
+		z.windowWidth = 100;
+		b.term.resize(20, 30); // Zellij scales the pane with the window
+		await b.clock.advance(1_500);
+		expect(z.requests).toEqual([31, 30]);
+		expect(b.term.columns).toBe(31);
+		expect(widths(b)).toEqual([]);
+	});
+
+	test("a resize by hand right after the pane's own landing is the user's, even between the old and new width", async () => {
+		const { b, z } = await zellij();
+		await clickRow(b, "sub");
+		await b.clock.advance(500);
+		expect(z.requests).toEqual([31, 40]);
+		expect(b.term.columns).toBe(39);
+		await b.clock.advance(50);
+		b.term.resize(35, 30);
+		await b.clock.advance(1_500);
+		expect(b.transport.of("width")).toEqual([{ t: "width", columns: 35, of: 157 }]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(z.requests).toEqual([31, 40]);
+		expect(b.term.columns).toBe(35);
+	});
+
+	test("a resize by hand later stops auto-sizing for this pane and is saved once", async () => {
+		const { b, z } = await zellij();
+		await b.clock.advance(2_000);
+		b.term.resize(40, 30);
+		await b.clock.advance(1_500);
+		expect(b.transport.of("width")).toEqual([{ t: "width", columns: 40, of: 157 }]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(z.requests).toEqual([31]);
+		expect(b.term.columns).toBe(40);
+	});
+
+	test("a request that moves nothing (the neighbour at its minimum) is not repeated until the window changes", async () => {
+		const { b, z } = await zellij({ max: 35 });
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(z.requests).toEqual([31, 40]);
+		expect(b.term.columns).toBe(32);
+		for (let i = 0; i < 4; i++) {
+			await b.app.ctl?.pressHeader("size");
+			await b.clock.advance(1_000);
+		}
+		expect(z.requests).toEqual([31, 40]);
+		expect(widths(b)).toEqual([]);
+		z.opts.max = undefined;
+		z.windowWidth = 160;
+		b.term.resize(33, 30);
+		await b.clock.advance(1_500);
+		expect(z.requests).toEqual([31, 40, 41]);
+		expect(b.term.columns).toBe(42);
+		expect(widths(b)).toEqual([]);
+	});
+
+	test("where Zellij cannot resize the pane (before 0.44.0, nothing beside it) or a resize fails, it stays quiet", async () => {
+		const none = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { noWindow: true } },
+		});
+		await none.clock.advance(2_000);
+		expect(none.zellij?.requests).toEqual([]);
+		expect(none.term.columns).toBe(78);
+		const failing = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { failResize: true } },
+		});
+		await failing.clock.advance(1);
+		await clickRow(failing, "sub");
+		await failing.clock.advance(2_000);
+		expect(failing.zellij?.requests).toEqual([31]);
+		expect(failing.term.columns).toBe(78);
+		for (const b of [none, failing]) {
+			expect(b.transport.of("toast")).toEqual([]);
+			expect(widths(b)).toEqual([]);
+		}
 	});
 });
 

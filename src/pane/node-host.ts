@@ -26,12 +26,32 @@ export interface PaneHost extends Host {
 	setSessionId(id: string): void;
 }
 
-/** Resizes the pane's own terminal pane while auto-sizing. Only tmux can (see docs/omp19-findings.md). */
+/** The window a pane sits in, as a `PaneSizer` reads it. */
+export interface PaneWindow {
+	/** Columns of the window (Zellij: of the tab's pane area). */
+	columns: number;
+	/** Columns one resize request moves the pane by: 1 where any width can be asked (tmux), 5% of the window (Zellij). */
+	step: number;
+}
+
+/** Where a resize request leaves the pane. */
+export interface PaneLanding {
+	columns: number;
+	/** Read back once the request was done, so final (Zellij); otherwise the width asked, which may still fall short (tmux). */
+	readBack: boolean;
+}
+
+/** Resizes the pane's own terminal pane while auto-sizing: tmux and Zellij can (see docs/omp19-findings.md). */
 export interface PaneSizer {
-	/** Columns of the window the pane is in; null when it cannot be read. */
-	windowColumns(): Promise<number | null>;
-	/** Ask for `columns` columns; false when the request failed. */
-	resize(columns: number): Promise<boolean>;
+	/** The window the pane is in; null when it cannot be read or the pane cannot be resized there. */
+	window(): Promise<PaneWindow | null>;
+	/** Move the pane as close to `columns` columns as its steps allow; null when the request failed. */
+	resize(columns: number): Promise<PaneLanding | null>;
+}
+
+/** The sizer for the multiplexer the pane runs in (tmux first, like the glue's host detection), or null. */
+export function paneSizer(env: Record<string, string | undefined>, run: Host["run"]): PaneSizer | null {
+	return tmuxSizer(env, run) ?? zellijSizer(env, run);
 }
 
 /** The tmux sizer for the pane `TMUX_PANE` names, or null outside tmux. One `tmux` call per question. */
@@ -39,16 +59,152 @@ export function tmuxSizer(env: Record<string, string | undefined>, run: Host["ru
 	const pane = env.TMUX_PANE;
 	if (!env.TMUX || !pane) return null;
 	return {
-		async windowColumns() {
+		async window() {
 			const r = await run(["tmux", "display-message", "-p", "-t", pane, "#{window_width}"], { timeoutMs: 3_000 });
 			const n = Number(r.stdout.trim());
-			return r.exitCode === 0 && Number.isInteger(n) && n > 0 ? n : null;
+			return r.exitCode === 0 && Number.isInteger(n) && n > 0 ? { columns: n, step: 1 } : null;
 		},
 		async resize(columns) {
 			const r = await run(["tmux", "resize-pane", "-t", pane, "-x", String(columns)], { timeoutMs: 3_000 });
-			return r.exitCode === 0;
+			return r.exitCode === 0 ? { columns, readBack: false } : null;
 		},
 	};
+}
+
+/** Zellij resizes a tiled pane by 5% of the tab's pane area per request (verified on 0.44.0 and 0.46.1). */
+export const ZELLIJ_STEP = 0.05;
+/** At most this many Zellij resize requests per fit: the whole window. */
+export const ZELLIJ_MAX_STEPS = 20;
+/** Every pane of the session with its geometry (Zellij 0.44.0+; older ones exit 2 on the unknown subcommand). */
+export const ZELLIJ_LIST_PANES = ["zellij", "action", "list-panes", "--json"];
+/** Every tab of the session with its pane area (Zellij 0.44.0+). */
+export const ZELLIJ_LIST_TABS = ["zellij", "action", "list-tabs", "--json"];
+
+/** A Zellij terminal pane as the sizer needs it: its tab, content columns and the border it can move. */
+export interface ZellijPane {
+	tab: number;
+	/** Columns inside the frame: what the program in the pane sees. */
+	columns: number;
+	/** The vertical border shared with a tiled neighbour (left first), or null when nothing sits beside the pane. */
+	side: "left" | "right" | null;
+}
+
+type ZellijListed = {
+	id: number;
+	is_plugin: boolean;
+	is_floating?: boolean;
+	is_suppressed?: boolean;
+	is_selectable?: boolean;
+	tab_id: number;
+	pane_x: number;
+	pane_y: number;
+	pane_columns: number;
+	pane_rows: number;
+	pane_content_columns: number;
+};
+
+const isListed = (p: unknown): p is ZellijListed => {
+	if (typeof p !== "object" || p === null) return false;
+	const o = p as Record<string, unknown>;
+	const numbers = ["id", "tab_id", "pane_x", "pane_y", "pane_columns", "pane_rows", "pane_content_columns"];
+	return numbers.every(k => typeof o[k] === "number") && typeof o.is_plugin === "boolean";
+};
+
+const parseJson = (text: string): unknown => {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return null;
+	}
+};
+
+/**
+ * Terminal pane `id` in `zellij action list-panes --json` output; null when it is missing, floating, or the output is not
+ * that JSON. A neighbour is a tiled, shown, selectable pane of the same tab touching the pane's left or right edge.
+ */
+export function zellijPane(json: string, id: number): ZellijPane | null {
+	const all = parseJson(json);
+	if (!Array.isArray(all)) return null;
+	const panes = all.filter(isListed);
+	const own = panes.find(p => !p.is_plugin && p.id === id);
+	if (!own || own.is_floating) return null;
+	const beside = (edge: (p: ZellijListed) => boolean) =>
+		panes.some(
+			p =>
+				p !== own &&
+				p.tab_id === own.tab_id &&
+				!p.is_floating &&
+				!p.is_suppressed &&
+				p.is_selectable !== false &&
+				p.pane_y < own.pane_y + own.pane_rows &&
+				own.pane_y < p.pane_y + p.pane_rows &&
+				edge(p),
+		);
+	const side = beside(p => p.pane_x + p.pane_columns === own.pane_x)
+		? "left"
+		: beside(p => p.pane_x === own.pane_x + own.pane_columns)
+			? "right"
+			: null;
+	return { tab: own.tab_id, columns: own.pane_content_columns, side };
+}
+
+/** Pane-area columns (`viewport_columns`) of tab `tab` in `zellij action list-tabs --json` output, or null. */
+export function zellijTabColumns(json: string, tab: number): number | null {
+	const all = parseJson(json);
+	if (!Array.isArray(all)) return null;
+	for (const t of all) {
+		if (typeof t !== "object" || t === null || !("tab_id" in t) || t.tab_id !== tab) continue;
+		const n = "viewport_columns" in t ? t.viewport_columns : null;
+		return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null;
+	}
+	return null;
+}
+
+/** `zellij action resize` argv moving terminal pane `id`'s `side` border one step: outwards to grow, inwards to shrink. */
+export function zellijResizeArgv(id: number, grow: boolean, side: "left" | "right"): string[] {
+	return ["zellij", "action", "resize", grow ? "increase" : "decrease", side, "--pane-id", `terminal_${id}`];
+}
+
+/**
+ * The Zellij sizer for the pane `ZELLIJ_PANE_ID` names, or null outside Zellij. Zellij resizes in steps and only says
+ * where a pane landed when asked, so a resize is: read the pane, step its border, read it again. Never touches focus.
+ */
+export function zellijSizer(env: Record<string, string | undefined>, run: Host["run"]): PaneSizer | null {
+	const raw = env.ZELLIJ_PANE_ID;
+	if (env.ZELLIJ === undefined || !raw || !/^\d+$/.test(raw)) return null;
+	const id = Number(raw);
+	const ask = async <T>(argv: string[], parse: (stdout: string) => T | null): Promise<T | null> => {
+		const r = await run(argv, { timeoutMs: 3_000 });
+		return r.exitCode === 0 ? parse(r.stdout) : null;
+	};
+	const pane = () => ask(ZELLIJ_LIST_PANES, out => zellijPane(out, id));
+	let step = 0;
+	const sizer: PaneSizer = {
+		async window() {
+			const p = await pane();
+			if (!p?.side) return null;
+			const columns = await ask(ZELLIJ_LIST_TABS, out => zellijTabColumns(out, p.tab));
+			if (columns === null) return null;
+			step = columns * ZELLIJ_STEP;
+			return { columns, step };
+		},
+		async resize(columns) {
+			if (!step && !(await sizer.window())) return null;
+			const p = await pane();
+			if (!p?.side) return null;
+			const n = Math.max(-ZELLIJ_MAX_STEPS, Math.min(ZELLIJ_MAX_STEPS, Math.round((columns - p.columns) / step)));
+			for (let i = 0; i < Math.abs(n); i++) {
+				const r = await run(zellijResizeArgv(id, n > 0, p.side), { timeoutMs: 3_000 });
+				if (r.exitCode === 0) continue;
+				// Nothing moved yet: the request failed. Later steps did move the pane, so say where it is.
+				if (i === 0) return null;
+				break;
+			}
+			const landed = n === 0 ? p : await pane();
+			return landed ? { columns: landed.columns, readBack: true } : null;
+		},
+	};
+	return sizer;
 }
 
 /** Timer primitives, injectable for tests. */

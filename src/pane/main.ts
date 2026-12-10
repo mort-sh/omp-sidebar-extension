@@ -155,7 +155,7 @@ export async function main(argv: string[]): Promise<number> {
 		app = new PaneApp({
 			terminal,
 			transport,
-			// The demo runs with the default settings, auto-sizing included (in tmux).
+			// The demo runs with the default settings, auto-sizing included (in tmux or Zellij, beside another pane).
 			demo:
 				args.demo !== undefined
 					? {
