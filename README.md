@@ -85,9 +85,10 @@ From top to bottom (symbols as in the `glyphs plain` picture):
 - **Column headers.** `Name`, then `Git` over the line and file counts (once there are any) and `Modified` (or `Size`)
   over the right-hand column. Click one to sort by it (see below). `headers off` hides the row.
 - **Rows.** A caret and icon per folder or file, the name, then on the right, in aligned columns, the line counts
-  (`+14 -3`), the folder's change counts (`?:1 M:2`), the date, age or size, and the git mark (`M`, `?`, `D`, ...).
-  Ignored paths are grey with `⊘`. A folder row rolls up the counts of everything below it. When names would get
-  narrower than 10 columns, the right-hand column and then the counts make room.
+  (`+14 -3`), the folder's change counts (`?:1 M:2`), the date, age or size, and the git mark (`M`, `?`, `D` and the
+  other letters of `git status --short`). Ignored paths are grey with `⊘`. A folder row rolls up the counts of
+  everything below it. When names would get narrower than 10 columns, the right-hand column and then the counts make
+  room.
 - **Footer.** `selected: <file>` on the left. On the right, the latest git or `gh` command the agent ran, such as
   `committed a41be09`, for 45 seconds after it finishes.
 
