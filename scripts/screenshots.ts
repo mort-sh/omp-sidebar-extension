@@ -384,6 +384,10 @@ async function treeActivityPlain(): Promise<Grid> {
 	const grid = await capture(shot);
 	expectActivity(grid, false);
 	check(!grid.some(row => row.some(c => isPua(c.ch.codePointAt(0) ?? 0))), "the plain scene draws a Nerd Font icon");
+	// The alt text: triangles, squares and dots instead of icons.
+	once(grid, "▾ ■ src");
+	once(grid, "▸ ■ test");
+	once(grid, "· users.ts");
 	return grid;
 }
 
@@ -407,6 +411,8 @@ async function columnSize(): Promise<Grid> {
 	expectOnRow(grid, "cli.ts", "2.2 K");
 	expectOnRow(grid, "package.json", "712 B");
 	expectOnRow(grid, "node_modules", "41.0 M");
+	expectOnRow(grid, "health.ts", "412 B");
+	expectOnRow(grid, "users.ts", "427 B");
 	return grid;
 }
 
@@ -423,6 +429,18 @@ async function sort(): Promise<Grid> {
 	check(y("src") < y("test") && y("test") < y("node_modules"), "folders are not newest first");
 	check(y("server.ts") < y("config.ts") && y("config.ts") < y("cli.ts"), "src is not newest first");
 	check(y("package.json") < y("README.md") && y("README.md") < y(".gitignore"), "files are not newest first");
+	check(y("routes") < y("server.ts") && y("cli.ts") < y("test"), "folders are not above files");
+	check(y("users.ts") < y("health.ts"), "routes is not newest first");
+	for (const [name, age] of [
+		["users.ts", "8m"],
+		["health.ts", "2d"],
+		["server.ts", "now"],
+		["config.ts", "40m"],
+		["cli.ts", "1d"],
+		["package.json", "5h"],
+		["README.md", "3d"],
+	])
+		expectOnRow(grid, name, ` ${age}`);
 	return grid;
 }
 
@@ -435,9 +453,13 @@ async function search(): Promise<Grid> {
 		await shot.clock.settle();
 	}
 	const grid = await capture(shot);
-	check(locate(grid, "route").length >= 1, "the search query is not shown");
-	expectOnRow(grid, "users.ts", "users.ts");
-	check(locate(grid, "health.ts").length === 1, "the second match, health.ts, is not shown");
+	once(grid, "/ : route");
+	check(once(grid, "src").y < once(grid, "routes").y, "the src and routes folders are not shown");
+	check(locate(grid, "health.ts").length === 1 && locate(grid, "users.ts").length === 1, "a match is missing");
+	check(
+		["server.ts", "config.ts", "cli.ts", "test", "README.md"].every(n => locate(grid, n).length === 0),
+		"a file that does not match route is shown",
+	);
 	return grid;
 }
 
@@ -446,7 +468,8 @@ async function preview(): Promise<Grid> {
 	await clickRow(shot, "src");
 	await clickRow(shot, "server.ts", 2);
 	const grid = await capture(shot);
-	check(locate(grid, "import express").length === 1, "the file text is not shown in the preview");
+	once(grid, "files src/server.ts");
+	expectOnRow(grid, "import express", "1 import express");
 	check(
 		locate(grid, "node_modules").length === 0 && locate(grid, "tsconfig.json").length === 0,
 		"tree rows are still visible",
