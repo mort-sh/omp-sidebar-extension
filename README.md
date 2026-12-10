@@ -31,8 +31,9 @@ activity over a local socket and relays its answers.
 ## Install
 
 Requires omp 19, [Bun](https://bun.sh) 1.3.7 or newer on `PATH` (the pane is a Bun program), and a terminal that can
-place a split pane: Windows Terminal, tmux or Zellij, or any other terminal through a `launch` command (see
-[Settings](#settings)). The omp terminal must be at least 110 columns wide.
+place a split pane: [Windows Terminal](https://github.com/microsoft/terminal), [tmux](https://github.com/tmux/tmux) or
+[Zellij](https://zellij.dev), or any other terminal through a `launch` command (see [Settings](#settings)). The omp
+terminal must be at least 110 columns wide.
 
 ```bash
 git clone https://github.com/mort-sh/omp-sidebar-extension
@@ -236,7 +237,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
 the pane's argv words and `{cwd}` to the session's working directory; without `{command}` the pane words are appended.
-For example, in WezTerm:
+For example, in [WezTerm](https://wezterm.org):
 
 ```text
 /filetree-config launch wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}
