@@ -476,6 +476,9 @@ export class PaneApp {
 			}
 			this.stopFit();
 		}
+		// A sizer that reads no window here (a floating pane, one alone in its tab) leaves no width worth a fraction: the
+		// omp window is not the pane's. Without a sizer (Windows Terminal, a `launch` command) omp's window is the best.
+		if (window === null && this.sizer) return;
 		this.send({ t: "width", columns, of: window?.columns ?? this.ompColumns });
 	}
 

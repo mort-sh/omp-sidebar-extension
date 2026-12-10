@@ -693,6 +693,14 @@ describe("auto-sizing (Zellij)", () => {
 		}
 	});
 
+	test("a resize by hand where Zellij reads no window (pane floated, alone in its tab) saves no width", async () => {
+		const b = await boot(deep(), { columns: 78, autosize: { size: 0.3, window: 157, zellij: { noWindow: true } } });
+		await b.clock.advance(2_000);
+		b.term.resize(60, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([]);
+	});
+
 	test("a fit falling due while a resize by hand is judged waits for the judgement: one width, the user's", async () => {
 		const { b, z } = await zellij({ windowMs: 340 });
 		await clickRow(b, "sub"); // a fit falls due 500 ms from now

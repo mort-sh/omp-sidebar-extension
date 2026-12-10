@@ -124,15 +124,15 @@ const parseJson = (text: string): unknown => {
 };
 
 /**
- * Terminal pane `id` in `zellij action list-panes --json` output; null when it is missing, floating, or the output is not
- * that JSON. A neighbour is a tiled, shown, selectable pane of the same tab touching the pane's left or right edge.
+ * Terminal pane `id` in `zellij action list-panes --json` output; null when it is missing, floating, hidden, or the
+ * output is not that JSON. A neighbour is a tiled, shown, selectable pane of the same tab touching its left or right edge.
  */
 export function zellijPane(json: string, id: number): ZellijPane | null {
 	const all = parseJson(json);
 	if (!Array.isArray(all)) return null;
 	const panes = all.filter(isListed);
 	const own = panes.find(p => !p.is_plugin && p.id === id);
-	if (!own || own.is_floating) return null;
+	if (!own || own.is_floating || own.is_suppressed) return null;
 	const beside = (edge: (p: ZellijListed) => boolean) =>
 		panes.some(
 			p =>

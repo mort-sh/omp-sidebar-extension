@@ -135,6 +135,11 @@ describe("Zellij sizer", () => {
 			'"is_floating":true,"is_suppressed":false,"is_collapsed":false,"title":"Files',
 		);
 		expect(zellijPane(floating, 1)).toBeNull();
+		const hidden = PANES_0461.replace(
+			'"is_suppressed":false,"is_collapsed":false,"title":"Files',
+			'"is_suppressed":true,"is_collapsed":false,"title":"Files',
+		);
+		expect(zellijPane(hidden, 1)).toBeNull();
 		expect(zellijTabColumns(TABS_0461, 0)).toBe(160);
 		expect(zellijTabColumns(TABS_0440, 0)).toBe(160);
 		expect(zellijTabColumns(TABS_0461, 3)).toBeNull();
