@@ -135,10 +135,9 @@ Search narrows the tree to paths that contain what you type, and a file opens in
 </tr>
 </table>
 
-Search narrows the tree to the paths that contain the query, ignoring case, and opens the folders of the first 60
-matches. In a git repository it searches the files git lists (tracked, and untracked ones that are not ignored);
-elsewhere it searches six folder levels deep (three at the root of a disk) and skips `.git`, `node_modules`, `target`,
-`.venv`, `__pycache__`, `dist` and `.next`.
+Search ignores case and opens the folders of the first 60 matches. In a git repository it searches the files git lists
+(tracked, and untracked ones that are not ignored); elsewhere it searches six folder levels deep (three at the root of a
+disk) and skips `.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `dist` and `.next`.
 
 | Input | Effect |
 |---|---|
