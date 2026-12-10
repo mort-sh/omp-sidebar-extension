@@ -94,7 +94,7 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	clock: "how the date column writes the time: 24h (15:40) | 12h (3:40 PM)",
 	ageStyle:
 		"how the age column writes an age: short (now, 12m, 3h, 5d, Oct 9, 2025) | words (just now, 12 minutes ago, yesterday, 2 weeks ago; the date from 90 days on)",
-	long: "loc column: a file with more non-blank lines than this shows its count in red: a number | off (default 500)",
+	long: "loc column: a file with more non-blank lines than this shows its count in red: a whole number | off (0 also turns it off; default 500)",
 	hints: "git-init hint line outside a repo: on | off",
 	headers: "Name / Git / Modified header row above the tree: on | off",
 	collapse: "close folders opened for the agent 10 s after its last touch (also `a`): on | off",

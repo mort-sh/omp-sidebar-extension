@@ -136,10 +136,13 @@ files are below each folder.
 </tr>
 </table>
 
-Both are counted in the background with `find` and `grep`, two folders at a time and only for the rows on screen, and
-skip the folders search skips outside a git repository. Such a folder on screen, such as `node_modules`, counts only
-the files directly in it. `…` marks a count on its way. A count that fails three times (15 seconds each) leaves its row
-blank until a file under it changes or you press `↻`. On Windows both columns stay blank.
+Both are counted in the background with `find` and `grep`, two folders at a time and only for the rows on screen. They
+skip the folders search skips outside a git repository (with the tree rooted at your home folder or a disk root, also
+`Library`, `AppData` and `.Trash`) and stay on the folder's own file system. Such a folder on screen, such as
+`node_modules`, counts only the files directly in it. `…` marks a count on its way. An edit counts again only the file
+and the folders above it; a command the agent runs that writes also counts every known value again. A count that fails
+three times (15 seconds each) leaves its row blank until a file under it changes or you press `↻`. On Windows both
+columns stay blank.
 
 Click a column header, or press `n` (`Name`), `g` (`Git`) or `m` (the right-hand column), to sort the tree by that
 column. The first click sorts descending, marked `▾`: Z to A, most lines changed, newest or largest first. The second
@@ -194,13 +197,15 @@ the full preview says `first <n> lines of <m> characters`. A file over 4,000,000
 
 `z` opens the jump list in place of the tree: the search row reads `/ jump:` and the rows are folders, each with the
 folder it sits in and, under `Last accessed`, when the tree was last rooted there (written like the date or age
-column; the column headers do not sort here). It opens on the 10 folders the tree was rooted at most recently, then
-the best scored. Type fragments in order, zoxide style (the last one must be in the folder's name), and the list ranks
-up to 50 folders from [zoxide](https://github.com/ajeetdsouza/zoxide) (when installed), the folders the tree visited
-(more often and more recently scores higher) and the tree's own folders. Up and Down pick a folder, Enter or a click
-roots the tree there (it then stops following the session's working directory), and Esc closes the list, as does
-leaving the pane for 400 ms. A remembered folder that no longer exists drops out of the list. The visits are kept in
-`sidebar-extension-state.json` beside the settings file, so the list carries over to the next session.
+column; the column headers do not sort here). With nothing typed it shows at most 10 folders: the ones the tree was
+rooted at most recently first, filled up with the best scored. Type fragments in order, zoxide style (the last one must
+be in the folder's name), and the list ranks up to 50 folders from [zoxide](https://github.com/ajeetdsouza/zoxide)
+(when installed), the folders the tree visited (more often and more recently scores higher) and the tree's own folders.
+Up and Down pick a folder, Enter or a click roots the tree there (it then stops following the session's working
+directory), and Esc closes the list, as does leaving the pane for 400 ms. A remembered folder that no longer exists, or
+is now a file, drops out of the list. While the list is open the pane does not resize itself; it fits the tree again
+when the list closes. The visits are kept in `sidebar-extension-state.json` (see [Commands](#commands)), so the list
+carries over to the next session and to other sessions.
 
 | Input | Effect |
 |---|---|
@@ -243,6 +248,8 @@ leaving the pane for 400 ms. A remembered folder that no longer exists drops out
 | `/filetree-config <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so the option applies. |
 
 Keys and enumerated values complete with Tab. Settings are saved in `sidebar-extension.json` in omp's agent directory.
+Beside it, `sidebar-extension-state.json` lists the folders the tree was rooted at, for the `z` list; it is readable by
+you only (mode 600), and panes of several sessions add to it without losing each other's visits.
 
 Without a pane host, `/filetree` says so instead of opening anything. In a terminal narrower than 110 columns it asks
 you to widen it first, and without Bun on `PATH` it says that the pane needs Bun.
@@ -267,7 +274,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `dates` | `year-month-day`, `day-month`, `month-day` | `year-month-day` | How the date column writes a day: `2026-11-04 15:40`, `04-11 15:40` or `11-04 15:40`. |
 | `clock` | `24h`, `12h` | `24h` | How the date column writes the time: `15:40` or `3:40 PM`. |
 | `ageStyle` | `short`, `words` | `short` | How the age column writes an age: `12m`, or `12 minutes ago` and `yesterday` (the exact date and time from 90 days on). |
-| `long` | a number of lines, `off` | `500` | In the `loc` column, a file with more non-blank lines than this shows its count in red; `off` never does. |
+| `long` | a whole number of lines, `off` | `500` | In the `loc` column, a file with more non-blank lines than this shows its count in red; `off` and `0` turn that off. |
 | `hints` | `on`, `off` | `on` | Show the git-init hint outside a repo. |
 | `headers` | `on`, `off` | `on` | Show the `Name` / `Git` / `Modified` column header row. |
 | `collapse` | `on`, `off` | `off` | Close folders that opened for the agent 10 seconds after it last touched them (also `a` and `◷`). |
@@ -333,16 +340,19 @@ or `Σ`. Upstream saves the column through Claude Code's plugin config and keeps
 config refuses; here the pane tells the extension, which saves `sidebar-extension.json` a moment later.
 
 **Line and file counts skip work upstream does.** A folder named like the ones search skips (`node_modules`, `.git` and
-the rest), shown as a row itself, counts only the files directly in it, as its date already does; upstream counts
-everything in it. A folder whose count arrived with its parent's is not scanned again, and the root of a disk is not
-counted at all. A count whose output passes the pane's 8 MB limit is a failed try instead of a short count.
+the rest, and at a home or disk root `Library`, `AppData` and `.Trash`), shown as a row itself, counts only the files
+directly in it, as its date already does; upstream counts everything in it.
+The scans use `find -xdev`, so a mounted volume below a folder is not counted; upstream's cross into it. A folder whose
+count arrived with its parent's is not scanned again, and the root of a disk is not counted at all. A count whose
+output passes the pane's 8 MB limit is a failed try instead of a short count. A count that runs out of time stops
+together with every process it started.
 
 **A `z` jump moves only the tree.** Upstream also moves Claude there with `/cd` (its `jump` setting, `tree and Claude`
 by default); omp 19 gives extensions no command to move the session, so here the jump re-roots the tree as upstream's
 `jump tree` does and there is no `jump` setting. The list's folder icons and `jump` word are violet (`#c678dd`, or a
 dark violet on a light theme) rather than the terminal's own magenta, there is no `jump=` Palette entry, and in a pane
 too narrow for both the `Last accessed` date gives way to the names. The visits live in a file of their own instead
-of Claude Code's plugin state.
+of Claude Code's plugin state, written under a lock so that sessions merge their visits.
 
 **A sort lasts as long as the pane.** Upstream keeps it in the session's saved tree; here a pane restart (including
 the one after `/filetree-config`) returns to name order, as it closes expanded folders. When the tree is scrolled, a
