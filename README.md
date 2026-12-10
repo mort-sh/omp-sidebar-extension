@@ -209,7 +209,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
-| `autosize` | `on`, `off` | `on` | tmux and Zellij (0.44.0 or newer): the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Zellij resizes in steps of 5% of the window, so there the pane lands on the nearest step within those bounds (give or take the column Zellij's own rounding adds). Elsewhere, or in an older Zellij, it does nothing. |
+| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Zellij resizes in steps of 5% of the window, so there the pane grows by whole steps until the tree fits (never past `size`, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
 | `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
@@ -221,7 +221,10 @@ For example, in WezTerm:
 ```
 
 On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
-omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher.
+omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher. In Zellij that
+launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.44.x the automatic open when a session
+starts (and the reopen after `/filetree-config`) fails with omp's message that `--no-focus` needs 0.45.0, while
+`/filetree`, which focuses the pane, opens it, and it auto-sizes there.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">

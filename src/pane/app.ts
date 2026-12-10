@@ -405,9 +405,9 @@ export class PaneApp {
 	 *   user's. A landing that was read back is final, and a withdrawn request lands nowhere: anything else is the user's.
 	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`).
 	 * The pane never asks while a resize is settling or being judged, so a drag is never fought once it is seen. While
-	 * the sizer is still carrying out the pane's request (a Zellij `resize` or `list-panes` takes 25-30 ms on 0.46.1 and
-	 * `list-panes` about 0.3 s on 0.44.0, so a six-step fit runs for about 0.2 s or 0.8 s), a width moving against the
-	 * request or more than a column past where it goes withdraws it (`watchOwn`): the sizer stops stepping, and the
+	 * the sizer is still carrying out the pane's request (a Zellij `resize` or `list-panes` takes 25-35 ms on 0.46.1, and
+	 * `list-panes` 0.2-0.35 s on 0.44.0: a six-step fit runs for about 0.25 s, or 0.5-0.8 s), a width moving against
+	 * the request or more than a column past where it goes withdraws it (`watchOwn`): the sizer stops stepping, and the
 	 * settle is the user's, or the window's when the window changed. The cases it cannot tell apart: in tmux, a drag that
 	 * ends within a second of a request, strictly between the old and the asked width, reads as a clamp; in Zellij, a
 	 * drag in the direction of the pane's own steps that stays within their range before the read-back is taken for the
