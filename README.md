@@ -313,11 +313,12 @@ find). Subagent activity is forwarded into the same tree. A denied or failed cal
 ## Development
 
 ```bash
-bun run verify                   # tsc --noEmit, biome check, bun test
-bun run fix                      # biome check --write
-bun run screenshots              # regenerate docs/images/*.svg
-bun run nerd-glyphs              # re-extract icon outlines after changing a Nerd Font icon in src/
-bun src/pane/main.ts --demo .    # try the pane on a directory
+bun run verify                       # tsc --noEmit, biome check, bun test
+bun run fix                          # biome check --write
+bun run screenshots                  # regenerate docs/images/*.svg
+bun scripts/screenshots.ts --check   # fail when a picture differs from what the pane draws now
+bun run nerd-glyphs                  # re-extract icon outlines after changing a Nerd Font icon in src/
+bun src/pane/main.ts --demo .        # try the pane on a directory
 ```
 
 Manual checks that run the real pieces. `wt-smoke` and `wt-omp-smoke` open real Windows Terminal panes, and
