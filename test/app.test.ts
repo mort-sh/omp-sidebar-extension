@@ -560,6 +560,35 @@ describe("auto-sizing (tmux)", () => {
 		expect(widths(b)).toEqual([60]);
 		expect(b.term.columns).toBe(60);
 	});
+
+	// The pane is resized as it starts (a layout settling, the glue): tmux already reports its new width, 40 columns,
+	// while the program still has 80; the resize reaches the program 30 ms later.
+	const resizedAtStart = async (windowMs?: number) => {
+		const b = await boot(deep(), { columns: 80, autosize: { size: 0.3, window: 200, pane: 40, windowMs } });
+		const sizer = b.sizer as FakeSizer;
+		await b.clock.advance(30);
+		sizer.opts.pane = undefined;
+		b.term.resize(40, 30);
+		await b.clock.advance(2_000);
+		return { b, sizer };
+	};
+
+	test("a start whose window read saw the pane's next width is tried again when that resize settles", async () => {
+		const { b, sizer } = await resizedAtStart();
+		expect(sizer.resizes).toEqual([30]);
+		expect(b.term.columns).toBe(30);
+		expect(widths(b)).toEqual([]);
+		// Reads: at the start, at the settle of that resize (the read every settle of a new width makes), and at the
+		// settle of the pane's own landing.
+		expect(sizer.queries).toBe(3);
+	});
+
+	test("a resize that reaches the program during the first window read is not the user's: fitting goes on", async () => {
+		const { b, sizer } = await resizedAtStart(50);
+		expect(sizer.resizes).toEqual([30]);
+		expect(b.term.columns).toBe(30);
+		expect(widths(b)).toEqual([]);
+	});
 });
 
 describe("auto-sizing (Zellij)", () => {

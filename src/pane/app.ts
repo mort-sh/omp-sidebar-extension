@@ -98,6 +98,8 @@ export class PaneApp {
 	private sizer: PaneSizer | null = null;
 	/** Auto-sizing is on for this pane: the `size` limit from `hello`. Null when off, stopped or impossible. */
 	private fit: { size: number } | null = null;
+	/** Auto-sizing asked for (`hello`) whose start found no window: tried once more on the next settle (`startFit`). */
+	private unstarted: { size: number } | null = null;
 	private windowColumns = 0;
 	/** Columns one resize request moves the pane by: 1 in tmux, 5% of the window in Zellij. */
 	private step = 1;
@@ -471,6 +473,9 @@ export class PaneApp {
 			return;
 		}
 		const window = await this.readWindow();
+		const unstarted = this.unstarted;
+		this.unstarted = null;
+		if (unstarted && window !== null) return this.beginFit(unstarted.size, window);
 		if (this.fit) {
 			if (window !== null && window.columns !== this.windowColumns) {
 				this.useWindow(window);
@@ -535,16 +540,29 @@ export class PaneApp {
 
 	// ---------------------------------------------------------------- auto-sizing (tmux, Zellij)
 
+	/**
+	 * Start auto-sizing from a window read. A multiplexer reports a resize before the program in the pane has seen it, so
+	 * a read that finds no pane as wide as the terminal may have caught the pane being resized as it starts: the start is
+	 * tried once more with the read that the next settle of a new width makes anyway (`judge`), and that settle is not
+	 * the user's. Likewise a resize still settling when fitting starts at the width it brought is not the user's.
+	 */
 	private async startFit(size: number): Promise<void> {
 		const window = await this.readWindow();
-		if (window === null || this.closed) return;
+		if (this.closed) return;
+		if (window === null) this.unstarted = { size };
+		else this.beginFit(size, window);
+	}
+
+	private beginFit(size: number, window: PaneWindow): void {
 		this.fit = { size };
 		this.useWindow(window);
+		this.settledColumns = this.term.columns;
 		this.scheduleFit(0);
 	}
 
 	private stopFit(): void {
 		this.fit = null;
+		this.unstarted = null;
 		this.fitTimer?.cancel();
 		this.fitTimer = null;
 		this.pending?.abort.abort();
