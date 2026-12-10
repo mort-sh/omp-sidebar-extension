@@ -155,7 +155,7 @@ export function setSetting(settings: Settings, key: string, raw: string): Settin
 		return { ok: true, settings: { ...settings, size: clampSize(n) } };
 	}
 	if (k === "open" || k === "edit" || k === "launch")
-		return { ok: true, settings: { ...settings, [k]: k === "edit" ? value : raw.trim() } };
+		return { ok: true, settings: { ...settings, [k]: value === '""' || value === "''" ? "" : value } };
 	const allowed = ENUM_VALUES[k] as readonly string[];
 	if (!allowed.includes(value)) return { ok: false, error: `${k} must be one of: ${allowed.join(" | ")}.` };
 	return { ok: true, settings: { ...settings, [k]: value } };

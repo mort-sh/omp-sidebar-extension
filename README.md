@@ -241,6 +241,9 @@ For example, in WezTerm:
 /filetree-config launch wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}
 ```
 
+`/filetree-config launch ""` (or `''`, or an empty answer when `/filetree-config launch` asks) sets `launch` back to
+`""`; the same works for `open` and `edit`.
+
 On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
 omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher. In Zellij that
 launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.44.x the automatic open when a session
