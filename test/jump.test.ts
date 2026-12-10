@@ -1,0 +1,206 @@
+// The z folder jump list (upstream v0.10.1 hooks/jump.ts, specs.ts, columns.tsx, searchbar.tsx, pane.tsx).
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { frecency, jumpMatch, parseZoxide, rankJump, readVisits, terms, visited } from "../src/jump";
+import { NodeHost, realClock } from "../src/pane/node-host";
+import { boot, frameText } from "./pane-harness";
+import { frameOf, plain } from "./scenes";
+import { makeWorld, mount, start, type World } from "./world";
+
+describe("pure", () => {
+	test("zoxide output, fragments in order with the last one in the folder name, ranking by name tier then score", () => {
+		expect(parseZoxide("  12.5 /home/k/code/app\n 3 /tmp/x y\nbad\n")).toEqual([
+			{ path: "/home/k/code/app", score: 12.5 },
+			{ path: "/tmp/x y", score: 3 },
+		]);
+		expect(terms("  Code  APP ")).toEqual(["code", "app"]);
+		expect(jumpMatch("/home/k/code/app", ["code", "app"])).toBe(true);
+		expect(jumpMatch("/home/k/app/code", ["code", "app"])).toBe(false);
+		expect(jumpMatch("/home/k/app/src", ["app"])).toBe(false);
+		const c = [
+			{ path: "/a/webapp", score: 9 },
+			{ path: "/a/app", score: 1 },
+			{ path: "/b/apple", score: 5 },
+			{ path: "/a/app", score: 3 },
+		];
+		expect(rankJump(c, "app")).toEqual(["/a/app", "/b/apple", "/a/webapp"]);
+		expect(rankJump(c, "app", 1)).toEqual(["/a/app"]);
+	});
+
+	test("frecency weights recent visits more; visits keep the 500 newest; stored visits are checked", () => {
+		const now = 10 * 86_400_000;
+		expect(frecency({ n: 2, at: now - 60_000 }, now)).toBe(8);
+		expect(frecency({ n: 2, at: now - 3 * 3_600_000 }, now)).toBe(4);
+		expect(frecency({ n: 2, at: now - 2 * 86_400_000 }, now)).toBe(1);
+		expect(frecency({ n: 2, at: 0 }, now)).toBe(0.5);
+		let v = {};
+		for (let i = 0; i < 502; i++) v = visited(v, `/d${i}`, i);
+		expect(Object.keys(v)).toHaveLength(500);
+		expect(visited(v, "/d501", 900)["/d501"]).toEqual({ n: 2, at: 900 });
+		expect(readVisits({ "/a": { n: 1, at: 5 }, "/b": { n: "x" }, "/c": null })).toEqual({ "/a": { n: 1, at: 5 } });
+		expect(readVisits([1])).toEqual({});
+	});
+});
+
+const ROOT = "/home/k/proj";
+const world = (over: Partial<World> = {}): World => ({
+	os: "linux",
+	env: { HOME: "/home/k" },
+	cwd: ROOT,
+	top: "",
+	dirs: {
+		[ROOT]: [
+			["api", "dir"],
+			["web", "dir"],
+			["README.md", "file"],
+		],
+		[`${ROOT}/api`]: [["server.ts", "file"]],
+		[`${ROOT}/web`]: [["app.tsx", "file"]],
+		"/home/k/other": [["notes.md", "file"]],
+	},
+	status: "",
+	numstat: "",
+	...over,
+});
+const scene = async (over: Partial<World> = {}) => {
+	const w = makeWorld(world(over));
+	await start(w);
+	const ui = mount(w);
+	await w.clock.settle();
+	return { ...w, ui };
+};
+const names = (s: Awaited<ReturnType<typeof scene>>) => s.ui.tree().rows.rows.map(r => r.left[1]?.t);
+
+describe("the list", () => {
+	test("z opens on recent folders first (not the root), with Last accessed, and takes the search row", async () => {
+		const s = await scene({ state: { visits: { "/home/k/other": { n: 1, at: 1_799_999_000_000 } } } });
+		await s.ui.post({ key: "z" });
+		const v = s.ui.tree();
+		expect(names(s)).toEqual(["other", "api", "web"]);
+		expect(v.search).toMatchObject({ chip: { text: "jump" }, placeholder: "folder name…", value: "" });
+		expect(v.headerRow?.metric?.label).toBe("Last accessed");
+		expect(v.headerRow?.metric?.key).toBe("");
+		expect(v.nav.buttons).toEqual([]);
+		expect(s.host.focuses.at(-1)).toBe("jump");
+		expect(s.ran.some(a => a[0] === "zoxide")).toBe(true);
+	});
+
+	test("typing ranks zoxide style; Up/Down pick; Enter re-roots there and stops following the cwd", async () => {
+		const s = await scene({ zoxide: "40 /home/k/other\n" });
+		await s.ui.post({ key: "z" });
+		await s.ctl.jumpInput("o");
+		// `other` starts with the fragment, the root `proj` only contains it: a typed query may offer the root.
+		expect(names(s)).toEqual(["other", "proj"]);
+		await s.ctl.jumpInput("");
+		await s.ui.post({ key: "down" });
+		expect(s.ui.tree().rows.active).toBe(s.ctl.zjump.rows[1] ?? "none");
+		await s.ctl.jumpInput("web");
+		await s.ui.post({ key: "return" });
+		await s.clock.settle();
+		expect(s.ctl.zjump.on).toBe(false);
+		expect(s.ctl.tree.root).toBe(`${ROOT}/web`);
+		expect(s.ctl.follow).toBe(false);
+		expect(s.host.focuses.at(-1)).toBe("nav-o");
+		expect(Object.keys(s.w.state?.visits as object)).toContain(`${ROOT}/web`);
+	});
+
+	test("no match says so; Esc closes and the tree is back", async () => {
+		const s = await scene();
+		await s.ui.post({ key: "z" });
+		await s.ctl.jumpInput("zzz");
+		expect(s.ui.tree().rows.rows.map(r => r.left[0]?.t)).toEqual(["no matching folder"]);
+		await s.ui.post({ key: "escape" });
+		expect(s.ctl.zjump.on).toBe(false);
+		expect(JSON.stringify(s.ui.tree().rows.rows)).toContain('"t":"api"');
+	});
+
+	test("a remembered folder that is gone is left out and forgotten; jumping to one says it no longer exists", async () => {
+		const gone = "/home/k/deleted";
+		const s = await scene({ state: { visits: { [gone]: { n: 3, at: 1_799_999_000_000 } } } });
+		await s.ui.post({ key: "z" });
+		expect(s.ctl.zjump.rows).not.toContain(gone);
+		expect(Object.keys(s.w.state?.visits as object)).not.toContain(gone);
+		const fresh = await scene({ state: { visits: { [gone]: { n: 1, at: 1 } } } });
+		fresh.ctl.zjump = { on: true, query: "", sel: 0, rows: [gone], when: {} };
+		await fresh.ui.post({ key: "return" });
+		expect(fresh.ran).toContainEqual(["toast", "~/deleted no longer exists"]);
+		expect(fresh.ctl.tree.root).toBe(ROOT);
+	});
+
+	test("a 24-column pane drops the date before names get too narrow, and nothing overflows", async () => {
+		const s = await scene({ state: { visits: { "/home/k/other": { n: 1, at: 1_700_000_000_000 } } } });
+		s.ctl.showAge = false;
+		await s.ui.post({ key: "z" });
+		for (const columns of [24, 60]) {
+			const f = frameOf(s, { columns, rows: 14 }, {}, "none");
+			for (const l of f.lines) expect(Bun.stringWidth(l)).toBe(columns);
+		}
+		expect(plain(frameOf(s, { columns: 24, rows: 14 }, {}, "none").lines)).not.toContain("Last accessed");
+		expect(plain(frameOf(s, { columns: 60, rows: 14 }, {}, "none").lines)).toContain("Last accessed");
+	});
+});
+
+describe("the pane program", () => {
+	test("z, typing and Enter through the terminal; the visit is kept for the next session", async () => {
+		const w = world();
+		const b = await boot(w);
+		b.term.send("z");
+		await b.clock.settle();
+		for (const ch of "we") b.term.send(ch);
+		await b.clock.settle();
+		expect(frameText(b).some(l => l.includes("jump: we"))).toBe(true);
+		b.term.send("\r");
+		await b.clock.settle();
+		expect(b.app.ctl?.tree.root).toBe(`${ROOT}/web`);
+		const next = await boot(w);
+		next.term.send("z");
+		await next.clock.settle();
+		expect(next.app.ctl?.zjump.rows[0]).toBe(`${ROOT}/web`);
+	});
+
+	test("the list closes once the pane has been without focus for 400 ms", async () => {
+		const b = await boot(world());
+		b.term.send("\x1b[I");
+		b.term.send("z");
+		await b.clock.settle();
+		b.term.send("\x1b[O");
+		await b.clock.advance(399);
+		expect(b.app.ctl?.zjump.on).toBe(true);
+		await b.clock.advance(1);
+		expect(b.app.ctl?.zjump.on).toBe(false);
+	});
+
+	test("the real host keeps state in its file, next to other keys", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "ft-state-"));
+		try {
+			const host = new NodeHost(
+				{
+					repaint() {},
+					toast() {},
+					openPane() {},
+					closePane() {},
+					focusPane() {},
+					writeTerminal() {},
+					saveColumn() {},
+				},
+				realClock,
+			);
+			expect(await host.loadState("visits")).toBeUndefined();
+			await host.saveState("visits", { "/a": { n: 1, at: 2 } });
+			expect(await host.loadState("visits")).toEqual({ "/a": { n: 1, at: 2 } });
+			const file = join(dir, "nested", "state.json");
+			host.setStateFile(file);
+			expect(await host.loadState("visits")).toBeUndefined();
+			await Promise.all([
+				host.saveState("visits", { "/b": { n: 1, at: 3 } }),
+				host.saveState("visits", { "/c": 1 }),
+			]);
+			expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ visits: { "/c": 1 } });
+			expect(await host.loadState("visits")).toEqual({ "/c": 1 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

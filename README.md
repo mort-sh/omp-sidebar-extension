@@ -192,6 +192,16 @@ Both previews read at most 90,000 characters of a file and cut lines longer than
 the full preview says `first <n> lines of <m> characters`. A file over 4,000,000 bytes shows
 `<size>, too large to preview`, and a binary file `binary file, <size>`.
 
+`z` opens the jump list in place of the tree: the search row reads `/ jump:` and the rows are folders, each with the
+folder it sits in and, under `Last accessed`, when the tree was last rooted there (written like the date or age
+column; the column headers do not sort here). It opens on the 10 folders the tree was rooted at most recently, then
+the best scored. Type fragments in order, zoxide style (the last one must be in the folder's name), and the list ranks
+up to 50 folders from [zoxide](https://github.com/ajeetdsouza/zoxide) (when installed), the folders the tree visited
+(more often and more recently scores higher) and the tree's own folders. Up and Down pick a folder, Enter or a click
+roots the tree there (it then stops following the session's working directory), and Esc closes the list, as does
+leaving the pane for 400 ms. A remembered folder that no longer exists drops out of the list. The visits are kept in
+`sidebar-extension-state.json` beside the settings file, so the list carries over to the next session.
+
 | Input | Effect |
 |---|---|
 | `j` `k` or arrow keys | Move down and up. |
@@ -205,6 +215,7 @@ the full preview says `first <n> lines of <m> characters`. A file over 4,000,000
 | `e` | Show the exact date and time instead of the age, or the age instead of the date, sizes, lines or file counts. |
 | `n` / `g` / `m` | Sort by name / git changes / the right-hand column: descending, ascending, off. |
 | `p` | Show or hide the split preview of the file under the cursor. |
+| `z` | Open the folder jump list (see above); in it, type to filter, Up and Down to pick, Enter to jump, Esc to close. |
 | `f` / `b` | Page the split preview down / up while it shows. |
 | Ctrl+C | Close the pane. Clicking the `X` in the top row does the same. |
 | Click | Select a file, or toggle a folder. |
@@ -318,14 +329,20 @@ folder, images, video frames and PDF or Office pages are not ported, so on a fol
 
 **The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. A
 settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`
-or `Σ`. There is no z-jump folder list (upstream's "Last accessed" column belongs to that list; no file access times
-are read). Upstream saves the column through Claude Code's plugin config and keeps the old one with a toast when the
+or `Σ`. Upstream saves the column through Claude Code's plugin config and keeps the old one with a toast when the
 config refuses; here the pane tells the extension, which saves `sidebar-extension.json` a moment later.
 
 **Line and file counts skip work upstream does.** A folder named like the ones search skips (`node_modules`, `.git` and
 the rest), shown as a row itself, counts only the files directly in it, as its date already does; upstream counts
 everything in it. A folder whose count arrived with its parent's is not scanned again, and the root of a disk is not
 counted at all. A count whose output passes the pane's 8 MB limit is a failed try instead of a short count.
+
+**A `z` jump moves only the tree.** Upstream also moves Claude there with `/cd` (its `jump` setting, `tree and Claude`
+by default); omp 19 gives extensions no command to move the session, so here the jump re-roots the tree as upstream's
+`jump tree` does and there is no `jump` setting. The list's folder icons and `jump` word are violet (`#c678dd`, or a
+dark violet on a light theme) rather than the terminal's own magenta, there is no `jump=` Palette entry, and in a pane
+too narrow for both the `Last accessed` date gives way to the names. The visits live in a file of their own instead
+of Claude Code's plugin state.
 
 **A sort lasts as long as the pane.** Upstream keeps it in the session's saved tree; here a pane restart (including
 the one after `/filetree-config`) returns to name order, as it closes expanded folders. When the tree is scrolled, a
@@ -418,8 +435,9 @@ facts behind the design, and what is still unverified, are in [docs/omp19-findin
 
 Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, with the
 column header row and its sort, folder dates, auto-collapse and the split preview of v0.8.3, and the date, clock and
-age formats and the lines-of-code and file-count columns of v0.10.1; MIT licensed, Copyright (c) 2026 Kurt Buhler; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is licensed under [MIT](LICENSE).
+age formats, the lines-of-code and file-count columns and the `z` folder jump list of v0.10.1; MIT licensed, Copyright
+(c) 2026 Kurt Buhler; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is licensed under
+[MIT](LICENSE).
 
 <p align="center">
   <a href="https://github.com/mort-sh"><img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Set/0.25x/mort-divider-horizontal-thin@0.25x.png" alt="m0rt.sh" width="150"></a>

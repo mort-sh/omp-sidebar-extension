@@ -5,9 +5,11 @@ import {
 	ADD_COLOR,
 	BRANCH_ROW,
 	DEL_COLOR,
+	JUMP_COLOR,
 	LIGHT_ADD_COLOR,
 	LIGHT_DEL_COLOR,
 	LIGHT_HOVER,
+	LIGHT_JUMP_COLOR,
 	RUNNING_MAX_MS,
 } from "./constants";
 import type { FileTreeController, Previewed } from "./controller";
@@ -102,7 +104,10 @@ export type TreeView = Common & {
 	search: {
 		key: "q";
 		label: "/ ";
-		placeholder: "search";
+		/** Coloured word after the label: `jump` while the z list is open. */
+		chip: { text: string; color: string } | null;
+		/** `search`, or `folder name…` in the z list. */
+		placeholder: string;
 		submitLabel: "jump";
 		value: string;
 		clear: PaneButton | null;
@@ -264,7 +269,8 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		3 + (c.showHeaders ? 1 : 0) + (t.top ? (t.branch ? 1 : 0) : c.showHints ? 1 : 0) + (t.selected || latest ? 1 : 0);
 	// Upstream v0.8.3 split preview: about 45% of the body, at least 6 rows, only while the tree keeps 5 rows plus
 	// the chrome, and only on a file (this port has no treemap for folders).
-	const target = t.split ? c.peekTarget() : "";
+	// The z list takes the tree's place, so the split hides while it is open.
+	const target = t.split && !c.zjump.on ? c.peekTarget() : "";
 	const spare = bodyRows - fixed - 5;
 	const splitRows = target && spare >= 6 ? Math.min(Math.max(6, Math.floor(bodyRows * 0.45)), spare) : 0;
 	c.splitShown = splitRows > 0;
@@ -304,8 +310,9 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	}
 	c.viewport = { from, max };
 	const shown = rows.slice(from, from + room - pinned.length);
-	// Upstream v0.10.1 `layoutOf` (hooks/layout.ts:70-77): only the rows on screen ask for their column's values.
-	const onScreen = [...pinned, ...shown].map(r => r.node);
+	// Upstream v0.10.1 `layoutOf` (hooks/layout.ts:70-77): only the rows on screen ask for their column's values (none
+	// while the z list hides the tree).
+	const onScreen = c.zjump.on ? [] : [...pinned, ...shown].map(r => r.node);
 	const onScreenDirs = onScreen.filter(n => n.kind === "dir").map(n => n.id);
 	if (t.column === "size") c.wantSizes(onScreenDirs.filter(id => !(id in t.dirSizes)));
 	else if (t.column === "files") c.wantCounts(onScreenDirs.filter(id => c.fileCount(id) === undefined));
@@ -523,6 +530,61 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 				}
 			: undefined;
 
+	// Upstream v0.10.1 z list (hooks/specs.ts:19-21, hooks/columns.tsx:50-56): a folder icon, the folder's name and
+	// where it is, and when the tree was last rooted there under "Last accessed"; the headers do not sort.
+	const jumpColor = light ? LIGHT_JUMP_COLOR : JUMP_COLOR;
+	let jumpRows: RowsData | null = null;
+	let jumpHeaders: ColumnHeaders | null = null;
+	if (c.zjump.on) {
+		const j = c.zjump;
+		const whenOf = (dir: string) => whenText(j.when[dir] ?? 0, now, when);
+		const dateW = j.rows.reduce((m, dir) => Math.max(m, [...whenOf(dir)].length), 0);
+		// As in the tree, names keep NAME_MIN columns: in a narrow pane the date gives way.
+		const dated = dateW > 0 && width - 4 - (dateW + 1) - 2 >= NAME_MIN;
+		const all: RowSpec[] = j.rows.length
+			? j.rows.map(dir => ({
+					id: dir,
+					left: clean([
+						{ t: unicode ? "■ " : "\u{e5ff} ", c: jumpColor },
+						{ t: dir.split("/").filter(Boolean).pop() ?? dir, c: theme.fg || undefined },
+						{ t: `  ${c.shortPath(dirname(dir))}`, c: theme.muted },
+					]),
+					right: dated && whenOf(dir) ? [{ t: ` ${whenOf(dir)}`, c: theme.muted }, { t: "  " }] : [],
+				}))
+			: [note("no matching folder")];
+		const top = Math.max(0, Math.min(j.sel - Math.floor(room / 2), all.length - room));
+		const visible = all.slice(top, top + room);
+		const thumb = Math.max(1, Math.round((visible.length * visible.length) / all.length));
+		jumpRows = {
+			rows: visible,
+			active: j.rows[j.sel] ?? "",
+			...rowColors,
+			pointer: c.pointer,
+			...(all.length > room
+				? {
+						bar: {
+							pos: Math.round((top / (all.length - room)) * (visible.length - thumb)),
+							size: thumb,
+							thumb: theme.accent,
+							track: theme.muted,
+						},
+					}
+				: {}),
+		};
+		const plainCell = (label: string): HeaderCell => ({ key: "", label, mark: "", active: false });
+		const accessed = "Last accessed";
+		jumpHeaders = c.showHeaders
+			? {
+					name: plainCell("Name"),
+					git: null,
+					metric: dated ? { ...plainCell(accessed), width: Math.max(dateW + 1, accessed.length + 3) } : null,
+					badge: 2,
+					color: theme.muted,
+					accent: theme.accent,
+				}
+			: null;
+	}
+
 	let split: SplitView | null = null;
 	if (splitRows) {
 		const rowsShown = splitRows - 2;
@@ -621,29 +683,43 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 						color: theme.muted,
 					}
 				: null,
-		search: {
-			key: "q",
-			label: "/ ",
-			placeholder: "search",
-			submitLabel: "jump",
-			value: t.query,
-			clear: t.query ? { key: "clear", label: unicode ? "×" : "\u{f0156}", dim: true } : null,
-		},
+		search: c.zjump.on
+			? {
+					key: "q",
+					label: "/ ",
+					chip: { text: "jump", color: jumpColor },
+					placeholder: "folder name…",
+					submitLabel: "jump",
+					value: c.zjump.query,
+					clear: null,
+				}
+			: {
+					key: "q",
+					label: "/ ",
+					chip: null,
+					placeholder: "search",
+					submitLabel: "jump",
+					value: t.query,
+					clear: t.query ? { key: "clear", label: unicode ? "×" : "\u{f0156}", dim: true } : null,
+				},
 		nav: {
 			gap: 2,
-			buttons: [
-				...navs.map(([k, plain, nerd]) => ({
-					key: `nav-${k}`,
-					hotkey: k,
-					label: unicode ? plain : nerd,
-					dim: true,
-				})),
-				{ key: "nav-o", hotkey: "o", label: unicode ? "open" : "\u{f03cb} open", dim: true, autoFocus: true },
-				{ key: "nav-s", hotkey: "s", label: unicode ? "search" : "\u{f0349} search", dim: true },
-			],
+			// Upstream hides the tree's hotkeys while the z list is open.
+			buttons: c.zjump.on
+				? []
+				: [
+						...navs.map(([k, plain, nerd]) => ({
+							key: `nav-${k}`,
+							hotkey: k,
+							label: unicode ? plain : nerd,
+							dim: true,
+						})),
+						{ key: "nav-o", hotkey: "o", label: unicode ? "open" : "\u{f03cb} open", dim: true, autoFocus: true },
+						{ key: "nav-s", hotkey: "s", label: unicode ? "search" : "\u{f0349} search", dim: true },
+					],
 		},
-		headerRow: columnHeaders,
-		rows: { rows: specs, active: t.cursor, ...rowColors, pointer: c.pointer, ...(bar ? { bar } : {}) },
+		headerRow: c.zjump.on ? jumpHeaders : columnHeaders,
+		rows: jumpRows ?? { rows: specs, active: t.cursor, ...rowColors, pointer: c.pointer, ...(bar ? { bar } : {}) },
 		split,
 		want: Math.max(
 			24,

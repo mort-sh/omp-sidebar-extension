@@ -10,7 +10,8 @@ import type { Options } from "./host";
 export type OmpMessage =
 	/**
 	 * First message. `options.nerdHint` tells the pane the host already uses a Nerd Font. `autosize` (absent = off): the
-	 * pane fits its width to the tree, at most `size` of the window, where it can resize itself (tmux).
+	 * pane fits its width to the tree, at most `size` of the window, where it can resize itself (tmux). `stateFile`
+	 * (absent = kept in memory): the JSON file the pane keeps its state in across sessions (the z list's visits).
 	 */
 	| {
 			t: "hello";
@@ -20,6 +21,7 @@ export type OmpMessage =
 			light: boolean;
 			columns: number;
 			autosize?: { size: number };
+			stateFile?: string;
 	  }
 	/** A tool is about to run (`cwd` is omp's current directory). */
 	| { t: "toolStart"; call: ToolCall; cwd: string }

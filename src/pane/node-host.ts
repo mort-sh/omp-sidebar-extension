@@ -1,6 +1,6 @@
 // The real `Host` on Bun/Node for the standalone pane program.
 import { watch as fsWatch } from "node:fs";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { FocusKey, Host, HostEntry, HostStat, Options, RunResult, Timer } from "../host";
 
@@ -26,6 +26,8 @@ export interface PaneHost extends Host {
 	setCwd(cwd: string): void;
 	setLight(light: boolean): void;
 	setSessionId(id: string): void;
+	/** Where `saveState` keeps state across sessions (`hello.stateFile`); undefined keeps it in memory. */
+	setStateFile(file: string | undefined): void;
 }
 
 /** The window a pane sits in, as a `PaneSizer` reads it. */
@@ -309,6 +311,11 @@ export class NodeHost implements PaneHost {
 	private disposed = false;
 	/** Output cap per stream; lowered by tests. */
 	outputCap = OUTPUT_CAP;
+	private stateFile: string | undefined;
+	/** State without a file (the demo pane, or a `hello` without `stateFile`). */
+	private memory: Record<string, unknown> = {};
+	/** Saves run one after another, so two never write the same temp file at once. */
+	private saving: Promise<void> = Promise.resolve();
 
 	constructor(
 		private hooks: HostHooks,
@@ -329,6 +336,45 @@ export class NodeHost implements PaneHost {
 	}
 	setSessionId(id: string): void {
 		this.sessionValue = id;
+	}
+	setStateFile(file: string | undefined): void {
+		this.stateFile = file;
+	}
+
+	/** The state file's object; {} when it is missing or not a JSON object. */
+	private async readState(file: string): Promise<Record<string, unknown>> {
+		try {
+			const value: unknown = JSON.parse(await readFile(file, "utf8"));
+			return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+		} catch {
+			return {};
+		}
+	}
+
+	async loadState(key: "visits"): Promise<unknown> {
+		return this.stateFile ? (await this.readState(this.stateFile))[key] : this.memory[key];
+	}
+
+	/**
+	 * Read the file, change one key, write a temp file and rename it over the file: the file's other keys survive, and a
+	 * crash never leaves half a file.
+	 */
+	saveState(key: "visits", value: unknown): Promise<void> {
+		const file = this.stateFile;
+		if (!file) {
+			this.memory[key] = value;
+			return Promise.resolve();
+		}
+		const write = async () => {
+			const all = { ...(await this.readState(file)), [key]: value };
+			await mkdir(dirname(file), { recursive: true });
+			const tmp = `${file}.${process.pid}.tmp`;
+			await writeFile(tmp, `${JSON.stringify(all, null, "\t")}\n`, "utf8");
+			await rename(tmp, file);
+		};
+		const done = this.saving.then(write);
+		this.saving = done.catch(() => {});
+		return done;
 	}
 
 	/** Stop scheduling repaints. */

@@ -43,6 +43,10 @@ export type World = {
 	countThrows?: number;
 	/** Milliseconds each successive line or file count scan takes. */
 	countDelays?: number[];
+	/** The host's saved state (`loadState` / `saveState`); worlds that share this object share it across sessions. */
+	state?: Record<string, unknown>;
+	/** `zoxide query --list --score` output; absent = zoxide is not installed (the run throws). */
+	zoxide?: string;
 };
 
 export type Ran = string[][];
@@ -202,6 +206,10 @@ export class TestHost implements Host {
 			return ok(w.du?.[argv.at(-1) ?? ""] ?? "");
 		}
 		if (argv[0] === "uname") return ok(w.os === "darwin" ? "Darwin\n" : "Linux\n");
+		if (argv[0] === "zoxide") {
+			if (w.zoxide === undefined) throw new Error("spawn zoxide ENOENT");
+			return ok(w.zoxide);
+		}
 		if (argv[0] === "sh" && argv[2] === NEWEST_SH) {
 			if (w.newestExit)
 				return { exitCode: w.newestExit, stdout: "", stderr: "find failed", isStdoutTruncated: false };
@@ -332,6 +340,13 @@ export class TestHost implements Host {
 	}
 	async focusPane(key: FocusKey): Promise<void> {
 		this.focuses.push(key);
+	}
+	async loadState(key: "visits"): Promise<unknown> {
+		return this.w.state?.[key];
+	}
+	async saveState(key: "visits", value: unknown): Promise<void> {
+		this.w.state ??= {};
+		this.w.state[key] = value;
 	}
 	saveColumn(column: Options["column"]): void {
 		this.savedColumns.push(column);

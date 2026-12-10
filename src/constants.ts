@@ -42,6 +42,18 @@ export const NEWEST_SH =
 export const AGE_TICK_MS = 60_000;
 /** Upstream v0.10.1 `COLUMNS` (hooks/buttons.ts:39): the right column values, in the order the header button cycles them. */
 export const COLUMNS = ["date", "age", "size", "loc", "files"] as const;
+/** Upstream v0.10.1 hooks/jump.ts: zoxide's list is asked at most this often, and may take this long. */
+export const ZOXIDE_TTL_MS = 10_000;
+export const ZOXIDE_TIMEOUT_MS = 3_000;
+/** The z list takes folders from the search index until it has this many. */
+export const JUMP_INDEX_LIMIT = 4_000;
+/** The z list opens on this many recent folders. */
+export const JUMP_RECENT = 10;
+/** Upstream v0.10.1 hooks/pane.tsx `JUMP_BLUR_MS`: the z list closes this long after the pane loses the focus. */
+export const JUMP_BLUR_MS = 400;
+/** The z list's folder icons and `jump` chip (upstream: the terminal's magenta, `ansi256(5)`). */
+export const JUMP_COLOR = "#c678dd";
+export const LIGHT_JUMP_COLOR = "#6b21a8";
 export const PREVIEW_CHARS = 90_000;
 export const PREVIEW_LINE = 2_000;
 /** Upstream's `/filetree` needs at least this many terminal columns. */

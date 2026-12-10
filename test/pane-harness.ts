@@ -115,6 +115,7 @@ export class PaneTestHost extends TestHost implements PaneHost {
 		this.light = light;
 	}
 	setSessionId(): void {}
+	setStateFile(): void {}
 	override invalidate(): void {
 		if (this.queued) return;
 		this.queued = true;

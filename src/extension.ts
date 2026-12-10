@@ -367,6 +367,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			light: !ctx.ui.theme.dark,
 			columns: deps.columns(),
 			...(fits ? { autosize: { size: settings.size } } : {}),
+			// The z list's visits, beside the settings file.
+			stateFile: path.join(path.dirname(deps.settingsFile), "sidebar-extension-state.json"),
 		});
 		const launched = await launch(ctx, settings, bridge, focus);
 		if (!launched.ok) {

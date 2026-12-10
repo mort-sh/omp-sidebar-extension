@@ -11,6 +11,8 @@ import {
 	FLASH_MS,
 	FONT_SCRIPT,
 	HOME_PRUNE,
+	JUMP_INDEX_LIMIT,
+	JUMP_RECENT,
 	MIN_COLUMNS,
 	NARROW_TEXT,
 	NEWEST_SH,
@@ -26,8 +28,11 @@ import {
 	THEME_FILE,
 	THEME_POLL_MS,
 	TIME_TRIES,
+	ZOXIDE_TIMEOUT_MS,
+	ZOXIDE_TTL_MS,
 } from "./constants";
 import type { Host, Options, RunResult, Timer } from "./host";
+import { type Candidate, frecency, parseZoxide, rankJump, readVisits, recentJump, type Visit, visited } from "./jump";
 import { countArgv, counted, countFiles, locArgv, longFile, parseLoc, sumDirs } from "./loc";
 import { LINUX_LAUNCH, openCommand, openWithCommand, tmuxOpenCommand } from "./open";
 import { dirname, inside, isAbsolute, join, posix, relative, resolve, useDrives } from "./paths";
@@ -281,6 +286,24 @@ export class FileTreeController {
 	private metricEpoch = 0;
 	/** The last {@link rows} result, the tree it came from and the metric epoch it saw. */
 	private rowMemo: { t: FileTree; epoch: number; rows: Row[] } | null = null;
+	/**
+	 * Upstream v0.10.1 `zjump`: the `z` folder list is open, its typed query, the selected row, the folders it shows and
+	 * when the tree was last rooted at each (view-facing).
+	 */
+	zjump: { on: boolean; query: string; sel: number; rows: string[]; when: Record<string, number> } = {
+		on: false,
+		query: "",
+		sel: 0,
+		rows: [],
+		when: {},
+	};
+	/** Bumped by every list refresh and close: a refresh that finds it bumped since it started drops its result. */
+	private jumpSeq = 0;
+	/** Whether a remembered folder exists, asked once per opening of the list (upstream `jumpExists`). */
+	private jumpExists = new Map<string, boolean>();
+	private zoxideCache: { at: number; rows: Candidate[] } | null = null;
+	/** The visits as last loaded or saved (upstream `visitsCache`). */
+	private visitsCache: Record<string, Visit> | null = null;
 
 	constructor(
 		readonly host: Host,
@@ -669,6 +692,8 @@ export class FileTreeController {
 	/** Replace the tree by an empty one rooted at `root` (keeps the hidden and size toggles) and load it. */
 	async reset(root: string, focus = false): Promise<void> {
 		const prev = this.tree;
+		// Upstream `reset`: every root the tree shows is a visit the z list remembers.
+		if (root) void this.recordVisit(root);
 		this.generation += 1;
 		this.blink?.cancel();
 		this.blink = null;
@@ -1972,6 +1997,7 @@ export class FileTreeController {
 			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : toggle(cur));
 		else if (key === "a") await this.pressHeader("autocollapse");
 		else if (key === "e") this.setColumn(this.column === "age" ? "date" : "age");
+		else if (key === "z") this.jumpOpen();
 		else if (key === "n") this.sortBy("name");
 		else if (key === "g") this.sortBy("git");
 		else if (key === "m") this.sortBy("metric");
@@ -2255,8 +2281,161 @@ export class FileTreeController {
 		else if (id === "sort-metric") this.sortBy("metric");
 	}
 
-	/** Rows message `{press: id, ctrl, shift}` (click on a row). */
+	// ---------------------------------------------------------------- z jump list (upstream v0.10.1 hooks/jump.ts)
+
+	/** Upstream `zoxideRows`: zoxide's folders and scores, asked at most every 10 s; none when zoxide is missing. */
+	private async zoxideRows(): Promise<Candidate[]> {
+		const now = this.host.now();
+		if (this.zoxideCache && now - this.zoxideCache.at < ZOXIDE_TTL_MS) return this.zoxideCache.rows;
+		let rows: Candidate[] = [];
+		try {
+			const run = await this.host.run(["zoxide", "query", "--list", "--score"], { timeoutMs: ZOXIDE_TIMEOUT_MS });
+			if (run.exitCode === 0)
+				rows = parseZoxide(run.stdout).map(c => ({
+					path: posix(c.path).replace(/([^:])\/+$/, "$1"),
+					score: c.score,
+				}));
+		} catch {}
+		this.zoxideCache = { at: now, rows };
+		return rows;
+	}
+
+	private async visits(): Promise<Record<string, Visit>> {
+		this.visitsCache ??= readVisits(await this.host.loadState("visits").catch(() => undefined));
+		return this.visitsCache;
+	}
+
+	/** Upstream `recordVisit`: one more visit to `dir`, saved for later sessions. */
+	private async recordVisit(dir: string): Promise<void> {
+		this.visitsCache = visited(await this.visits(), dir, this.host.now());
+		await this.host.saveState("visits", this.visitsCache).catch(() => undefined);
+	}
+
+	/** Upstream `forgetVisits`: drop folders that no longer exist from the saved visits. */
+	private async forgetVisits(dirs: string[]): Promise<void> {
+		const gone = new Set(dirs);
+		this.visitsCache = Object.fromEntries(Object.entries(await this.visits()).filter(([d]) => !gone.has(posix(d))));
+		await this.host.saveState("visits", this.visitsCache).catch(() => undefined);
+	}
+
+	/**
+	 * Upstream `jumpRefresh`: rebuild the list for the query. Candidates are zoxide's folders, the visited folders (by
+	 * frecency) and the tree's own folders (listed ones, then the folders of the search index, up to 4,000). With no
+	 * query the list is the 10 most recently visited folders, then the best scored; with one, up to 50 matches ranked
+	 * zoxide style. A visited folder that no longer exists is left out and forgotten; the root is never offered.
+	 */
+	private async jumpRefresh(): Promise<void> {
+		const mine = ++this.jumpSeq;
+		const live = () => mine === this.jumpSeq && this.zjump.on;
+		const t = this.tree;
+		const now = this.host.now();
+		const [zox, seen, index] = await Promise.all([this.zoxideRows(), this.visits(), this.indexPaths(t)]);
+		if (!live()) return;
+		const cands: Candidate[] = [...zox];
+		for (const [path, v] of Object.entries(seen)) cands.push({ path: posix(path), score: frecency(v, now) });
+		const dirs = new Set<string>([t.root]);
+		for (const n of t.nodes) if (n.kind === "dir") dirs.add(n.id);
+		for (const p of index) {
+			if (dirs.size >= JUMP_INDEX_LIMIT) break;
+			for (let d = dirname(p); d.length > t.root.length && !dirs.has(d); d = dirname(d)) dirs.add(d);
+		}
+		for (const d of dirs) cands.push({ path: d, score: 0 });
+		const query = this.zjump.query;
+		const typed = query.trim() !== "";
+		const recent = typed
+			? []
+			: recentJump(seen)
+					.map(posix)
+					.filter(p => p !== t.root)
+					.slice(0, JUMP_RECENT * 2);
+		const ranked = typed
+			? rankJump(cands, query)
+			: [...new Set([...recent, ...rankJump(cands, "").filter(p => p !== t.root)])];
+		const remembered = new Set(Object.keys(seen).map(posix));
+		const there = await Promise.all(
+			ranked.map(async p => {
+				if (dirs.has(p) || !remembered.has(p)) return true;
+				const known = this.jumpExists.get(p);
+				if (known !== undefined) return known;
+				const exists = await this.exists(p);
+				this.jumpExists.set(p, exists);
+				return exists;
+			}),
+		);
+		if (!live()) return;
+		const gone = ranked.filter((_, k) => !there[k]);
+		if (gone.length) await this.forgetVisits(gone);
+		if (!live()) return;
+		this.zjump.rows = ranked.filter((_, k) => there[k]).slice(0, typed ? undefined : JUMP_RECENT);
+		this.zjump.when = Object.fromEntries(Object.entries(seen).map(([p, v]) => [posix(p), v.at]));
+		this.zjump.sel = Math.min(this.zjump.sel, Math.max(0, this.zjump.rows.length - 1));
+		this.host.invalidate();
+	}
+
+	/** Upstream `jumpOpen` (`z`): open the list on the recent folders and move the keyboard to its input. */
+	jumpOpen(): void {
+		this.zjump = { ...this.zjump, on: true, query: "", sel: 0, rows: [] };
+		this.jumpExists.clear();
+		void this.jumpRefresh();
+		void this.host.focusPane("jump");
+		this.host.invalidate();
+	}
+
+	/** Upstream `jumpInput`: the typed query changed; the list ranks again from its first row. */
+	async jumpInput(value: string): Promise<void> {
+		if (!this.zjump.on) return;
+		this.zjump.query = value;
+		this.zjump.sel = 0;
+		this.host.invalidate();
+		await this.jumpRefresh();
+	}
+
+	/** Upstream `jumpClose`: close the list (and give the keyboard back to the tree with `refocus`). */
+	jumpClose(refocus = false): void {
+		if (!this.zjump.on) return;
+		this.zjump = { ...this.zjump, on: false, query: "", sel: 0, rows: [] };
+		this.jumpSeq += 1;
+		this.host.invalidate();
+		if (refocus) void this.host.focusPane("nav-o");
+	}
+
+	/**
+	 * Upstream `jumpTo`: root the tree at `dir` (it stops following the cwd, as after a double-clicked folder). A folder
+	 * that is gone is forgotten, said in a toast, and the list refreshes without it. Host difference: omp's session stays
+	 * where it is (upstream also moves Claude with `/cd`; omp 19 gives extensions no command to move the session).
+	 */
+	private async jumpTo(dir: string): Promise<void> {
+		if (!(await this.exists(dir))) {
+			await this.forgetVisits([dir]);
+			this.host.toast(`${this.shortPath(dir)} no longer exists`);
+			void this.jumpRefresh();
+			return;
+		}
+		this.jumpClose(true);
+		this.follow = false;
+		await this.reset(dir);
+	}
+
+	/** Upstream `jumpKey` for the keys that are not typing: Esc closes, Enter jumps, Up and Down pick a row. */
+	async jumpKey(key: "escape" | "return" | "up" | "down"): Promise<void> {
+		const j = this.zjump;
+		if (!j.on) return;
+		if (key === "escape") this.jumpClose(true);
+		else if (key === "return") {
+			const dir = j.rows[j.sel];
+			if (dir) await this.jumpTo(dir);
+		} else {
+			j.sel = Math.max(0, Math.min(j.rows.length - 1, j.sel + (key === "up" ? -1 : 1)));
+			this.host.invalidate();
+		}
+	}
+
+	/** Rows message `{press: id, ctrl, shift}` (click on a row; in the z list, on a folder to jump to). */
 	async rowsPress(id: string, mods: { ctrl?: boolean; shift?: boolean } = {}): Promise<void> {
+		if (this.zjump.on) {
+			if (this.zjump.rows.includes(id)) await this.jumpTo(id);
+			return;
+		}
 		void this.sync();
 		const t = this.tree;
 		const n = t.nodes.find(x => x.id === id);
@@ -2286,8 +2465,15 @@ export class FileTreeController {
 		void this.sync();
 	}
 
-	/** Rows message `{key, ctrl, shift}`: a key while the rows (or preview) have focus. Ctrl is ignored. */
+	/**
+	 * Rows message `{key, ctrl, shift}`: a key while the rows (or preview) have focus. Ctrl is ignored. While the z list
+	 * is open its keys go to it (upstream `navigate`); typing reaches it through {@link jumpInput}.
+	 */
 	async rowsKey(key: string, mods: { ctrl?: boolean; shift?: boolean } = {}): Promise<void> {
+		if (this.zjump.on) {
+			if (key === "escape" || key === "return" || key === "up" || key === "down") await this.jumpKey(key);
+			return;
+		}
 		void this.sync();
 		const t = this.tree;
 		if (t.preview) {
@@ -2315,6 +2501,7 @@ export class FileTreeController {
 	/** Mouse wheel over the pane (`ui.scroll`); at least 3 rows per event. `overSplit`: the pointer is on the split. */
 	async scroll(by: number, overSplit = false): Promise<void> {
 		const t = this.tree;
+		if (this.zjump.on) return;
 		const step = Math.sign(by) * Math.max(3, Math.abs(by));
 		if (t.preview) {
 			await this.scrollPreview(step);

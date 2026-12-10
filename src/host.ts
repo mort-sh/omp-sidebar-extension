@@ -33,8 +33,8 @@ export interface Timer {
 	cancel(): void;
 }
 
-/** Keys of the elements the controller may ask the host to focus inside the pane. */
-export type FocusKey = "nav-o" | "q" | "edit" | "back";
+/** Keys of the elements the controller may ask the host to focus inside the pane (`jump`: the z list's input). */
+export type FocusKey = "nav-o" | "q" | "edit" | "back" | "jump";
 
 /** Everything the controller needs from the outside world. All paths are the host's native paths. */
 export interface Host {
@@ -81,6 +81,13 @@ export interface Host {
 	 * as the default for later sessions.
 	 */
 	saveColumn(column: Options["column"]): void;
+	/**
+	 * Upstream `$.state`: plugin state that outlives the pane and the session (`visits`: the z list's folder visits).
+	 * Resolves undefined when nothing was saved or it cannot be read.
+	 */
+	loadState(key: "visits"): Promise<unknown>;
+	/** Save plugin state under `key`; rejects when it cannot be written. */
+	saveState(key: "visits", value: unknown): Promise<void>;
 }
 
 /** The upstream `userConfig` options this port carries (plugin.json), same allowed values and defaults except `column`. */
