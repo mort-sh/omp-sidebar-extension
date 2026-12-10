@@ -2,7 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_OPTIONS } from "../src/host";
 import { ENTER } from "../src/pane/app";
 import { stripSgr } from "../src/pane/render";
-import { type Booted, boot, frameText, mouse, rowWith, type SizerOpts, type ZellijOpts } from "./pane-harness";
+import {
+	type Booted,
+	boot,
+	type FakeSizer,
+	type FakeZellijSizer,
+	frameText,
+	mouse,
+	rowWith,
+	type SizerOpts,
+	type ZellijOpts,
+} from "./pane-harness";
 import { NERD, type World } from "./world";
 
 const root = "/w/proj";
@@ -819,6 +829,37 @@ describe("auto-sizing (Zellij)", () => {
 		expect(widths(b)).toEqual([]);
 		expect(z.requests.length).toBe(2);
 		expect(b.term.columns).toBe(32);
+	});
+});
+
+describe("auto-sizing (nested multiplexers)", () => {
+	test("a Zellij pane inside tmux sizes its own Zellij pane, never the tmux pane that holds all of Zellij", async () => {
+		const b = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { skew: 0.6 }, stale: "tmux" },
+		});
+		await b.clock.advance(2_000);
+		expect((b.stale as FakeSizer).resizes).toEqual([]);
+		expect(b.zellij?.requests).toEqual([31]);
+		expect(b.term.columns).toBe(32);
+	});
+
+	test("a tmux pane inside Zellij sizes its own tmux pane, never the Zellij pane that holds all of tmux", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.2, window: 200, stale: "zellij" } });
+		await b.clock.advance(2_000);
+		expect((b.stale as FakeZellijSizer).requests).toEqual([]);
+		expect(b.sizer?.resizes).toEqual([30]);
+		expect(b.term.columns).toBe(30);
+	});
+
+	test("variables that name another pane (inherited, stale) never resize anything, and no width is saved", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200, pane: 120 } });
+		await b.clock.advance(2_000);
+		expect(b.sizer?.resizes).toEqual([]);
+		expect(b.term.columns).toBe(48);
+		b.term.resize(60, 30);
+		await b.clock.advance(1_500);
+		expect(widths(b)).toEqual([]);
 	});
 });
 

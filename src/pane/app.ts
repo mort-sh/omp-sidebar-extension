@@ -7,7 +7,7 @@ import { TICK_MS } from "../rows";
 import { view as makeView, type PaneView } from "../view";
 import { type Fitted, fitGoal, fittedAfter } from "./fit";
 import { type InputEvent, InputParser, type KeyEvent, type MouseEvent } from "./input";
-import { type HostHooks, NodeHost, type PaneHost, type PaneSizer, type PaneWindow, paneSizer } from "./node-host";
+import { type HostHooks, NodeHost, type PaneHost, type PaneSizer, type PaneWindow, paneSizers } from "./node-host";
 import { defaultUi, detectColor, type Frame, hasShimmer, type PaneUi, renderPane } from "./render";
 
 /** The terminal the pane draws on. */
@@ -46,8 +46,8 @@ export interface AppOptions {
 	/** Quiet time after the last resize before `{t:"width"}` is sent (ms). */
 	resizeMs?: number;
 	env?: Record<string, string | undefined>;
-	/** Build the pane resizer; default: the tmux or Zellij one from `env` (null elsewhere). Tests pass a fake. */
-	makeSizer?: (host: PaneHost) => PaneSizer | null;
+	/** Build the pane resizers that may be this pane's; default: from the tmux and Zellij variables in `env`. */
+	makeSizers?: (host: PaneHost) => PaneSizer[];
 }
 
 /** Alternate screen, hidden cursor, SGR mouse with any-motion, bracketed paste, focus reporting. */
@@ -93,8 +93,9 @@ export class PaneApp {
 	private readonly transport: Transport | null;
 	private readonly opts: AppOptions;
 	private painting = false;
-	/** Resizes this pane (tmux, Zellij), or null where nothing can. */
-	private readonly sizer: PaneSizer | null;
+	/** Sizers whose variables the pane has; `sizer` is the one whose pane holds it, once a window read found it. */
+	private readonly sizers: PaneSizer[];
+	private sizer: PaneSizer | null = null;
 	/** Auto-sizing is on for this pane: the `size` limit from `hello`. Null when off, stopped or impossible. */
 	private fit: { size: number } | null = null;
 	private windowColumns = 0;
@@ -144,10 +145,9 @@ export class PaneApp {
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
 		const host = this.host;
-		this.sizer =
-			opts.makeSizer === undefined
-				? paneSizer(opts.env ?? process.env, (argv, init) => host.run(argv, init))
-				: opts.makeSizer(host);
+		this.sizers = opts.makeSizers
+			? opts.makeSizers(host)
+			: paneSizers(opts.env ?? process.env, (argv, init) => host.run(argv, init));
 	}
 
 	/** Enter the alternate screen, start listening and (demo) load the directory. */
@@ -476,9 +476,10 @@ export class PaneApp {
 			}
 			this.stopFit();
 		}
-		// A sizer that reads no window here (a floating pane, one alone in its tab) leaves no width worth a fraction: the
-		// omp window is not the pane's. Without a sizer (Windows Terminal, a `launch` command) omp's window is the best.
-		if (window === null && this.sizer) return;
+		// A sizer that reads no window here (a floating pane, one alone in its tab, variables that name another pane)
+		// leaves no width worth a fraction: omp's window is not the pane's. Without a sizer (Windows Terminal, a `launch`
+		// command) omp's window is the best there is.
+		if (window === null && this.sizers.length > 0) return;
 		this.send({ t: "width", columns, of: window?.columns ?? this.ompColumns });
 	}
 
@@ -491,8 +492,20 @@ export class PaneApp {
 		this.scheduleFit(0);
 	}
 
-	private readWindow(): Promise<PaneWindow | null> {
-		return this.sizer ? this.sizer.window().catch(() => null) : Promise.resolve(null);
+	/**
+	 * The window, from the sizer whose pane holds this program: found on the first read, as the first one whose pane is
+	 * exactly as wide as the terminal. Variables inherited from a pane around or inside this one (Zellij in tmux, tmux in
+	 * Zellij, a stale `TMUX_PANE`) name a pane of another width, and that sizer is never used.
+	 */
+	private async readWindow(): Promise<PaneWindow | null> {
+		if (this.sizer) return this.sizer.window().catch(() => null);
+		for (const sizer of this.sizers) {
+			const window = await sizer.window().catch(() => null);
+			if (window?.pane !== this.term.columns) continue;
+			this.sizer = sizer;
+			return window;
+		}
+		return null;
 	}
 
 	/** Fit against a newly read window; a clamp and the decisions made belonged to the old one. */

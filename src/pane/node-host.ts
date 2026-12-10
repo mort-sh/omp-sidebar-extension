@@ -32,6 +32,11 @@ export interface PaneWindow {
 	columns: number;
 	/** Columns one resize request moves the pane by: 1 where any width can be asked (tmux), 5% of the window (Zellij). */
 	step: number;
+	/**
+	 * Columns of the pane the sizer's variables name, as the multiplexer reports them. Equal to the terminal's only when
+	 * that pane holds this program: variables inherited from a pane around (or inside) it name another one.
+	 */
+	pane: number;
 }
 
 /** Where a resize request leaves the pane. */
@@ -54,9 +59,13 @@ export interface PaneSizer {
 	resize(columns: number, signal?: AbortSignal): Promise<PaneLanding | null>;
 }
 
-/** The sizer for the multiplexer the pane runs in (tmux first, like the glue's host detection), or null. */
-export function paneSizer(env: Record<string, string | undefined>, run: Host["run"]): PaneSizer | null {
-	return tmuxSizer(env, run) ?? zellijSizer(env, run);
+/**
+ * Sizers for the multiplexers whose variables the pane has, tmux first like the glue's host detection. Zellij hands its
+ * client's `TMUX`/`TMUX_PANE` to its panes (seen on 0.44.0), and a tmux started in a Zellij pane can pass `ZELLIJ*` on:
+ * with both, the pane uses the one whose pane is as wide as its terminal (`PaneWindow.pane`).
+ */
+export function paneSizers(env: Record<string, string | undefined>, run: Host["run"]): PaneSizer[] {
+	return [tmuxSizer(env, run), zellijSizer(env, run)].filter((s): s is PaneSizer => s !== null);
 }
 
 /** The tmux sizer for the pane `TMUX_PANE` names, or null outside tmux. One `tmux` call per question. */
@@ -65,9 +74,12 @@ export function tmuxSizer(env: Record<string, string | undefined>, run: Host["ru
 	if (!env.TMUX || !pane) return null;
 	return {
 		async window() {
-			const r = await run(["tmux", "display-message", "-p", "-t", pane, "#{window_width}"], { timeoutMs: 3_000 });
-			const n = Number(r.stdout.trim());
-			return r.exitCode === 0 && Number.isInteger(n) && n > 0 ? { columns: n, step: 1 } : null;
+			const r = await run(["tmux", "display-message", "-p", "-t", pane, "#{window_width} #{pane_width}"], {
+				timeoutMs: 3_000,
+			});
+			const [columns, width] = r.stdout.trim().split(" ").map(Number);
+			const ok = (n: number | undefined): n is number => Number.isInteger(n) && (n ?? 0) > 0;
+			return r.exitCode === 0 && ok(columns) && ok(width) ? { columns, step: 1, pane: width } : null;
 		},
 		async resize(columns) {
 			const r = await run(["tmux", "resize-pane", "-t", pane, "-x", String(columns)], { timeoutMs: 3_000 });
@@ -191,7 +203,7 @@ export function zellijSizer(env: Record<string, string | undefined>, run: Host["
 			const columns = await ask(ZELLIJ_LIST_TABS, out => zellijTabColumns(out, p.tab));
 			if (columns === null) return null;
 			step = columns * ZELLIJ_STEP;
-			return { columns, step };
+			return { columns, step, pane: p.columns };
 		},
 		async resize(columns, signal) {
 			if (!step && !(await sizer.window().catch(() => null))) return null;

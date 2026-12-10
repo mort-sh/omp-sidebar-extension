@@ -8,7 +8,7 @@ import {
 	clipboardCommand,
 	type HostHooks,
 	NodeHost,
-	paneSizer,
+	paneSizers,
 	tmuxSizer,
 	ZELLIJ_LIST_PANES,
 	ZELLIJ_LIST_TABS,
@@ -37,7 +37,7 @@ describe("tmux sizer", () => {
 	test("exists only inside a tmux pane, reads the window width and resizes its own pane", async () => {
 		const ran: string[][] = [];
 		const out: RunResult[] = [
-			{ exitCode: 0, stdout: "212\n", stderr: "" },
+			{ exitCode: 0, stdout: "212 53\n", stderr: "" },
 			{ exitCode: 0, stdout: "", stderr: "" },
 			{ exitCode: 1, stdout: "", stderr: "no server" },
 			{ exitCode: 1, stdout: "", stderr: "no server" },
@@ -49,12 +49,12 @@ describe("tmux sizer", () => {
 		expect(tmuxSizer({ TMUX: "/tmp/t,1,0" }, run)).toBeNull();
 		expect(tmuxSizer({ TMUX_PANE: "%3" }, run)).toBeNull();
 		const sizer = tmuxSizer({ TMUX: "/tmp/t,1,0", TMUX_PANE: "%3" }, run);
-		expect(await sizer?.window()).toEqual({ columns: 212, step: 1 });
+		expect(await sizer?.window()).toEqual({ columns: 212, step: 1, pane: 53 });
 		expect(await sizer?.resize(40)).toEqual({ columns: 40, readBack: false });
 		expect(await sizer?.window()).toBeNull();
 		expect(await sizer?.resize(40)).toBeNull();
 		expect(ran.slice(0, 2)).toEqual([
-			["tmux", "display-message", "-p", "-t", "%3", "#{window_width}"],
+			["tmux", "display-message", "-p", "-t", "%3", "#{window_width} #{pane_width}"],
 			["tmux", "resize-pane", "-t", "%3", "-x", "40"],
 		]);
 	});
@@ -167,7 +167,7 @@ describe("Zellij sizer", () => {
 		expect(zellijSizer({ ZELLIJ_PANE_ID: "1" }, run)).toBeNull();
 		expect(zellijSizer({ ZELLIJ: "0", ZELLIJ_PANE_ID: "terminal_1" }, run)).toBeNull();
 		const sizer = zellijSizer({ ZELLIJ: "0", ZELLIJ_PANE_ID: "1", ZELLIJ_SESSION_NAME: "s" }, run);
-		expect(await sizer?.window()).toEqual({ columns: 160, step: 8 });
+		expect(await sizer?.window()).toEqual({ columns: 160, step: 8, pane: 80 });
 		// 80 to 32 columns is six 8-column steps of the left border; Zellij says where they landed.
 		expect(await sizer?.resize(32)).toEqual({ columns: 32, readBack: true });
 		expect(ran).toEqual([
@@ -177,10 +177,13 @@ describe("Zellij sizer", () => {
 			...Array(6).fill(zellijResizeArgv(1, false, "left")),
 			ZELLIJ_LIST_PANES,
 		]);
-		// tmux first, as the glue detects it, when both are set (Zellij inside tmux or the other way round).
-		const both = cli([ok("212\n")]);
-		const tmuxFirst = paneSizer({ TMUX: "/tmp/t,1,0", TMUX_PANE: "%3", ZELLIJ: "0", ZELLIJ_PANE_ID: "1" }, both.run);
-		expect(await tmuxFirst?.window()).toEqual({ columns: 212, step: 1 });
+		// Both, tmux first (as the glue detects it): the pane picks the one whose pane is as wide as its terminal.
+		const twin = cli([ok("212 106\n")]);
+		const both = paneSizers({ TMUX: "/tmp/t,1,0", TMUX_PANE: "%3", ZELLIJ: "0", ZELLIJ_PANE_ID: "1" }, twin.run);
+		expect(both).toHaveLength(2);
+		expect(await both[0]?.window()).toEqual({ columns: 212, step: 1, pane: 106 });
+		expect(paneSizers({ ZELLIJ: "0", ZELLIJ_PANE_ID: "1" }, twin.run)).toHaveLength(1);
+		expect(paneSizers({}, twin.run)).toEqual([]);
 	});
 
 	test("asks at most 20 steps, and a failing step stops it: nothing moved is a failure, a later one says where it is", async () => {

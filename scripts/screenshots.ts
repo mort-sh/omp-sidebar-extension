@@ -293,7 +293,7 @@ async function bootShot(
 		onExit: () => {},
 		env: { COLORTERM: "truecolor" },
 		// No tmux auto-sizing: the pictures never resize (or spawn) anything, even when run inside tmux.
-		makeSizer: () => null,
+		makeSizers: () => [],
 	});
 	await app.start();
 	transport.emit({
