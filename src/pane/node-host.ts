@@ -380,6 +380,8 @@ export class NodeHost implements PaneHost {
 	/** Stop scheduling repaints. */
 	dispose(): void {
 		this.disposed = true;
+		for (const child of this.children) this.killTree(child);
+		this.children.clear();
 	}
 
 	async list(dir: string): Promise<HostEntry[]> {
@@ -419,7 +421,25 @@ export class NodeHost implements PaneHost {
 		return readFile(path, "utf8");
 	}
 
-	/** Spawn without a shell. Rejects when the program cannot be started or `timeoutMs` elapsed (it is then killed). */
+	/** Processes `run` started that are still running (each the leader of its own process group on POSIX). */
+	private children = new Set<{ pid: number; kill(): void }>();
+
+	/** Stop a `run` child and, on POSIX, everything it started (its process group): `find` and its `grep` batch. */
+	private killTree(proc: { pid: number; kill(): void }): void {
+		try {
+			if (this.platform === "win32") proc.kill();
+			else process.kill(-proc.pid, "SIGKILL");
+		} catch {
+			// Already gone.
+		}
+	}
+
+	/**
+	 * Spawn without a shell, in a process group of its own on POSIX (`detached`: setsid). Rejects when the program
+	 * cannot be started or `timeoutMs` elapsed; the child and every process it started are then killed, and so are the
+	 * ones still running when the host is disposed. Openers that must outlive the pane leave the group themselves
+	 * (`setsid -f`, `open`, a tmux window), so they survive.
+	 */
 	async run(argv: string[], init?: { timeoutMs?: number; env?: Record<string, string> }): Promise<RunResult> {
 		const proc = Bun.spawn(argv, {
 			stdin: "ignore",
@@ -427,12 +447,14 @@ export class NodeHost implements PaneHost {
 			stderr: "pipe",
 			env: { ...process.env, ...init?.env },
 			windowsHide: true,
+			detached: this.platform !== "win32",
 		});
+		this.children.add(proc);
 		let timedOut = false;
 		const timer = init?.timeoutMs
 			? setTimeout(() => {
 					timedOut = true;
-					proc.kill();
+					this.killTree(proc);
 				}, init.timeoutMs)
 			: null;
 		try {
@@ -445,6 +467,7 @@ export class NodeHost implements PaneHost {
 			return { exitCode, stdout: out.text, stderr: err.text, isStdoutTruncated: out.truncated };
 		} finally {
 			if (timer) clearTimeout(timer);
+			this.children.delete(proc);
 		}
 	}
 
