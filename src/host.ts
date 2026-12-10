@@ -101,6 +101,8 @@ export interface Options {
 	clock: "24h" | "12h";
 	/** How the age column writes an age (upstream v0.10.1 `ageStyle`): `short` (12m) | `words` (12 minutes ago). */
 	ageStyle: "short" | "words";
+	/** `loc` column (upstream v0.10.1 `long`): a file with more non-blank lines shows its count in red; `off` = never. */
+	long: string;
 	/** `on`: show the git hint line outside a repo. */
 	hints: "on" | "off";
 	/** `on`: a Name / Git / value header row above the tree (upstream v0.8.3 `headers`). */
@@ -127,6 +129,7 @@ export const DEFAULT_OPTIONS: Options = {
 	dates: "year-month-day",
 	clock: "24h",
 	ageStyle: "short",
+	long: "500",
 	hints: "on",
 	headers: "on",
 	collapse: "off",

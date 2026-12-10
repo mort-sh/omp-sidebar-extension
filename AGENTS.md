@@ -5,7 +5,8 @@ Harness-neutral guide: Claude Code, Oh My Pi (omp), Codex and Hermes all read th
 
 An [omp](https://omp.sh) coding-agent extension that gives omp a file-tree sidebar (file tree, git status, Claude/omp
 activity), ported from the Claude Code mod [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree)
-v0.2.26, with the column headers, folder dates, auto-collapse and split preview of v0.8.3 (MIT, see
+v0.2.26, with the column headers, folder dates, auto-collapse and split preview of v0.8.3 and the date formats and
+loc/files columns of v0.10.1 (MIT, see
 `THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
 **standalone TUI program** (`src/pane/main.ts`) that runs under plain `bun` in a terminal split pane next to omp (Windows
 Terminal, tmux, Zellij or a user `launch` command); a thin omp extension (`src/extension.ts`) launches it and feeds it over
@@ -17,6 +18,7 @@ local IPC (`src/protocol.ts`). One bridge + pane per omp process; subagent sessi
 ```
 src/paths.ts          path helpers (posix, drives, join/dirname/resolve/inside/relative)         ported, pure
 src/tree.ts           tree model, git status/numstat parsing, rollups, visibleRows, formatting   ported, pure
+src/loc.ts            loc/files columns: find+grep argv, output parsers, folder sums, formatLoc  ported, pure
 src/icons.ts          Nerd Font icons, git colours, status priority                             ported, pure
 src/shell.ts          Bash command classifier (git/gh actions, read-only, read targets)          ported, pure
 src/open.ts           open/edit command builders (xdg-open, tmux, PowerShell, {path}/{line})     ported, pure

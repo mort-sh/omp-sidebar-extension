@@ -68,7 +68,7 @@ export type FileTree = {
 export type SortCol = "" | "name" | "git" | "metric";
 export type SortDir = "desc" | "asc";
 /** The right-hand column of a tree (upstream `FileTree['column']`). */
-export type Column = "date" | "size";
+export type Column = "date" | "size" | "loc" | "files";
 /** Upstream `DateFormat`, `Clock` and `AgeStyle`: how the date and age columns write a time. */
 export type DateFormat = "year-month-day" | "day-month" | "month-day";
 export type Clock = "24h" | "12h";

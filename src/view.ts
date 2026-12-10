@@ -13,6 +13,7 @@ import {
 import type { FileTreeController, Previewed } from "./controller";
 import { previewLines } from "./controller";
 import { CHEVRON_CLOSED, CHEVRON_OPEN, fileIcon, GIT_COLOR, LIGHT_GIT_COLOR } from "./icons";
+import { counted, formatLoc } from "./loc";
 import { dirname, inside, relative } from "./paths";
 import { type Bar, faint, type RowSpec, type RowsData, type Seg } from "./rows";
 import { BRANCH_ICON, LIGHT_TONES, TONES } from "./shell";
@@ -303,9 +304,19 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	}
 	c.viewport = { from, max };
 	const shown = rows.slice(from, from + room - pinned.length);
-	const onScreenDirs = [...pinned, ...shown].filter(r => r.node.kind === "dir").map(r => r.node.id);
+	// Upstream v0.10.1 `layoutOf` (hooks/layout.ts:70-77): only the rows on screen ask for their column's values.
+	const onScreen = [...pinned, ...shown].map(r => r.node);
+	const onScreenDirs = onScreen.filter(n => n.kind === "dir").map(n => n.id);
 	if (t.column === "size") c.wantSizes(onScreenDirs.filter(id => !(id in t.dirSizes)));
-	else c.wantTimes(onScreenDirs);
+	else if (t.column === "files") c.wantCounts(onScreenDirs.filter(id => c.fileCount(id) === undefined));
+	else if (t.column === "loc") {
+		c.wantLoc(
+			onScreenDirs.filter(id => c.lines(id) === undefined),
+			true,
+		);
+		const parents = onScreen.filter(n => n.kind === "file" && counted(n.name) && !c.linesListed(n.parent));
+		c.wantLoc([...new Set(parents.map(n => n.parent))], false);
+	} else c.wantTimes(onScreenDirs);
 	const totals: [number, number] = t.top ? (t.diff[t.root] ?? [0, 0]) : [0, 0];
 	const countSegs = (n: [number, number, number] | undefined): Seg[] => {
 		if (!n) return [];
@@ -334,7 +345,16 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			id: "size",
 			label: unicode ? "Σ" : "\u{f02ca}",
 			dim: t.column === "date",
-			hint: t.column === "date" ? (c.showAge ? "show sizes" : "show ages") : "show dates",
+			hint:
+				t.column === "date"
+					? c.showAge
+						? "show sizes"
+						: "show ages"
+					: t.column === "size"
+						? "show lines of code"
+						: t.column === "loc"
+							? "show file counts"
+							: "show dates",
 		},
 		{ id: "collapse", label: unicode ? "⊟" : "\u{eac5}", dim: true, hint: "collapse all" },
 		{
@@ -368,29 +388,45 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	// cell on screen; the value goes first, then the git columns, when names would get narrower than NAME_MIN.
 	const drawnRows = [...pinned, ...shown];
 	const when = c.when;
+	const long = c.longFile;
+	// Upstream v0.10.1 `isLong` (hooks/cells.ts:29): a file over the `long` line count, in the loc column.
+	const isLong = (n: FileNode) => long > 0 && t.column === "loc" && n.kind === "file" && (c.lines(n.id) ?? 0) > long;
+	/** Upstream v0.10.1 `cellsOf` metric (hooks/cells.ts:30-55): "…" while a value is on its way, "" for none. */
+	const metricOf = (n: FileNode): string => {
+		if (t.column === "loc") {
+			const lines = c.lines(n.id);
+			if (n.kind === "dir") return lines === undefined ? "…" : formatLoc(lines);
+			if (n.kind !== "file" || !counted(n.name)) return "";
+			return lines !== undefined ? formatLoc(lines) : c.linesListed(n.parent) ? "" : "…";
+		}
+		if (t.column === "files") {
+			if (n.kind !== "dir") return "";
+			const files = c.fileCount(n.id);
+			return files === undefined ? "…" : formatLoc(files);
+		}
+		if (t.column === "size")
+			return n.kind === "dir"
+				? n.id in t.dirSizes
+					? formatSize(t.dirSizes[n.id] ?? -1)
+					: "…"
+				: n.kind === "file" || (n.kind === "link" && n.size > 0)
+					? formatSize(n.size)
+					: "";
+		return n.kind === "file" || n.kind === "dir"
+			? whenText(n.kind === "dir" ? c.dirTime(n.id) : n.mtime, now, when)
+			: "";
+	};
 	const cellsOf = (n: FileNode): Cells => {
 		const loc = t.diff[n.id];
 		const counts = n.kind === "dir" ? t.counts[n.id] : undefined;
-		const changed = n.kind === "dir" ? c.dirTime(n.id) : n.mtime;
-		const metric =
-			t.column === "size"
-				? n.kind === "dir"
-					? n.id in t.dirSizes
-						? formatSize(t.dirSizes[n.id] ?? -1)
-						: "…"
-					: n.kind === "file" || (n.kind === "link" && n.size > 0)
-						? formatSize(n.size)
-						: ""
-				: n.kind === "file" || n.kind === "dir"
-					? whenText(changed, now, when)
-					: "";
+		const metric = metricOf(n);
 		const cells: Cells = {};
 		if (loc && loc[0] > 0) cells["+"] = { t: `+${loc[0]}`, c: addColor };
 		if (loc && loc[1] > 0) cells["-"] = { t: `-${loc[1]}`, c: delColor };
 		if (counts && counts[0] > 0) cells["?"] = { t: `?:${counts[0]}`, c: gitColors["?"] ?? addColor };
 		if (counts && counts[1] > 0) cells.M = { t: `M:${counts[1]}`, c: gitColors.M ?? "#e5c07b" };
 		if (counts && counts[2] > 0) cells.D = { t: `D:${counts[2]}`, c: theme.urgent };
-		if (metric) cells.metric = { t: metric, c: theme.muted };
+		if (metric) cells.metric = { t: metric, c: isLong(n) ? delColor : theme.muted };
 		return cells;
 	};
 	const allCells = new Map(drawnRows.map(r => [r.node.id, cellsOf(r.node)]));
@@ -422,7 +458,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			: (gitColor ?? (n.hidden ? theme.muted : n.kind === "dir" ? theme.accent : theme.muted));
 		const nameColor = isIgnored ? theme.muted : (gitColor ?? (n.hidden ? theme.muted : theme.fg || undefined));
 		const cells = allCells.get(n.id) ?? cellsOf(n);
-		if (cells.metric && gitColor && !isIgnored) cells.metric = { ...cells.metric, c: gitColor };
+		if (cells.metric && gitColor && !isIgnored && !isLong(n)) cells.metric = { ...cells.metric, c: gitColor };
 		const hasCounts = Boolean(cells["?"] || cells.M || cells.D);
 		const badge = hasCounts ? "  " : status ? ` ${status}` : isIgnored ? (unicode ? " ⊘" : " \u{f05e}") : "  ";
 		const cols = Math.max(4, width - r.depth * 2 - 6 - tailCells - badge.length);
@@ -450,7 +486,8 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	const gitSpan = GIT_COLS.reduce((w, col) => w + (widths[col] ? (widths[col] ?? 0) + 1 : 0), 0);
 	const metricSpan = widths.metric ? widths.metric + 1 : 0;
 	const gitLabel = size.columns - Math.max(metricSpan, 11) - 20 >= 12 ? "Git (LOC)" : "Git";
-	const metricLabel = t.column === "size" ? "Size" : "Modified";
+	const metricLabel =
+		t.column === "size" ? "Size" : t.column === "loc" ? "LOC" : t.column === "files" ? "# Files" : "Modified";
 	const headCell = (col: "name" | "git" | "metric", label: string): HeaderCell => {
 		const active = t.sortCol === col;
 		return { key: `button-sort-${col}`, label, mark: active ? (t.sortDir === "desc" ? " ▾" : " ▴") : "", active };

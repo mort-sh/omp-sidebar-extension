@@ -41,7 +41,7 @@ export const NEWEST_SH =
 	'd=$1; s=$2; shift 2; find "$d" "$@" -type f -exec stat "$s" {} + 2>/dev/null | awk -v d="$d" \'{ t = $1 + 0; p = substr($0, index($0, " ") + 1); while (1) { i = match(p, /\\/[^\\/]*$/); if (!i) break; p = substr(p, 1, i - 1); if (length(p) < length(d)) break; if (t > m[p]) m[p] = t; if (p == d) break } } END { for (k in m) print m[k], k }\'';
 export const AGE_TICK_MS = 60_000;
 /** Upstream v0.10.1 `COLUMNS` (hooks/buttons.ts:39): the right column values, in the order the header button cycles them. */
-export const COLUMNS = ["date", "age", "size"] as const;
+export const COLUMNS = ["date", "age", "size", "loc", "files"] as const;
 export const PREVIEW_CHARS = 90_000;
 export const PREVIEW_LINE = 2_000;
 /** Upstream's `/filetree` needs at least this many terminal columns. */

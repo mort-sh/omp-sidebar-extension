@@ -57,6 +57,7 @@ test("the right token connects; messages queue until ready, hello goes out at on
 			dates: "year-month-day",
 			clock: "24h",
 			ageStyle: "short",
+			long: "500",
 			hints: "on",
 			headers: "on",
 			collapse: "off",

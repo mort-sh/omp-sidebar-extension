@@ -15,6 +15,7 @@ import type { IBufferCell } from "@xterm/headless";
 import { ADD_COLOR, DEL_COLOR, FLASH_MS } from "../src/constants";
 import { NO_HOST_TEXT } from "../src/extension";
 import { DEFAULT_OPTIONS, type HostEntry, type HostStat, type Options } from "../src/host";
+import { formatLoc } from "../src/loc";
 import { PaneApp } from "../src/pane/app";
 import { TONES } from "../src/shell";
 import { FakeTerminal, MemTransport, mouse, PaneTestHost } from "../test/pane-harness";
@@ -416,6 +417,60 @@ async function columnSize(): Promise<Grid> {
 	return grid;
 }
 
+/** Non-blank lines of the fixture's other files for the loc picture; cli.ts is over the `long` default of 500. */
+const LINES: Record<string, number> = {
+	".gitignore": 4,
+	"README.md": 48,
+	"package.json": 31,
+	"tsconfig.json": 18,
+	"src/cli.ts": 612,
+	"src/config.ts": 52,
+	"src/routes/health.ts": 14,
+	"test/server.test.ts": 88,
+};
+
+/** The project with text in every file, for the scans the `loc` and `files` columns run. */
+const COUNTED: World = {
+	...PROJECT,
+	files: {
+		...PROJECT.files,
+		...Object.fromEntries(Object.entries(LINES).map(([p, n]) => [`${ROOT}/${p}`, "line\n".repeat(n)])),
+	},
+};
+
+const nonBlank = (text: string) => text.split("\n").filter(l => l.trim()).length;
+
+async function columnLoc(): Promise<Grid> {
+	const shot = await bootShot(COUNTED, { columns: 56, rows: 18, options: { column: "loc" } });
+	await clickRow(shot, "src");
+	await clickRow(shot, "routes");
+	const grid = await capture(shot);
+	const header = rowText(grid, once(grid, "Name").y).s;
+	check(/Git \(LOC\) +LOC\s*$/.test(header), `the header row does not end with LOC: ${header}`);
+	const routes = (LINES["src/routes/health.ts"] ?? 0) + nonBlank(USERS_TS);
+	const src = routes + (LINES["src/cli.ts"] ?? 0) + (LINES["src/config.ts"] ?? 0) + nonBlank(SERVER_TS);
+	expectOnRow(grid, "src", ` ${formatLoc(src)}`);
+	expectOnRow(grid, "routes", ` ${routes}`);
+	expectOnRow(grid, "users.ts", ` ${nonBlank(USERS_TS)}`);
+	expectOnRow(grid, "README.md", " 48");
+	const long = once(grid, " 612");
+	check(grid[long.y]?.[long.x + 1]?.fg === DEL_COLOR, "cli.ts, over 500 lines, is not in the delete colour");
+	return grid;
+}
+
+async function columnFiles(): Promise<Grid> {
+	const shot = await bootShot(COUNTED, { columns: 56, rows: 18, options: { column: "files" } });
+	await clickRow(shot, "src");
+	await clickRow(shot, "routes");
+	const grid = await capture(shot);
+	once(grid, "# Files");
+	expectOnRow(grid, "src", " 5");
+	expectOnRow(grid, "routes", " 2");
+	expectOnRow(grid, "test", " 1");
+	check(!rowText(grid, once(grid, "README.md").y).s.match(/\d\s*$/), "a file row shows a count");
+	return grid;
+}
+
 /** A click on the `Modified` header sorts newest first at every level: the mark shows which way. */
 async function sort(): Promise<Grid> {
 	const shot = await bootShot(PROJECT, { columns: 56, rows: 18 });
@@ -510,6 +565,8 @@ const SCENES: { name: string; title: string; build: () => Promise<Grid> | Grid }
 	{ name: "tree-activity-plain", title: "File Tree", build: treeActivityPlain },
 	{ name: "column-date", title: "File Tree", build: columnDate },
 	{ name: "column-size", title: "File Tree", build: columnSize },
+	{ name: "column-loc", title: "File Tree", build: columnLoc },
+	{ name: "column-files", title: "File Tree", build: columnFiles },
 	{ name: "sort", title: "File Tree", build: sort },
 	{ name: "split", title: "File Tree", build: split },
 	{ name: "search", title: "File Tree", build: search },

@@ -1394,7 +1394,7 @@ test("a light theme setting draws every color at AAA contrast, and a dark theme 
 	expect(hasColor(dark, "#1e3a8a")).toBe(false);
 });
 
-test("size column: the header button cycles date, age, size and back, folders are sized with du, an edit re-sizes its folders", async () => {
+test("size column: the header button cycles date, age, size, loc, files and back, folders are sized with du, an edit re-sizes its folders", async () => {
 	const root = "/home/k/proj";
 	const world = makeWorld(
 		{
@@ -1439,10 +1439,13 @@ test("size column: the header button cycles date, age, size and back, folders ar
 	await ui.press({ key: "refresh" });
 	await clock.settle();
 	expect(ran.filter(a => a[0] === "du").length).toBeGreaterThan(before);
-	await ui.press({ key: "size" });
-	await clock.settle();
+	for (const label of ["LOC", "# Files", "Modified"]) {
+		await ui.press({ key: "size" });
+		await clock.settle();
+		expect(ui.tree().headerRow?.metric?.label).toBe(label);
+	}
 	expect(texts(ui)).toMatch(STAMP);
-	expect(world.host.savedColumns).toEqual(["age", "size", "date"]);
+	expect(world.host.savedColumns).toEqual(["age", "size", "loc", "files", "date"]);
 });
 
 test("size column on Windows sums file sizes with fs.list instead of du", async () => {

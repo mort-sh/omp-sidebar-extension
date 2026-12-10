@@ -28,6 +28,7 @@ import {
 	TIME_TRIES,
 } from "./constants";
 import type { Host, Options, RunResult, Timer } from "./host";
+import { countArgv, counted, countFiles, locArgv, longFile, parseLoc, sumDirs } from "./loc";
 import { LINUX_LAUNCH, openCommand, openWithCommand, tmuxOpenCommand } from "./open";
 import { dirname, inside, isAbsolute, join, posix, relative, resolve, useDrives } from "./paths";
 import { chainOf, type GitAction, gitActions, readOnly, readTargets } from "./shell";
@@ -262,7 +263,21 @@ export class FileTreeController {
 	private timeActive = 0;
 	private timeFailed = new Set<string>();
 	private timeTries = new Map<string, number>();
-	/** Bumped whenever a folder date or size starts, finishes or is dropped: the value sort depends on that. */
+	/**
+	 * `loc` column (upstream v0.10.1 `metrics.loc*`): non-blank lines per file and per folder (-1: the scan gave up),
+	 * the folders whose own files are counted, queued `[folder, deep]` scans, running ones as `d<dir>`/`s<dir>`, failures.
+	 */
+	private locCache = new Map<string, number>();
+	private locListed = new Set<string>();
+	private locQueue: [string, boolean][] = [];
+	private locBusy = new Set<string>();
+	private locTries = new Map<string, number>();
+	/** `files` column (upstream `metrics.fileCounts`): files below each folder (-1: gave up), queue, running, failures. */
+	private fileCounts = new Map<string, number>();
+	private countQueue: string[] = [];
+	private counting = new Set<string>();
+	private countTries = new Map<string, number>();
+	/** Bumped whenever a folder date, size, line or file count starts, finishes or is dropped: the value sort uses it. */
 	private metricEpoch = 0;
 	/** The last {@link rows} result, the tree it came from and the metric epoch it saw. */
 	private rowMemo: { t: FileTree; epoch: number; rows: Row[] } | null = null;
@@ -274,7 +289,7 @@ export class FileTreeController {
 		this.showReads = options.activity.includes("reads");
 		this.showWrites = options.activity.includes("writes");
 		this.followClaude = options.follow !== "off";
-		this.columnDefault = options.column === "size" ? "size" : "date";
+		this.columnDefault = options.column === "age" ? "date" : options.column;
 		this.showAge = options.column === "age";
 		this.showHints = options.hints !== "off";
 		this.showHeaders = options.headers !== "off";
@@ -362,8 +377,27 @@ export class FileTreeController {
 		return visibleRows(t, sortOrder(t, this.metricOf(t)));
 	}
 
-	/** Upstream `metricOf` / `metricKnown` / `metricWorking` for the date (or age) and size columns. */
+	/** Upstream v0.10.1 `metricOf` / `metricKnown` / `metricWorking` (hooks/order.ts:10-30) for every right column. */
 	private metricOf(t: FileTree): MetricSource {
+		if (t.column === "loc")
+			return {
+				value: n => this.locCache.get(n.id) ?? -1,
+				known: n =>
+					n.kind === "link" ||
+					this.locCache.has(n.id) ||
+					(n.kind === "file" && (!counted(n.name) || this.locListed.has(n.parent))),
+				working: n =>
+					this.locBusy.has(`d${n.id}`) ||
+					this.locBusy.has(`s${n.id}`) ||
+					this.locBusy.has(`s${n.parent}`) ||
+					this.locQueue.some(([d]) => d === n.id || d === n.parent),
+			};
+		if (t.column === "files")
+			return {
+				value: n => (n.kind === "dir" ? (this.fileCounts.get(n.id) ?? -1) : -1),
+				known: n => n.kind !== "dir" || this.fileCounts.has(n.id),
+				working: n => n.kind === "dir" && (this.counting.has(n.id) || this.countQueue.includes(n.id)),
+			};
 		return t.column === "size"
 			? {
 					value: n => (n.kind === "dir" ? (t.dirSizes[n.id] ?? -1) : n.size),
@@ -648,6 +682,7 @@ export class FileTreeController {
 		this.dirTimes.clear();
 		this.timeFailed.clear();
 		this.timeTries.clear();
+		this.dropCounts();
 		this.metricEpoch += 1;
 		this.tree = {
 			...emptyTree(root),
@@ -832,10 +867,13 @@ export class FileTreeController {
 		this.metricEpoch += 1;
 		this.sizeQueue = [];
 		this.timeQueue = [];
+		this.locQueue = [];
+		this.countQueue = [];
 		if (!paths) {
 			this.dirTimes.clear();
 			this.timeFailed.clear();
 			this.timeTries.clear();
+			this.dropCounts();
 		}
 		for (const p of paths ?? []) {
 			for (let d = p, prev = ""; d !== prev; prev = d, d = dirname(d)) {
@@ -843,6 +881,18 @@ export class FileTreeController {
 				this.timeFailed.delete(d);
 			}
 			for (const d of [...this.dirTimes.keys()]) if (inside(p, d)) this.dirTimes.delete(d);
+			// Upstream `staleSizes`: the file's own count and every total above it; file counts inside a changed folder.
+			this.locCache.delete(p);
+			this.locListed.delete(p);
+			for (let d = dirname(p), prev = p; d !== prev; prev = d, d = dirname(d)) {
+				this.locCache.delete(d);
+				this.locListed.delete(d);
+				this.locTries.delete(`d${d}`);
+				this.locTries.delete(`s${d}`);
+				this.fileCounts.delete(d);
+				this.countTries.delete(d);
+			}
+			for (const d of [...this.fileCounts.keys()]) if (inside(p, d)) this.fileCounts.delete(d);
 		}
 		this.patch(cur => {
 			if (!paths) return { dirSizes: {} };
@@ -851,6 +901,176 @@ export class FileTreeController {
 				if (!paths.some(p => inside(dir, p))) keep[dir] = bytes;
 			return { dirSizes: keep };
 		});
+	}
+
+	// ---------------------------------------------------------------- lines of code and file counts (upstream v0.10.1)
+
+	/** Forget every line and file count and the scans queued for them (a new root, or a write anywhere). */
+	private dropCounts(): void {
+		this.locCache.clear();
+		this.locListed.clear();
+		this.locTries.clear();
+		this.locQueue = [];
+		this.fileCounts.clear();
+		this.countTries.clear();
+		this.countQueue = [];
+	}
+
+	/** Non-blank lines of a file, or of every file below a folder; undefined until counted, -1 when the scan gave up. */
+	lines(id: string): number | undefined {
+		return this.locCache.get(id);
+	}
+
+	/** The files directly in `dir` have their line counts (a file missing from {@link lines} has no counted line). */
+	linesListed(dir: string): boolean {
+		return this.locListed.has(dir);
+	}
+
+	/** Files below a folder; undefined until counted, -1 when the count gave up. */
+	fileCount(dir: string): number | undefined {
+		return this.fileCounts.get(dir);
+	}
+
+	/** A file with more non-blank lines than this shows its count in red (the `long` option; 0 = never). */
+	get longFile(): number {
+		return longFile(this.options.long);
+	}
+
+	/**
+	 * Upstream `wantLoc` (view calls it for the rows on screen while the `loc` column shows): `deep` counts everything
+	 * below each folder, else the files directly in it. Shortest paths first and counted folders skipped, since one
+	 * deep scan counts every folder below it too.
+	 */
+	wantLoc(dirs: string[], deep: boolean): void {
+		let added = false;
+		for (const dir of dirs) {
+			if (this.locBusy.has(`${deep ? "d" : "s"}${dir}`) || this.locQueue.some(([d, k]) => d === dir && k === deep))
+				continue;
+			this.locQueue.push([dir, deep]);
+			added = true;
+		}
+		if (!added) return;
+		this.metricEpoch += 1;
+		this.locQueue.sort(([a], [b]) => a.length - b.length);
+		this.pumpLoc();
+	}
+
+	private pumpLoc(): void {
+		while (this.locBusy.size < SIZE_JOBS && this.locQueue.length) {
+			const [dir, deep] = this.locQueue.shift() ?? ["", false];
+			if (deep ? this.locCache.has(dir) : this.locListed.has(dir)) continue;
+			const key = `${deep ? "d" : "s"}${dir}`;
+			const epoch = this.sizeEpoch;
+			this.locBusy.add(key);
+			this.metricEpoch += 1;
+			const giveUp = () => {
+				if (deep && !this.locCache.has(dir)) this.locCache.set(dir, -1);
+				this.locListed.add(dir);
+			};
+			void this.scanLoc(dir, deep)
+				.then(
+					files => {
+						if (epoch !== this.sizeEpoch) return;
+						this.locTries.delete(key);
+						if (!files) return giveUp();
+						for (const [path, n] of files) this.locCache.set(path, n);
+						if (deep)
+							for (const [d, n] of sumDirs(files, dir)) {
+								this.locCache.set(d, n);
+								this.locListed.add(d);
+							}
+						this.locListed.add(dir);
+					},
+					() => {
+						if (epoch !== this.sizeEpoch) return;
+						const tries = (this.locTries.get(key) ?? 0) + 1;
+						this.locTries.set(key, tries);
+						if (tries >= TIME_TRIES) giveUp();
+						else if (!this.locQueue.some(([d, k]) => d === dir && k === deep)) this.locQueue.push([dir, deep]);
+					},
+				)
+				.finally(() => {
+					this.locBusy.delete(key);
+					this.metricEpoch += 1;
+					if (this.disposed) return;
+					// A scan that a write made stale is asked for again by the next paint, if its rows still show.
+					this.host.invalidate();
+					this.pumpLoc();
+				});
+		}
+	}
+
+	/**
+	 * Line counts under `dir` (upstream `locArgv` run, 15 s): null when it cannot be counted here (Windows, the root of a
+	 * disk). A pruned folder itself (`node_modules`, `.git`, ...) counts only the files directly in it, as for its date.
+	 */
+	private async scanLoc(dir: string, deep: boolean): Promise<Map<string, number> | null> {
+		if (this.host.platform === "win32" || rootOfDisk(dir)) return null;
+		const shallow = !deep || PRUNE.includes(dir.split("/").pop() ?? "");
+		const run = await this.host.run(locArgv(dir, this.pruneArgs(this.tree.root), shallow), {
+			timeoutMs: SIZE_TIMEOUT_MS,
+		});
+		// A count cut short would be too low: a failed try instead (grep's exit code only says whether a line matched).
+		if (run.isStdoutTruncated) throw new Error("output cut short");
+		return parseLoc(run.stdout, dir);
+	}
+
+	/** Upstream `wantCounts`: count the files below each folder on screen while the `files` column shows. */
+	wantCounts(dirs: string[]): void {
+		let added = false;
+		for (const dir of dirs) {
+			if (this.counting.has(dir) || this.countQueue.includes(dir)) continue;
+			this.countQueue.push(dir);
+			added = true;
+		}
+		if (!added) return;
+		this.metricEpoch += 1;
+		this.countQueue.sort((a, b) => a.length - b.length);
+		this.pumpCounts();
+	}
+
+	private pumpCounts(): void {
+		while (this.counting.size < SIZE_JOBS && this.countQueue.length) {
+			const dir = this.countQueue.shift() ?? "";
+			if (this.fileCounts.has(dir)) continue;
+			const epoch = this.sizeEpoch;
+			this.counting.add(dir);
+			this.metricEpoch += 1;
+			void this.scanCounts(dir)
+				.then(
+					found => {
+						if (epoch !== this.sizeEpoch) return;
+						this.countTries.delete(dir);
+						if (!found) this.fileCounts.set(dir, -1);
+						else for (const [d, n] of found) this.fileCounts.set(d, n);
+					},
+					() => {
+						if (epoch !== this.sizeEpoch) return;
+						const tries = (this.countTries.get(dir) ?? 0) + 1;
+						this.countTries.set(dir, tries);
+						if (tries >= TIME_TRIES) this.fileCounts.set(dir, -1);
+						else if (!this.countQueue.includes(dir)) this.countQueue.push(dir);
+					},
+				)
+				.finally(() => {
+					this.counting.delete(dir);
+					this.metricEpoch += 1;
+					if (this.disposed) return;
+					this.host.invalidate();
+					this.pumpCounts();
+				});
+		}
+	}
+
+	/** Upstream `pumpCounts`' scan: files below `dir` and each folder under it; null on Windows and at a disk root. */
+	private async scanCounts(dir: string): Promise<Map<string, number> | null> {
+		if (this.host.platform === "win32" || rootOfDisk(dir)) return null;
+		const shallow = PRUNE.includes(dir.split("/").pop() ?? "");
+		const run = await this.host.run(countArgv(dir, this.pruneArgs(this.tree.root), shallow), {
+			timeoutMs: SIZE_TIMEOUT_MS,
+		});
+		if (run.isStdoutTruncated) throw new Error("output cut short");
+		return countFiles(run.stdout, dir);
 	}
 
 	// ---------------------------------------------------------------- folder dates (upstream v0.8.3 `dirTimes`)

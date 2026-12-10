@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	dates: DEFAULT_OPTIONS.dates,
 	clock: DEFAULT_OPTIONS.clock,
 	ageStyle: DEFAULT_OPTIONS.ageStyle,
+	long: DEFAULT_OPTIONS.long,
 	hints: DEFAULT_OPTIONS.hints,
 	headers: DEFAULT_OPTIONS.headers,
 	collapse: DEFAULT_OPTIONS.collapse,
@@ -58,7 +59,7 @@ export const ENUM_VALUES = {
 } as const;
 
 /** Keys taking free text (or a number for `size`). */
-export const FREE_KEYS = ["open", "edit", "launch", "size"] as const;
+export const FREE_KEYS = ["open", "edit", "launch", "size", "long"] as const;
 
 export const SETTING_KEYS: SettingKey[] = [
 	"activity",
@@ -69,6 +70,7 @@ export const SETTING_KEYS: SettingKey[] = [
 	"dates",
 	"clock",
 	"ageStyle",
+	"long",
 	"hints",
 	"headers",
 	"collapse",
@@ -86,11 +88,13 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	glyphs: "icon set: auto | nerd | plain",
 	follow: "the tree scrolls to what Claude touches: on | off",
 	start: "open the pane when a session starts: on | off",
-	column: "right column (the Σ button cycles it, `e` flips age and date): date | age | size",
+	column:
+		"right column (the Σ button cycles it, `e` flips age and date): date | age | size | loc (non-blank lines) | files (files in a folder)",
 	dates: "how the date column writes a day: year-month-day (2026-11-04 15:40) | day-month (04-11 15:40) | month-day (11-04 15:40)",
 	clock: "how the date column writes the time: 24h (15:40) | 12h (3:40 PM)",
 	ageStyle:
 		"how the age column writes an age: short (now, 12m, 3h, 5d, Oct 9, 2025) | words (just now, 12 minutes ago, yesterday, 2 weeks ago; the date from 90 days on)",
+	long: "loc column: a file with more non-blank lines than this shows its count in red: a number | off (default 500)",
 	hints: "git-init hint line outside a repo: on | off",
 	headers: "Name / Git / Modified header row above the tree: on | off",
 	collapse: "close folders opened for the agent 10 s after its last touch (also `a`): on | off",
@@ -116,6 +120,9 @@ export function defaultSettingsPath(): string {
 const isEnum = <K extends keyof typeof ENUM_VALUES>(key: K, value: unknown): value is (typeof ENUM_VALUES)[K][number] =>
 	(ENUM_VALUES[key] as readonly unknown[]).includes(value);
 
+/** `long`: `off` or a whole number of lines. */
+const isLong = (value: unknown): value is string => typeof value === "string" && /^(off|\d+)$/.test(value.trim());
+
 /** Per-field validation of untyped data (a parsed file or user input already split into fields). */
 export function normalizeSettings(data: Record<string, unknown>): Settings {
 	const d = DEFAULT_SETTINGS;
@@ -128,6 +135,7 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		dates: isEnum("dates", data.dates) ? data.dates : d.dates,
 		clock: isEnum("clock", data.clock) ? data.clock : d.clock,
 		ageStyle: isEnum("ageStyle", data.ageStyle) ? data.ageStyle : d.ageStyle,
+		long: isLong(data.long) ? data.long.trim() : d.long,
 		hints: isEnum("hints", data.hints) ? data.hints : d.hints,
 		headers: isEnum("headers", data.headers) ? data.headers : d.headers,
 		collapse: isEnum("collapse", data.collapse) ? data.collapse : d.collapse,
@@ -171,6 +179,10 @@ export function setSetting(settings: Settings, key: string, raw: string): Settin
 			return { ok: false, error: `size must be a number between ${SIZE_MIN} and ${SIZE_MAX}.` };
 		return { ok: true, settings: { ...settings, size: clampSize(n) } };
 	}
+	if (k === "long") {
+		if (!isLong(value)) return { ok: false, error: "long must be a whole number of lines or off." };
+		return { ok: true, settings: { ...settings, long: value } };
+	}
 	if (k === "open" || k === "edit" || k === "launch")
 		return { ok: true, settings: { ...settings, [k]: value === '""' || value === "''" ? "" : value } };
 	const allowed = ENUM_VALUES[k] as readonly string[];
@@ -189,6 +201,7 @@ export function toOptions(settings: Settings, nerdHint: boolean): Options {
 		dates: settings.dates,
 		clock: settings.clock,
 		ageStyle: settings.ageStyle,
+		long: settings.long,
 		hints: settings.hints,
 		headers: settings.headers,
 		collapse: settings.collapse,

@@ -19,7 +19,7 @@ activity over a local socket and relays its answers.
 
 | Piece | What it does |
 |---|---|
-| **The pane** | A file tree with git status, line counts, a date, age or size column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
+| **The pane** | A file tree with git status, line counts, a date, age, size, lines-of-code or file-count column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
 | **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory, which the tree then follows). |
 | **`/filetree-config [key] [value]`** | Changes a setting; a running pane restarts so the setting applies. |
 | **Selected file** | The file you select in the tree is added to your next prompt as context. |
@@ -78,15 +78,15 @@ From top to bottom (symbols as in the `glyphs plain` picture):
 - **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `⊘` clear the selection (only while
   a file is selected), `↑` parent folder, `⌂` back to the session's working directory (dim once the tree has moved away
   from it: after `↑`, opening a folder as the root, or `/filetree <path>`), `◉` / `○` show or hide hidden files, `Σ`
-  cycle the right-hand column (date, age, size), `⊟` collapse all, `◷` auto-collapse (lit while on), `⊡` the split
-  preview, and `↻` reload tree and git. In a narrow pane `◷`, `Σ`, `⊟` and `↻` give way, in that order.
+  cycle the right-hand column (date, age, size, loc, files), `⊟` collapse all, `◷` auto-collapse (lit while on), `⊡`
+  the split preview, and `↻` reload tree and git. In a narrow pane `◷`, `Σ`, `⊟` and `↻` give way, in that order.
 - **Git line.** Branch, commits ahead (`↑`) and behind (`↓`) the upstream, the upstream name, lines added and removed
   against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
 - **Search box and key hints.** A box labelled `/`, then clickable hints for `j` `k` `h` `l`, `o` open and `s` search.
-- **Column headers.** `Name`, then `Git` over the line and file counts (once there are any) and `Modified` (or `Size`)
-  over the right-hand column. Click one to sort by it (see below). `headers off` hides the row.
+- **Column headers.** `Name`, then `Git` over the line and file counts (once there are any) and `Modified` (or `Size`,
+  `LOC`, `# Files`) over the right-hand column. Click one to sort by it (see below). `headers off` hides the row.
 - **Rows.** A caret and icon per folder or file, the name, then on the right, in aligned columns, the line counts
-  (`+14 -3`), the folder's change counts (`?:1 M:2`), the date, age or size, and the git mark (`M`, `?`, `D` and the
+  (`+14 -3`), the folder's change counts (`?:1 M:2`), the right-hand column, and the git mark (`M`, `?`, `D` and the
   other letters of `git status --short`). Ignored paths are grey with `⊘`. A folder row rolls up the counts of
   everything below it. When names would get narrower than 10 columns, the right-hand column and then the counts make
   room.
@@ -100,9 +100,9 @@ opened only to show the agent's work closes again 10 seconds after the agent las
 moved into it or toggled it yourself.
 
 The right-hand column shows how long ago each file changed by default (`now`, `12m`, `3h`, `4d`, then `Dec 2` past a
-week and the year past a year); a folder shows its newest file. `column` sets it. The `Σ` button cycles date, age and
-size, `e` flips between the age and the exact date and time (from sizes it goes to the age), and the pane saves the
-column it stops on as `column`, so the next session starts with it:
+week and the year past a year); a folder shows its newest file. `column` sets it. The `Σ` button cycles date, age,
+size, lines of code and file counts, `e` flips between the age and the exact date and time (from any other column it
+goes to the age), and the pane saves the column it stops on as `column`, so the next session starts with it:
 
 <table>
 <tr>
@@ -120,12 +120,33 @@ column it stops on as `column`, so the next session starts with it:
 `3 weeks ago` or `2 months ago`, and as the exact date and time (in `dates` and `clock`) from 90 days on. Days are
 calendar days, so `yesterday` holds across a daylight saving change.
 
-Click a column header, or press `n` (`Name`), `g` (`Git`) or `m` (`Modified` / `Size`), to sort the tree by that
+`loc` counts the non-blank lines of each text file, and a folder shows the sum of everything below it (`0` when it holds
+no text). Binary files, minified `.min.js` and `.min.css` bundles and lock files (`*.lock`, `*-lock.json`,
+`*lock.yaml`) show nothing. A file with more lines than `long` (500) shows its count in red. `files` shows how many
+files are below each folder.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/column-loc.svg" alt="The pane with a LOC column: src 712, routes 26, users.ts 12, cli.ts 612 in red as it is over 500 lines, README.md 48"></td>
+<td width="50%"><img src="docs/images/column-files.svg" alt="The pane with a # Files column: src 5, routes 2, test 1, node_modules 0, and nothing beside the files"></td>
+</tr>
+<tr>
+<td align="center"><code>/filetree-config column loc</code></td>
+<td align="center"><code>/filetree-config column files</code></td>
+</tr>
+</table>
+
+Both are counted in the background with `find` and `grep`, two folders at a time and only for the rows on screen, and
+skip the folders search skips outside a git repository. Such a folder on screen, such as `node_modules`, counts only
+the files directly in it. `…` marks a count on its way. A count that fails three times (15 seconds each) leaves its row
+blank until a file under it changes or you press `↻`. On Windows both columns stay blank.
+
+Click a column header, or press `n` (`Name`), `g` (`Git`) or `m` (the right-hand column), to sort the tree by that
 column. The first click sorts descending, marked `▾`: Z to A, most lines changed, newest or largest first. The second
 click sorts ascending (`▴`), and the third returns to name order.
 
 `Git` counts the lines added and removed, then the kind of change (deleted, modified, renamed, added, untracked). A
-folder sorts by its newest file or its total size; until those values arrive, its level keeps name order.
+folder sorts by its newest file, its total size, lines or files; until those values arrive, its level keeps name order.
 
 Folders stay above files, and every open folder is sorted the same way, search results included. The cursor stays on
 its file. A new root, or a pane restart, clears the sort.
@@ -181,7 +202,7 @@ the full preview says `first <n> lines of <m> characters`. A file over 4,000,000
 | `y` / `Y` | Copy the relative / absolute path. |
 | `s` | Search. |
 | `a` | Turn auto-collapse on or off (`collapse`). |
-| `e` | Show the exact date and time instead of the age, or the age instead of the date or sizes. |
+| `e` | Show the exact date and time instead of the age, or the age instead of the date, sizes, lines or file counts. |
 | `n` / `g` / `m` | Sort by name / git changes / the right-hand column: descending, ascending, off. |
 | `p` | Show or hide the split preview of the file under the cursor. |
 | `f` / `b` | Page the split preview down / up while it shows. |
@@ -231,10 +252,11 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set; `auto` follows omp's symbol preset. |
 | `follow` | `on`, `off` | `on` | The tree scrolls to what the agent touches. |
 | `start` | `on`, `off` | `on` | Open the pane when a session starts (only in a wide enough, supported terminal). |
-| `column` | `date`, `age`, `size` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), or its size. A folder shows its newest file. `Σ` and `e` change it, and save what they stop on here. |
+| `column` | `date`, `age`, `size`, `loc`, `files` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), its size, its non-blank lines, or a folder's file count. A folder shows its newest file, total size, total lines or files below it. `Σ` and `e` change it, and save what they stop on here. |
 | `dates` | `year-month-day`, `day-month`, `month-day` | `year-month-day` | How the date column writes a day: `2026-11-04 15:40`, `04-11 15:40` or `11-04 15:40`. |
 | `clock` | `24h`, `12h` | `24h` | How the date column writes the time: `15:40` or `3:40 PM`. |
 | `ageStyle` | `short`, `words` | `short` | How the age column writes an age: `12m`, or `12 minutes ago` and `yesterday` (the exact date and time from 90 days on). |
+| `long` | a number of lines, `off` | `500` | In the `loc` column, a file with more non-blank lines than this shows its count in red; `off` never does. |
 | `hints` | `on`, `off` | `on` | Show the git-init hint outside a repo. |
 | `headers` | `on`, `off` | `on` | Show the `Name` / `Git` / `Modified` column header row. |
 | `collapse` | `on`, `off` | `off` | Close folders that opened for the agent 10 seconds after it last touched them (also `a` and `◷`). |
@@ -296,10 +318,14 @@ folder, images, video frames and PDF or Office pages are not ported, so on a fol
 
 **The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. A
 settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`
-or `Σ`. The column cycles date, age and size only (no lines-of-code or file-count columns, so the value sort has only
-dates and sizes), and there is no z-jump folder list (upstream's "Last accessed" column belongs to that list; no file
-access times are read). Upstream saves the column through Claude Code's plugin config and keeps the old one with a
-toast when the config refuses; here the pane tells the extension, which saves `sidebar-extension.json` a moment later.
+or `Σ`. There is no z-jump folder list (upstream's "Last accessed" column belongs to that list; no file access times
+are read). Upstream saves the column through Claude Code's plugin config and keeps the old one with a toast when the
+config refuses; here the pane tells the extension, which saves `sidebar-extension.json` a moment later.
+
+**Line and file counts skip work upstream does.** A folder named like the ones search skips (`node_modules`, `.git` and
+the rest), shown as a row itself, counts only the files directly in it, as its date already does; upstream counts
+everything in it. A folder whose count arrived with its parent's is not scanned again, and the root of a disk is not
+counted at all. A count whose output passes the pane's 8 MB limit is a failed try instead of a short count.
 
 **A sort lasts as long as the pane.** Upstream keeps it in the session's saved tree; here a pane restart (including
 the one after `/filetree-config`) returns to name order, as it closes expanded folders. When the tree is scrolled, a
@@ -392,7 +418,7 @@ facts behind the design, and what is still unverified, are in [docs/omp19-findin
 
 Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, with the
 column header row and its sort, folder dates, auto-collapse and the split preview of v0.8.3, and the date, clock and
-age formats of v0.10.1; MIT licensed, Copyright (c) 2026 Kurt Buhler; see
+age formats and the lines-of-code and file-count columns of v0.10.1; MIT licensed, Copyright (c) 2026 Kurt Buhler; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is licensed under [MIT](LICENSE).
 
 <p align="center">
