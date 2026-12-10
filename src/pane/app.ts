@@ -1,5 +1,5 @@
 // The pane program's logic, written against small injectable interfaces so it runs without a real TTY or socket.
-import { FIT_MIN_COLUMNS, FIT_MS } from "../constants";
+import { FIT_MIN_COLUMNS, FIT_MS, JUMP_BLUR_MS } from "../constants";
 import { FileTreeController } from "../controller";
 import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
 import type { OmpMessage, PaneMessage } from "../protocol";
@@ -81,6 +81,8 @@ export class PaneApp {
 	private escTimer: { cancel(): void } | null = null;
 	private resizeTimer: { cancel(): void } | null = null;
 	private lastSelected: string | null = null;
+	/** Closes the z list once the pane has been without focus for `JUMP_BLUR_MS` (upstream `ui.jumpBlur`). */
+	private jumpBlur: { cancel(): void } | null = null;
 	private ompColumns = 0;
 	/** Columns when the last resize settled: a resize that keeps them changed only the height. */
 	private settledColumns = 0;
@@ -149,6 +151,7 @@ export class PaneApp {
 			closePane: () => this.close(true),
 			focusPane: k => this.onFocusPane(k),
 			writeTerminal: s => this.term.write(s),
+			saveColumn: column => this.send({ t: "column", column }),
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
 		const host = this.host;
@@ -188,6 +191,7 @@ export class PaneApp {
 		if (user) this.send({ t: "closed" });
 		this.tick?.cancel();
 		this.escTimer?.cancel();
+		this.jumpBlur?.cancel();
 		this.resizeTimer?.cancel();
 		this.fitTimer?.cancel();
 		this.pending?.abort.abort();
@@ -222,6 +226,7 @@ export class PaneApp {
 		this.ctl?.dispose();
 		this.host.setCwd(m.cwd);
 		this.host.setSessionId(m.sessionId);
+		this.host.setStateFile(m.stateFile);
 		this.host.setLight(m.light);
 		this.ompColumns = m.columns;
 		this.lastSelected = null;
@@ -284,18 +289,26 @@ export class PaneApp {
 	}
 
 	private onFocusPane(key: FocusKey): void {
-		if (key === "q") {
+		if (key === "q" || key === "jump") {
 			this.ui.focus = "search";
-			this.ui.caret = this.ctl?.tree.query.length ?? 0;
+			this.ui.caret = this.fieldText().length;
 		} else if (key === "nav-o") this.ui.focus = "nav";
 		else this.ui.focus = "preview";
 		this.host.invalidate();
+	}
+
+	/** What the search row edits: the z list's query while it is open, else the tree search. */
+	private fieldText(): string {
+		const ctl = this.ctl;
+		return !ctl ? "" : ctl.zjump.on ? ctl.zjump.query : ctl.tree.query;
 	}
 
 	// ---------------------------------------------------------------- painting
 
 	private effectiveFocus(): PaneUi["focus"] {
 		if (this.ctl?.tree.preview) return "preview";
+		// The z list keeps the keyboard in its input while it is open (upstream focuses its input).
+		if (this.ctl?.zjump.on) return "search";
 		return this.ui.focus === "preview" ? "nav" : this.ui.focus;
 	}
 
@@ -321,13 +334,15 @@ export class PaneApp {
 					: makeView(ctl, { columns: size.columns, rows: Math.max(1, size.rows - 1) });
 			this.view = v;
 			this.rowIndex = new Map(v.rows.rows.map((r, i) => [r.id, i]));
-			this.ui.caret = Math.max(0, Math.min(this.ui.caret, ctl.tree.query.length));
+			this.ui.caret = Math.max(0, Math.min(this.ui.caret, this.fieldText().length));
 			const color = detectColor(this.opts.env ?? process.env);
 			const frame = renderPane(v, { ...this.ui, focus: this.effectiveFocus() }, size, { color });
 			this.frame = frame;
 			this.write(frame, size);
 			this.updateTick(hasShimmer(v));
-			if (!cached && v.mode === "tree" && v.want !== this.want) {
+			// While the z list is open the pane keeps its width: the hidden tree has no say, and nothing resizes under
+			// the user typing; fitting resumes with the tree when the list closes.
+			if (!cached && v.mode === "tree" && !ctl.zjump.on && v.want !== this.want) {
 				this.want = v.want;
 				if (this.fit) this.scheduleFit();
 			}
@@ -601,6 +616,10 @@ export class PaneApp {
 	private async applyFit(): Promise<void> {
 		const sizer = this.sizer;
 		if (!this.fit || !sizer || !this.want || this.closed) return;
+		if (this.ctl?.zjump.on) {
+			this.scheduleFit();
+			return;
+		}
 		// Never resize in the middle of a resize (the user may be dragging), of its judgement or of the pane's own
 		// request: try again later.
 		if (this.resizeTimer || this.judging || this.asking) {
@@ -703,41 +722,45 @@ export class PaneApp {
 		if (e.type === "focus") {
 			this.ui.paneFocused = e.focused;
 			if (e.focused) this.ctl?.paneFocused();
+			this.blurJump(e.focused);
 			this.repaint();
 		} else if (e.type === "key") this.onKey(e);
 		else if (e.type === "paste") this.onPaste(e.text);
 		else this.onMouse(e);
 	}
 
-	/** Search box editing. There is no upstream spec for the host Input: Enter jumps, Escape leaves it keeping the
-	 * query, arrows/Home/End/Backspace/Delete edit, Ctrl+U clears, Tab or Down leave it. */
-	private editSearch(e: KeyEvent): void {
-		const ctl = this.ctl;
-		if (!ctl) return;
-		const q = ctl.tree.query;
-		const caret = Math.max(0, Math.min(this.ui.caret, q.length));
-		const edges = graphemeEdges(q);
+	/** Upstream `pane.tsx`: the z list closes once the pane has stayed without focus for `JUMP_BLUR_MS`. */
+	private blurJump(focused: boolean): void {
+		this.jumpBlur?.cancel();
+		this.jumpBlur = null;
+		if (focused || !this.ctl?.zjump.on) return;
+		this.jumpBlur = this.host.after(JUMP_BLUR_MS, () => {
+			this.jumpBlur = null;
+			if (this.ui.paneFocused || !this.ctl?.zjump.on) return;
+			this.ui.focus = "nav";
+			this.ctl.jumpClose();
+		});
+	}
+
+	/**
+	 * Caret editing shared by the search box and the z list's input: arrows/Home/End/Backspace/Delete edit, Ctrl+U
+	 * clears, Ctrl+A / Ctrl+E go to the start / end, printable keys type. `set` gets the new text.
+	 */
+	private editText(e: KeyEvent, text: string, set: (text: string) => void): void {
+		const caret = Math.max(0, Math.min(this.ui.caret, text.length));
+		const edges = graphemeEdges(text);
 		const prev = [...edges].reverse().find(x => x < caret) ?? 0;
-		const next = edges.find(x => x > caret) ?? q.length;
-		const set = (text: string, at: number) => {
+		const next = edges.find(x => x > caret) ?? text.length;
+		const put = (value: string, at: number) => {
 			this.ui.caret = at;
-			this.run(ctl.searchInput(text));
+			set(value);
 		};
 		switch (e.key) {
-			case "return":
-				this.ui.focus = "nav";
-				this.run(ctl.searchSubmit(q));
-				return;
-			case "escape":
-			case "tab":
-			case "down":
-				this.ui.focus = "nav";
-				break;
 			case "backspace":
-				if (caret > 0) set(q.slice(0, prev) + q.slice(caret), prev);
+				if (caret > 0) put(text.slice(0, prev) + text.slice(caret), prev);
 				break;
 			case "delete":
-				if (caret < q.length) set(q.slice(0, caret) + q.slice(next), caret);
+				if (caret < text.length) put(text.slice(0, caret) + text.slice(next), caret);
 				break;
 			case "left":
 				this.ui.caret = prev;
@@ -749,18 +772,45 @@ export class PaneApp {
 				this.ui.caret = 0;
 				break;
 			case "end":
-				this.ui.caret = q.length;
+				this.ui.caret = text.length;
 				break;
 			case "space":
-				if (!e.ctrl && !e.alt) set(`${q.slice(0, caret)} ${q.slice(caret)}`, caret + 1);
+				if (!e.ctrl && !e.alt) put(`${text.slice(0, caret)} ${text.slice(caret)}`, caret + 1);
 				break;
 			default:
-				if (e.ctrl && e.key === "u") set("", 0);
+				if (e.ctrl && e.key === "u") put("", 0);
 				else if (e.ctrl && e.key === "a") this.ui.caret = 0;
-				else if (e.ctrl && e.key === "e") this.ui.caret = q.length;
+				else if (e.ctrl && e.key === "e") this.ui.caret = text.length;
 				else if (!e.ctrl && !e.alt && isPrintable(e.key))
-					set(q.slice(0, caret) + e.key + q.slice(caret), caret + e.key.length);
+					put(text.slice(0, caret) + e.key + text.slice(caret), caret + e.key.length);
 		}
+	}
+
+	/** Search box editing. There is no upstream spec for the host Input: Enter jumps, Escape leaves it keeping the
+	 * query, Tab or Down leave it, every other key edits (`editText`). */
+	private editSearch(e: KeyEvent): void {
+		const ctl = this.ctl;
+		if (!ctl) return;
+		const q = ctl.tree.query;
+		if (e.key === "return") {
+			this.ui.focus = "nav";
+			this.run(ctl.searchSubmit(q));
+			return;
+		}
+		if (e.key === "escape" || e.key === "tab" || e.key === "down") this.ui.focus = "nav";
+		else this.editText(e, q, text => this.run(ctl.searchInput(text)));
+		this.repaint();
+	}
+
+	/** The z list's input (upstream `jumpKey`): Esc closes, Enter jumps, Up and Down pick a row, other keys edit. */
+	private editJump(e: KeyEvent): void {
+		const ctl = this.ctl;
+		if (!ctl) return;
+		const k = e.key;
+		if (k === "escape" || k === "return" || k === "up" || k === "down") {
+			if (k !== "up" && k !== "down") this.ui.focus = "nav";
+			this.run(ctl.jumpKey(k));
+		} else if (k !== "tab") this.editText(e, ctl.zjump.query, text => this.run(ctl.jumpInput(text)));
 		this.repaint();
 	}
 
@@ -769,6 +819,7 @@ export class PaneApp {
 		if (e.ctrl && e.key === "c") return this.close(true);
 		if (!ctl) return;
 		const focus = this.effectiveFocus();
+		if (ctl.zjump.on && focus === "search") return this.editJump(e);
 		if (focus === "search") return this.editSearch(e);
 		if (e.alt) return;
 		const k = e.key;
@@ -784,13 +835,14 @@ export class PaneApp {
 	}
 
 	private onPaste(text: string): void {
-		if (this.effectiveFocus() !== "search" || !this.ctl) return;
 		const ctl = this.ctl;
-		const q = ctl.tree.query;
-		const caret = Math.max(0, Math.min(this.ui.caret, q.length));
+		if (this.effectiveFocus() !== "search" || !ctl) return;
+		const value = this.fieldText();
+		const caret = Math.max(0, Math.min(this.ui.caret, value.length));
 		const clean = text.replace(/[\r\n]+/g, " ").replace(/[\u0000-\u001f\u007f]/g, "");
 		this.ui.caret = caret + clean.length;
-		this.run(ctl.searchInput(q.slice(0, caret) + clean + q.slice(caret)));
+		const next = value.slice(0, caret) + clean + value.slice(caret);
+		this.run(ctl.zjump.on ? ctl.jumpInput(next) : ctl.searchInput(next));
 		this.repaint();
 	}
 
@@ -864,7 +916,7 @@ export class PaneApp {
 		if (target === "close") return this.close(true);
 		if (target === "q") {
 			this.ui.focus = "search";
-			this.ui.caret = ctl.tree.query.length;
+			this.ui.caret = this.fieldText().length;
 			return this.repaint();
 		}
 		if (target === "clear") {

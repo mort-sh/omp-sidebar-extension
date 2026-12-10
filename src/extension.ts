@@ -261,6 +261,15 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 						}
 					}
 					break;
+				case "column": {
+					// Upstream saves the column its header button stops on, so later sessions start with it.
+					const result = shared.settings && setSetting(shared.settings, "column", m.column);
+					if (result?.ok && result.settings.column !== shared.settings?.column) {
+						shared.settings = result.settings;
+						saveSoon();
+					}
+					break;
+				}
 				case "closed":
 					void dropBridge();
 					break;
@@ -358,6 +367,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			light: !ctx.ui.theme.dark,
 			columns: deps.columns(),
 			...(fits ? { autosize: { size: settings.size } } : {}),
+			// The z list's visits, beside the settings file.
+			stateFile: path.join(path.dirname(deps.settingsFile), "sidebar-extension-state.json"),
 		});
 		const launched = await launch(ctx, settings, bridge, focus);
 		if (!launched.ok) {
@@ -450,7 +461,9 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 						);
 			if (value === undefined) return;
 		}
-		const result = setSetting(settings, key, value);
+		// The dialog may have been open a while: apply the answer to the settings as they are now (a `column` or `width`
+		// message from the pane may have changed them meanwhile).
+		const result = setSetting(await settingsOf(), key, value);
 		if (!result.ok) return notify(result.error, "error");
 		settings = result.settings;
 		shared.settings = settings;

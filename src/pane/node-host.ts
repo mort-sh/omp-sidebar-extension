@@ -1,8 +1,20 @@
 // The real `Host` on Bun/Node for the standalone pane program.
 import { watch as fsWatch } from "node:fs";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import {
+	chmod,
+	lstat,
+	mkdir,
+	open,
+	readdir,
+	readFile,
+	realpath,
+	rename,
+	stat,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { FocusKey, Host, HostEntry, HostStat, RunResult, Timer } from "../host";
+import type { FocusKey, Host, HostEntry, HostStat, Options, RunResult, Timer } from "../host";
 
 /** What the pane app provides to the host (pane state, terminal output, IPC toasts). */
 export interface HostHooks {
@@ -17,6 +29,8 @@ export interface HostHooks {
 	focusPane(key: FocusKey): void;
 	/** Write raw bytes to the terminal (OSC 52 clipboard). */
 	writeTerminal(s: string): void;
+	/** The right column the user stopped on: tell omp to keep it (`column` message). */
+	saveColumn(column: Options["column"]): void;
 }
 
 /** A `Host` the app can feed with what it learns over IPC. */
@@ -24,6 +38,8 @@ export interface PaneHost extends Host {
 	setCwd(cwd: string): void;
 	setLight(light: boolean): void;
 	setSessionId(id: string): void;
+	/** Where `updateState` keeps state across sessions (`hello.stateFile`); undefined keeps it in memory. */
+	setStateFile(file: string | undefined): void;
 }
 
 /** The window a pane sits in, as a `PaneSizer` reads it. */
@@ -298,6 +314,30 @@ async function readCapped(
 	return { text: new TextDecoder().decode(Buffer.concat(chunks)), truncated };
 }
 
+/** State file updates in this process, one chain per file (two hosts on one file wait for each other). */
+const stateWrites = new Map<string, Promise<unknown>>();
+
+/**
+ * Take `lock` (created exclusively) for a state file update across processes; resolves with its release. Waits up to
+ * 2 s; a lock older than 10 s is left over from a crash and taken over; after 2 s the update goes ahead anyway.
+ */
+async function lockFile(lock: string): Promise<() => Promise<void>> {
+	for (let i = 0; i < 80; i++) {
+		try {
+			await (await open(lock, "wx", 0o600)).close();
+			return () => unlink(lock).catch(() => {});
+		} catch {
+			const age = await stat(lock).then(
+				s => Date.now() - s.mtimeMs,
+				() => 0,
+			);
+			if (age > 10_000) await unlink(lock).catch(() => {});
+			else await new Promise(r => setTimeout(r, 25));
+		}
+	}
+	return async () => {};
+}
+
 export class NodeHost implements PaneHost {
 	readonly platform: "win32" | "darwin" | "linux";
 	private cwdValue: string;
@@ -307,6 +347,9 @@ export class NodeHost implements PaneHost {
 	private disposed = false;
 	/** Output cap per stream; lowered by tests. */
 	outputCap = OUTPUT_CAP;
+	private stateFile: string | undefined;
+	/** State without a file (the demo pane, or a `hello` without `stateFile`). */
+	private memory: Record<string, unknown> = {};
 
 	constructor(
 		private hooks: HostHooks,
@@ -328,10 +371,70 @@ export class NodeHost implements PaneHost {
 	setSessionId(id: string): void {
 		this.sessionValue = id;
 	}
+	setStateFile(file: string | undefined): void {
+		this.stateFile = file;
+	}
+
+	/** The state file's object; {} when it is missing or not a JSON object. */
+	private async readState(file: string): Promise<Record<string, unknown>> {
+		try {
+			const value: unknown = JSON.parse(await readFile(file, "utf8"));
+			return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+		} catch {
+			return {};
+		}
+	}
+
+	async loadState(key: "visits"): Promise<unknown> {
+		return this.stateFile ? (await this.readState(this.stateFile))[key] : this.memory[key];
+	}
+
+	/**
+	 * Read the file, apply `update` to the key's stored value, write a temp file (mode 0600: it lists visited folders)
+	 * and rename it over the file. Updates of one file run one at a time in this process, and under a lock file
+	 * (`<file>.lock`) across processes, so two panes never lose each other's change. A symlinked state file is written
+	 * through to its target; a failed rename leaves no temp file behind.
+	 */
+	updateState(key: "visits", update: (stored: unknown) => unknown): Promise<unknown> {
+		const file = this.stateFile;
+		if (!file) {
+			this.memory[key] = update(this.memory[key]);
+			return Promise.resolve(this.memory[key]);
+		}
+		const write = async () => {
+			const target = await realpath(file).catch(() => file);
+			await mkdir(dirname(target), { recursive: true });
+			const unlock = await lockFile(`${target}.lock`);
+			try {
+				const all = await this.readState(target);
+				all[key] = update(all[key]);
+				const tmp = `${target}.${process.pid}.tmp`;
+				try {
+					await writeFile(tmp, `${JSON.stringify(all, null, "\t")}\n`, { encoding: "utf8", mode: 0o600 });
+					await chmod(tmp, 0o600);
+					await rename(tmp, target);
+				} catch (err) {
+					await unlink(tmp).catch(() => {});
+					throw err;
+				}
+				return all[key];
+			} finally {
+				await unlock();
+			}
+		};
+		const done = (stateWrites.get(file) ?? Promise.resolve()).then(write);
+		stateWrites.set(
+			file,
+			done.catch(() => {}),
+		);
+		return done;
+	}
 
 	/** Stop scheduling repaints. */
 	dispose(): void {
 		this.disposed = true;
+		for (const child of this.children) this.killTree(child);
+		this.children.clear();
 	}
 
 	async list(dir: string): Promise<HostEntry[]> {
@@ -371,7 +474,25 @@ export class NodeHost implements PaneHost {
 		return readFile(path, "utf8");
 	}
 
-	/** Spawn without a shell. Rejects when the program cannot be started or `timeoutMs` elapsed (it is then killed). */
+	/** Processes `run` started that are still running (each the leader of its own process group on POSIX). */
+	private children = new Set<{ pid: number; kill(): void }>();
+
+	/** Stop a `run` child and, on POSIX, everything it started (its process group): `find` and its `grep` batch. */
+	private killTree(proc: { pid: number; kill(): void }): void {
+		try {
+			if (this.platform === "win32") proc.kill();
+			else process.kill(-proc.pid, "SIGKILL");
+		} catch {
+			// Already gone.
+		}
+	}
+
+	/**
+	 * Spawn without a shell, in a process group of its own on POSIX (`detached`: setsid). Rejects when the program
+	 * cannot be started or `timeoutMs` elapsed; the child and every process it started are then killed, and so are the
+	 * ones still running when the host is disposed. Openers that must outlive the pane leave the group themselves
+	 * (`setsid -f`, `open`, a tmux window), so they survive.
+	 */
 	async run(argv: string[], init?: { timeoutMs?: number; env?: Record<string, string> }): Promise<RunResult> {
 		const proc = Bun.spawn(argv, {
 			stdin: "ignore",
@@ -379,12 +500,14 @@ export class NodeHost implements PaneHost {
 			stderr: "pipe",
 			env: { ...process.env, ...init?.env },
 			windowsHide: true,
+			detached: this.platform !== "win32",
 		});
+		this.children.add(proc);
 		let timedOut = false;
 		const timer = init?.timeoutMs
 			? setTimeout(() => {
 					timedOut = true;
-					proc.kill();
+					this.killTree(proc);
 				}, init.timeoutMs)
 			: null;
 		try {
@@ -397,6 +520,7 @@ export class NodeHost implements PaneHost {
 			return { exitCode, stdout: out.text, stderr: err.text, isStdoutTruncated: out.truncated };
 		} finally {
 			if (timer) clearTimeout(timer);
+			this.children.delete(proc);
 		}
 	}
 
@@ -494,5 +618,8 @@ export class NodeHost implements PaneHost {
 	}
 	async focusPane(key: FocusKey): Promise<void> {
 		this.hooks.focusPane(key);
+	}
+	saveColumn(column: Options["column"]): void {
+		this.hooks.saveColumn(column);
 	}
 }

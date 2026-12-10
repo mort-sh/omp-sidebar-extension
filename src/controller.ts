@@ -5,11 +5,14 @@ import {
 	AGE_TICK_MS,
 	BRANCH_ROW,
 	COLLAPSE_MS,
+	COLUMNS,
 	DOUBLE_MS,
 	FIND_LIMIT,
 	FLASH_MS,
 	FONT_SCRIPT,
 	HOME_PRUNE,
+	JUMP_INDEX_LIMIT,
+	JUMP_RECENT,
 	MIN_COLUMNS,
 	NARROW_TEXT,
 	NEWEST_SH,
@@ -22,11 +25,16 @@ import {
 	SIZE_JOBS,
 	SIZE_TIMEOUT_MS,
 	SIZE_WALK_LIMIT,
+	STALE_LIMIT,
 	THEME_FILE,
 	THEME_POLL_MS,
 	TIME_TRIES,
+	ZOXIDE_TIMEOUT_MS,
+	ZOXIDE_TTL_MS,
 } from "./constants";
 import type { Host, Options, RunResult, Timer } from "./host";
+import { type Candidate, frecency, parseZoxide, rankJump, readVisits, recentJump, type Visit, visited } from "./jump";
+import { countArgv, counted, countFiles, locArgv, longFile, parseLoc, sumDirs } from "./loc";
 import { LINUX_LAUNCH, openCommand, openWithCommand, tmuxOpenCommand } from "./open";
 import { dirname, inside, isAbsolute, join, posix, relative, resolve, useDrives } from "./paths";
 import { chainOf, type GitAction, gitActions, readOnly, readTargets } from "./shell";
@@ -34,6 +42,7 @@ import {
 	type Activity,
 	ancestorsOf,
 	type Change,
+	type Column,
 	DEFAULT_THEME,
 	dropBelow,
 	type Entry,
@@ -55,6 +64,7 @@ import {
 	toNodes,
 	underAny,
 	visibleRows,
+	type WhenStyle,
 } from "./tree";
 
 /** A tool call as the host reports it before it runs. `id` joins it with {@link ToolResult} later. */
@@ -200,6 +210,7 @@ export class FileTreeController {
 	viewport = { from: 0, max: 0 };
 	home = "";
 	pointer = true;
+	/** The date column shows ages (upstream `settings.showAge`); the header button and `e` change it. */
 	showAge: boolean;
 	showHints: boolean;
 	/** `headers` option: the Name / Git / value header row above the tree (upstream v0.8.3). */
@@ -209,7 +220,8 @@ export class FileTreeController {
 	followClaude: boolean;
 	readonly editWithSetting: string;
 	private openWithSetting: string;
-	private sizeDefault: boolean;
+	/** Right column of a new tree (upstream `settings.columnDefault`). */
+	private columnDefault: Column;
 	private noDock: boolean;
 	private autoCollapseDefault: boolean;
 	/** Auto-collapse toggled for the current root (upstream `t.autoCollapse`); null = follow the option. */
@@ -236,6 +248,8 @@ export class FileTreeController {
 	private listSeq = 0;
 	private lastRoot = "";
 	private sizeEpoch = 0;
+	/** Upstream `dirEpoch`: bumped for a folder whose running scan a change made stale. */
+	private dirEpoch = new Map<string, number>();
 	private sizeActive = 0;
 	private sizeQueue: string[] = [];
 	private sizing = new Set<string>();
@@ -257,10 +271,42 @@ export class FileTreeController {
 	private timeActive = 0;
 	private timeFailed = new Set<string>();
 	private timeTries = new Map<string, number>();
-	/** Bumped whenever a folder date or size starts, finishes or is dropped: the value sort depends on that. */
+	/**
+	 * `loc` column (upstream v0.10.1 `metrics.loc*`): non-blank lines per file and per folder (-1: the scan gave up),
+	 * the folders whose own files are counted, queued `[folder, deep]` scans, running ones as `d<dir>`/`s<dir>`, failures.
+	 */
+	private locCache = new Map<string, number>();
+	private locListed = new Set<string>();
+	private locQueue: [string, boolean][] = [];
+	private locBusy = new Set<string>();
+	private locTries = new Map<string, number>();
+	/** `files` column (upstream `metrics.fileCounts`): files below each folder (-1: gave up), queue, running, failures. */
+	private fileCounts = new Map<string, number>();
+	private countQueue: string[] = [];
+	private counting = new Set<string>();
+	private countTries = new Map<string, number>();
+	/** Bumped whenever a folder date, size, line or file count starts, finishes or is dropped: the value sort uses it. */
 	private metricEpoch = 0;
 	/** The last {@link rows} result, the tree it came from and the metric epoch it saw. */
 	private rowMemo: { t: FileTree; epoch: number; rows: Row[] } | null = null;
+	/**
+	 * Upstream v0.10.1 `zjump`: the `z` folder list is open, its typed query, the selected row, the folders it shows and
+	 * when the tree was last rooted at each (view-facing).
+	 */
+	zjump: { on: boolean; query: string; sel: number; rows: string[]; when: Record<string, number> } = {
+		on: false,
+		query: "",
+		sel: 0,
+		rows: [],
+		when: {},
+	};
+	/** Bumped by every list refresh and close: a refresh that finds it bumped since it started drops its result. */
+	private jumpSeq = 0;
+	/** Whether a remembered folder exists, asked once per opening of the list (upstream `jumpExists`). */
+	private jumpExists = new Map<string, boolean>();
+	private zoxideCache: { at: number; rows: Promise<Candidate[]> } | null = null;
+	/** The visits as last loaded or saved (upstream `visitsCache`). */
+	private visitsCache: Promise<Record<string, Visit>> | null = null;
 
 	constructor(
 		readonly host: Host,
@@ -269,7 +315,7 @@ export class FileTreeController {
 		this.showReads = options.activity.includes("reads");
 		this.showWrites = options.activity.includes("writes");
 		this.followClaude = options.follow !== "off";
-		this.sizeDefault = options.column === "size";
+		this.columnDefault = options.column === "age" ? "date" : options.column;
 		this.showAge = options.column === "age";
 		this.showHints = options.hints !== "off";
 		this.showHeaders = options.headers !== "off";
@@ -344,7 +390,7 @@ export class FileTreeController {
 			m.t.sortDir === t.sortDir &&
 			(t.sortCol !== "git" || (m.t.git === t.git && m.t.diff === t.diff && m.t.counts === t.counts)) &&
 			(t.sortCol !== "metric" ||
-				(m.t.showSize === t.showSize && m.t.dirSizes === t.dirSizes && m.epoch === this.metricEpoch))
+				(m.t.column === t.column && m.t.dirSizes === t.dirSizes && m.epoch === this.metricEpoch))
 		)
 			return m.rows;
 		const rows = this.ordered(t);
@@ -357,9 +403,28 @@ export class FileTreeController {
 		return visibleRows(t, sortOrder(t, this.metricOf(t)));
 	}
 
-	/** Upstream `metricOf` / `metricKnown` / `metricWorking` for the date (or age) and size columns. */
+	/** Upstream v0.10.1 `metricOf` / `metricKnown` / `metricWorking` (hooks/order.ts:10-30) for every right column. */
 	private metricOf(t: FileTree): MetricSource {
-		return t.showSize
+		if (t.column === "loc")
+			return {
+				value: n => this.locCache.get(n.id) ?? -1,
+				known: n =>
+					n.kind === "link" ||
+					this.locCache.has(n.id) ||
+					(n.kind === "file" && (!counted(n.name) || this.locListed.has(n.parent))),
+				working: n =>
+					this.locBusy.has(`d${n.id}`) ||
+					this.locBusy.has(`s${n.id}`) ||
+					this.locBusy.has(`s${n.parent}`) ||
+					this.locQueue.some(([d]) => d === n.id || d === n.parent),
+			};
+		if (t.column === "files")
+			return {
+				value: n => (n.kind === "dir" ? (this.fileCounts.get(n.id) ?? -1) : -1),
+				known: n => n.kind !== "dir" || this.fileCounts.has(n.id),
+				working: n => n.kind === "dir" && (this.counting.has(n.id) || this.countQueue.includes(n.id)),
+			};
+		return t.column === "size"
 			? {
 					value: n => (n.kind === "dir" ? (t.dirSizes[n.id] ?? -1) : n.size),
 					known: n => n.kind !== "dir" || n.id in t.dirSizes,
@@ -374,6 +439,31 @@ export class FileTreeController {
 							this.timeQueue.includes(n.id) ||
 							[...this.timing].some(w => inside(w, n.id))),
 				};
+	}
+
+	/** How the date column writes times (the `dates`, `clock` and `ageStyle` options, and whether it shows ages). */
+	get when(): WhenStyle {
+		const o = this.options;
+		return { age: this.showAge, ageStyle: o.ageStyle, dates: o.dates, clock: o.clock };
+	}
+
+	/** What the right column shows, as upstream's `column` button reads it (`age` is the date column with ages). */
+	get column(): Options["column"] {
+		return this.tree.column === "date" && this.showAge ? "age" : this.tree.column;
+	}
+
+	/**
+	 * Upstream v0.10.1 `pressButton('column', to)` (hooks/buttons.ts:64-73, 121-130): show `to` in the right column, make
+	 * it the default of later trees and later sessions (`host.saveColumn`), and tick the age column only while it shows.
+	 */
+	private setColumn(to: Options["column"]): void {
+		const column: Column = to === "age" ? "date" : to;
+		this.showAge = to === "age";
+		this.columnDefault = column;
+		if (this.tree.column !== column) this.patch(() => ({ column }));
+		else this.host.invalidate();
+		this.syncAgeTick();
+		this.host.saveColumn(to);
 	}
 
 	/**
@@ -448,12 +538,21 @@ export class FileTreeController {
 	private syncAgeTick(): void {
 		this.ageTick?.cancel();
 		this.ageTick =
-			this.showAge && !this.tree.showSize && !this.disposed
+			this.showAge && this.tree.column === "date" && !this.disposed
 				? this.host.every(AGE_TICK_MS, () => this.host.invalidate())
 				: null;
 	}
 
 	// ---------------------------------------------------------------- listing
+
+	/** `path` exists and is a folder (links followed). */
+	private async isDir(path: string): Promise<boolean> {
+		try {
+			return (await this.host.stat(path)).kind === "dir";
+		} catch {
+			return false;
+		}
+	}
 
 	private async exists(path: string): Promise<boolean> {
 		try {
@@ -605,6 +704,8 @@ export class FileTreeController {
 	/** Replace the tree by an empty one rooted at `root` (keeps the hidden and size toggles) and load it. */
 	async reset(root: string, focus = false): Promise<void> {
 		const prev = this.tree;
+		// Upstream `reset`: every root the tree shows is a visit the z list remembers.
+		if (root) void this.recordVisit(root);
 		this.generation += 1;
 		this.blink?.cancel();
 		this.blink = null;
@@ -618,14 +719,15 @@ export class FileTreeController {
 		this.dirTimes.clear();
 		this.timeFailed.clear();
 		this.timeTries.clear();
+		this.dropCounts();
 		this.metricEpoch += 1;
 		this.tree = {
 			...emptyTree(root),
 			showHidden: prev.showHidden,
-			showSize: prev.root ? prev.showSize : this.sizeDefault,
+			column: prev.root ? prev.column : this.columnDefault,
 			split: prev.split,
 		};
-		if ((this.ageTick !== null) !== (this.showAge && !this.tree.showSize)) this.syncAgeTick();
+		if ((this.ageTick !== null) !== (this.showAge && this.tree.column === "date")) this.syncAgeTick();
 		this.host.invalidate();
 		const title = `Files: ${root.split("/").pop() || root}`;
 		if (focus) await this.host.openPane({ title, focus: true });
@@ -662,6 +764,15 @@ export class FileTreeController {
 
 	private pruneArgs(root: string, ignored: string[] = []): string[] {
 		return pruneArgsFor(this.broad(root), ignored);
+	}
+
+	/**
+	 * `dir` is one of the folders the scans skip below the root (`PRUNE`, plus `HOME_PRUNE` at a home or disk root, as
+	 * search does): shown as a row itself, its date and counts cover only the files directly in it.
+	 */
+	private pruned(dir: string): boolean {
+		const name = dir.split("/").pop() ?? "";
+		return PRUNE.includes(name) || (this.broad(this.tree.root) && HOME_PRUNE.includes(name));
 	}
 
 	private async newer(paths: string[], sinceMs: number): Promise<string[]> {
@@ -768,18 +879,23 @@ export class FileTreeController {
 	private pumpSizes(): void {
 		while (this.sizeActive < SIZE_JOBS && this.sizeQueue.length) {
 			const dir = this.sizeQueue.shift() ?? "";
-			const epoch = this.sizeEpoch;
+			const epoch = this.epochOf(dir);
 			this.sizing.add(dir);
 			this.sizeActive += 1;
 			this.metricEpoch += 1;
 			void this.dirSize(dir)
 				.then(bytes => {
-					if (epoch === this.sizeEpoch)
+					if (epoch === this.epochOf(dir))
 						return this.patch(cur =>
 							inside(cur.root, dir) ? { dirSizes: { ...cur.dirSizes, [dir]: bytes } } : {},
 						);
 					const cur = this.tree;
-					if (cur.showSize && inside(cur.root, dir) && !(dir in cur.dirSizes) && !this.sizeQueue.includes(dir))
+					if (
+						cur.column === "size" &&
+						inside(cur.root, dir) &&
+						!(dir in cur.dirSizes) &&
+						!this.sizeQueue.includes(dir)
+					)
 						this.sizeQueue.push(dir);
 				})
 				.catch(() => undefined)
@@ -792,30 +908,256 @@ export class FileTreeController {
 		}
 	}
 
+	/** Upstream `epochOf`: a scan's result applies only while neither the whole tree nor its folder went stale. */
+	private epochOf(dir: string): string {
+		return `${this.sizeEpoch}:${this.dirEpoch.get(dir) ?? 0}`;
+	}
+
+	/**
+	 * Upstream v0.10.1 `staleSizes` (hooks/sizes.ts): with no paths (↻, the Windows fallback), every folder value and
+	 * queued scan goes. With paths (an edit, a write, what a bash command changed), only what lies above or below them:
+	 * those folders' dates, sizes, line and file counts and their failed tries, and the result of a scan running over
+	 * them. Other folders keep their values, failed ones stay blank, and their running scans still land.
+	 */
 	private staleSizes(paths?: string[]): void {
-		this.sizeEpoch += 1;
 		this.metricEpoch += 1;
-		this.sizeQueue = [];
-		this.timeQueue = [];
 		if (!paths) {
+			this.sizeEpoch += 1;
+			this.dirEpoch.clear();
+			this.sizeQueue = [];
+			this.timeQueue = [];
 			this.dirTimes.clear();
 			this.timeFailed.clear();
 			this.timeTries.clear();
+			this.dropCounts();
+			this.patch(() => ({ dirSizes: {} }));
+			return;
 		}
-		for (const p of paths ?? []) {
+		if (!paths.length) return;
+		const busy = new Set([
+			...this.sizing,
+			...this.timing,
+			...this.counting,
+			...[...this.locBusy].map(k => k.slice(1)),
+		]);
+		for (const d of busy)
+			if (paths.some(p => inside(d, p) || inside(p, d))) this.dirEpoch.set(d, (this.dirEpoch.get(d) ?? 0) + 1);
+		for (const p of paths) {
 			for (let d = p, prev = ""; d !== prev; prev = d, d = dirname(d)) {
 				this.dirTimes.delete(d);
 				this.timeFailed.delete(d);
+				this.timeTries.delete(d);
+				this.countTries.delete(d);
+				this.locTries.delete(`d${d}`);
+				this.locTries.delete(`s${d}`);
 			}
 			for (const d of [...this.dirTimes.keys()]) if (inside(p, d)) this.dirTimes.delete(d);
+			// The file's own count and every total above it; file counts inside a changed folder.
+			this.locCache.delete(p);
+			this.locListed.delete(p);
+			for (let d = dirname(p), prev = p; d !== prev; prev = d, d = dirname(d)) {
+				this.locCache.delete(d);
+				this.locListed.delete(d);
+				this.fileCounts.delete(d);
+			}
+			for (const d of [...this.fileCounts.keys()]) if (inside(p, d)) this.fileCounts.delete(d);
 		}
 		this.patch(cur => {
-			if (!paths) return { dirSizes: {} };
 			const keep: Record<string, number> = {};
 			for (const [dir, bytes] of Object.entries(cur.dirSizes))
 				if (!paths.some(p => inside(dir, p))) keep[dir] = bytes;
 			return { dirSizes: keep };
 		});
+	}
+
+	/**
+	 * Upstream `settleSizes` (after a bash command that writes): a command can change files the change scan misses, so
+	 * every known value is counted again, but a folder whose scan failed stays blank and keeps its tries unless
+	 * something changed under it; then {@link staleSizes} for what the command changed.
+	 */
+	private settleSizes(changed: string[]): void {
+		this.locListed.clear();
+		this.dirTimes.clear();
+		for (const [d, n] of this.locCache) if (n >= 0) this.locCache.delete(d);
+		for (const [d, n] of this.fileCounts) if (n >= 0) this.fileCounts.delete(d);
+		this.metricEpoch += 1;
+		this.patch(cur => ({ dirSizes: Object.fromEntries(Object.entries(cur.dirSizes).filter(([, n]) => n < 0)) }));
+		this.staleSizes(changed);
+	}
+
+	// ---------------------------------------------------------------- lines of code and file counts (upstream v0.10.1)
+
+	/** Forget every line and file count and the scans queued for them (a new root, or a write anywhere). */
+	private dropCounts(): void {
+		this.locCache.clear();
+		this.locListed.clear();
+		this.locTries.clear();
+		this.locQueue = [];
+		this.fileCounts.clear();
+		this.countTries.clear();
+		this.countQueue = [];
+	}
+
+	/** Non-blank lines of a file, or of every file below a folder; undefined until counted, -1 when the scan gave up. */
+	lines(id: string): number | undefined {
+		return this.locCache.get(id);
+	}
+
+	/** The files directly in `dir` have their line counts (a file missing from {@link lines} has no counted line). */
+	linesListed(dir: string): boolean {
+		return this.locListed.has(dir);
+	}
+
+	/** Files below a folder; undefined until counted, -1 when the count gave up. */
+	fileCount(dir: string): number | undefined {
+		return this.fileCounts.get(dir);
+	}
+
+	/** A file with more non-blank lines than this shows its count in red (the `long` option; 0 = never). */
+	get longFile(): number {
+		return longFile(this.options.long);
+	}
+
+	/**
+	 * Upstream `wantLoc` (view calls it for the rows on screen while the `loc` column shows): `deep` counts everything
+	 * below each folder, else the files directly in it. Shortest paths first and counted folders skipped, since one
+	 * deep scan counts every folder below it too.
+	 */
+	wantLoc(dirs: string[], deep: boolean): void {
+		let added = false;
+		for (const dir of dirs) {
+			if (this.locBusy.has(`${deep ? "d" : "s"}${dir}`) || this.locQueue.some(([d, k]) => d === dir && k === deep))
+				continue;
+			this.locQueue.push([dir, deep]);
+			added = true;
+		}
+		if (!added) return;
+		this.metricEpoch += 1;
+		this.locQueue.sort(([a], [b]) => a.length - b.length);
+		this.pumpLoc();
+	}
+
+	private pumpLoc(): void {
+		while (this.locBusy.size < SIZE_JOBS && this.locQueue.length) {
+			const [dir, deep] = this.locQueue.shift() ?? ["", false];
+			if (deep ? this.locCache.has(dir) : this.locListed.has(dir)) continue;
+			const key = `${deep ? "d" : "s"}${dir}`;
+			const epoch = this.epochOf(dir);
+			let retry = false;
+			this.locBusy.add(key);
+			this.metricEpoch += 1;
+			const giveUp = () => {
+				if (deep && !this.locCache.has(dir)) this.locCache.set(dir, -1);
+				this.locListed.add(dir);
+			};
+			void this.scanLoc(dir, deep)
+				.then(
+					files => {
+						if (epoch !== this.epochOf(dir)) return;
+						this.locTries.delete(key);
+						if (!files) return giveUp();
+						for (const [path, n] of files) this.locCache.set(path, n);
+						if (deep)
+							for (const [d, n] of sumDirs(files, dir)) {
+								this.locCache.set(d, n);
+								this.locListed.add(d);
+							}
+						this.locListed.add(dir);
+					},
+					() => {
+						if (epoch !== this.epochOf(dir)) return;
+						const tries = (this.locTries.get(key) ?? 0) + 1;
+						this.locTries.set(key, tries);
+						if (tries >= TIME_TRIES) giveUp();
+						else retry = true;
+					},
+				)
+				.finally(() => {
+					this.locBusy.delete(key);
+					// Queued again only once it stopped running, so the next paint cannot start a second copy.
+					if (retry && !this.locQueue.some(([d, k]) => d === dir && k === deep)) this.locQueue.push([dir, deep]);
+					this.metricEpoch += 1;
+					if (this.disposed) return;
+					// A scan that a write made stale is asked for again by the next paint, if its rows still show.
+					this.host.invalidate();
+					this.pumpLoc();
+				});
+		}
+	}
+
+	/**
+	 * Line counts under `dir` (upstream `locArgv` run, 15 s): null when it cannot be counted here (Windows, the root of a
+	 * disk). A pruned folder itself (`node_modules`, `.git`, ...) counts only the files directly in it, as for its date.
+	 */
+	private async scanLoc(dir: string, deep: boolean): Promise<Map<string, number> | null> {
+		if (this.host.platform === "win32" || rootOfDisk(dir)) return null;
+		const shallow = !deep || this.pruned(dir);
+		const run = await this.host.run(locArgv(dir, this.pruneArgs(this.tree.root), shallow), {
+			timeoutMs: SIZE_TIMEOUT_MS,
+		});
+		// A count cut short would be too low: a failed try instead (grep's exit code only says whether a line matched).
+		if (run.isStdoutTruncated) throw new Error("output cut short");
+		return parseLoc(run.stdout, dir);
+	}
+
+	/** Upstream `wantCounts`: count the files below each folder on screen while the `files` column shows. */
+	wantCounts(dirs: string[]): void {
+		let added = false;
+		for (const dir of dirs) {
+			if (this.counting.has(dir) || this.countQueue.includes(dir)) continue;
+			this.countQueue.push(dir);
+			added = true;
+		}
+		if (!added) return;
+		this.metricEpoch += 1;
+		this.countQueue.sort((a, b) => a.length - b.length);
+		this.pumpCounts();
+	}
+
+	private pumpCounts(): void {
+		while (this.counting.size < SIZE_JOBS && this.countQueue.length) {
+			const dir = this.countQueue.shift() ?? "";
+			if (this.fileCounts.has(dir)) continue;
+			const epoch = this.epochOf(dir);
+			let retry = false;
+			this.counting.add(dir);
+			this.metricEpoch += 1;
+			void this.scanCounts(dir)
+				.then(
+					found => {
+						if (epoch !== this.epochOf(dir)) return;
+						this.countTries.delete(dir);
+						if (!found) this.fileCounts.set(dir, -1);
+						else for (const [d, n] of found) this.fileCounts.set(d, n);
+					},
+					() => {
+						if (epoch !== this.epochOf(dir)) return;
+						const tries = (this.countTries.get(dir) ?? 0) + 1;
+						this.countTries.set(dir, tries);
+						if (tries >= TIME_TRIES) this.fileCounts.set(dir, -1);
+						else retry = true;
+					},
+				)
+				.finally(() => {
+					this.counting.delete(dir);
+					if (retry && !this.countQueue.includes(dir)) this.countQueue.push(dir);
+					this.metricEpoch += 1;
+					if (this.disposed) return;
+					this.host.invalidate();
+					this.pumpCounts();
+				});
+		}
+	}
+
+	/** Upstream `pumpCounts`' scan: files below `dir` and each folder under it; null on Windows and at a disk root. */
+	private async scanCounts(dir: string): Promise<Map<string, number> | null> {
+		if (this.host.platform === "win32" || rootOfDisk(dir)) return null;
+		const shallow = this.pruned(dir);
+		const run = await this.host.run(countArgv(dir, this.pruneArgs(this.tree.root), shallow), {
+			timeoutMs: SIZE_TIMEOUT_MS,
+		});
+		if (run.isStdoutTruncated) throw new Error("output cut short");
+		return countFiles(run.stdout, dir);
 	}
 
 	// ---------------------------------------------------------------- folder dates (upstream v0.8.3 `dirTimes`)
@@ -845,21 +1187,21 @@ export class FileTreeController {
 		while (this.timeActive < SIZE_JOBS && this.timeQueue.length) {
 			const dir = this.timeQueue.shift() ?? "";
 			if (this.dirTimes.has(dir) || [...this.timing].some(w => inside(w, dir))) continue;
-			const epoch = this.sizeEpoch;
+			const epoch = this.epochOf(dir);
 			this.timeActive += 1;
 			this.timing.add(dir);
 			this.metricEpoch += 1;
 			void this.newestUnder(dir)
 				.then(
 					found => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						for (const [d, ms] of found) this.dirTimes.set(d, ms);
 						this.timeTries.delete(dir);
 						this.metricEpoch += 1;
 						this.host.invalidate();
 					},
 					() => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						const tries = (this.timeTries.get(dir) ?? 0) + 1;
 						this.timeTries.set(dir, tries);
 						if (tries < TIME_TRIES) {
@@ -877,7 +1219,7 @@ export class FileTreeController {
 					this.metricEpoch += 1;
 					// A failed scan said so while it was still running: settle the value sort now that it is not.
 					if (this.tree.sortCol === "metric" && !this.disposed) this.host.invalidate();
-					if (epoch !== this.sizeEpoch && !this.disposed) {
+					if (epoch !== this.epochOf(dir) && !this.disposed) {
 						const known = this.dirTimes.has(dir) || this.timeQueue.includes(dir);
 						if (!known && inside(this.tree.root, dir)) this.timeQueue.push(dir);
 						this.host.invalidate();
@@ -916,7 +1258,7 @@ export class FileTreeController {
 			return out;
 		}
 		// A pruned folder itself (node_modules, .git, ...) is dated by the files directly in it only.
-		const shallow = PRUNE.includes(dir.split("/").pop() ?? "");
+		const shallow = this.pruned(dir);
 		const run = await this.host.run(
 			[
 				"sh",
@@ -1170,10 +1512,7 @@ export class FileTreeController {
 		else if (!t.top && (await this.exists(join(t.root, ".git")))) await this.detectRepo();
 		const probed = this.tree;
 		if (probed.top && (writes || probed.top !== t.top)) await this.refreshGit();
-		if (writes) {
-			this.searchIndex = null;
-			this.staleSizes();
-		}
+		if (writes) this.searchIndex = null;
 		const fresh = this.tree;
 		const ignored = new Set(fresh.ignored);
 		const tones: Record<string, string> = {};
@@ -1184,6 +1523,9 @@ export class FileTreeController {
 						hits: since.os === "win32" ? [] : await this.changedSince(t.root, since, NO_REPO_DEPTH),
 						gone: [] as string[],
 					};
+			// Upstream `afterBash` (hooks/activity.ts:108-111): only what the command changed goes stale.
+			if (!fresh.top && since.os === "win32") this.staleSizes();
+			else this.settleSizes([...found.hits, ...found.gone].slice(0, STALE_LIMIT));
 			const hits = found.hits.filter(x => inside(t.root, x) && !underAny(x, ignored, t.root)).slice(0, FIND_LIMIT);
 			await this.revealPaths(hits);
 			const loaded = this.tree;
@@ -1716,6 +2058,8 @@ export class FileTreeController {
 		else if (cur && (key === " " || key === "space"))
 			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : toggle(cur));
 		else if (key === "a") await this.pressHeader("autocollapse");
+		else if (key === "e") this.setColumn(this.column === "age" ? "date" : "age");
+		else if (key === "z") this.jumpOpen();
 		else if (key === "n") this.sortBy("name");
 		else if (key === "g") this.sortBy("git");
 		else if (key === "m") this.sortBy("metric");
@@ -1969,10 +2313,8 @@ export class FileTreeController {
 			await this.refreshGit();
 			if (t.query.trim()) await this.search(t.query);
 		} else if (id === "hidden") this.patch(cur => ({ showHidden: !cur.showHidden }));
-		else if (id === "size") {
-			this.patch(cur => ({ showSize: !cur.showSize }));
-			this.syncAgeTick();
-		} else if (id === "collapse")
+		else if (id === "size") this.setColumn(COLUMNS[(COLUMNS.indexOf(this.column) + 1) % COLUMNS.length] ?? "date");
+		else if (id === "collapse")
 			this.patch(cur => ({
 				expanded: [],
 				nodes: dropBelow(
@@ -2001,8 +2343,179 @@ export class FileTreeController {
 		else if (id === "sort-metric") this.sortBy("metric");
 	}
 
-	/** Rows message `{press: id, ctrl, shift}` (click on a row). */
+	// ---------------------------------------------------------------- z jump list (upstream v0.10.1 hooks/jump.ts)
+
+	/**
+	 * Upstream `zoxideRows`: zoxide's folders and scores, asked at most every 10 s; none when zoxide is missing. The run
+	 * is cached from its start, so keys typed while zoxide still runs do not start another one.
+	 */
+	private zoxideRows(): Promise<Candidate[]> {
+		const now = this.host.now();
+		if (this.zoxideCache && now - this.zoxideCache.at < ZOXIDE_TTL_MS) return this.zoxideCache.rows;
+		const rows = this.host.run(["zoxide", "query", "--list", "--score"], { timeoutMs: ZOXIDE_TIMEOUT_MS }).then(
+			run =>
+				run.exitCode !== 0
+					? []
+					: parseZoxide(run.stdout).map(c => ({
+							path: posix(c.path).replace(/([^:])\/+$/, "$1"),
+							score: c.score,
+						})),
+			() => [],
+		);
+		this.zoxideCache = { at: now, rows };
+		return rows;
+	}
+
+	/** The visits, loaded once (the promise is cached, so visits recorded before the load finishes share it). */
+	private visits(): Promise<Record<string, Visit>> {
+		this.visitsCache ??= this.host.loadState("visits").then(readVisits, () => ({}));
+		return this.visitsCache;
+	}
+
+	/**
+	 * Change the saved visits with `change`, applied by the host to what is stored now, so another pane's visits are kept.
+	 * When the state cannot be written the change still applies to this pane's copy.
+	 */
+	private changeVisits(change: (visits: Record<string, Visit>) => Record<string, Visit>): Promise<void> {
+		const before = this.visits();
+		const after = this.host
+			.updateState("visits", stored => change(readVisits(stored)))
+			.then(readVisits, async () => change(await before));
+		this.visitsCache = after;
+		return after.then(() => undefined);
+	}
+
+	/** Upstream `recordVisit`: one more visit to `dir`, saved for later sessions. */
+	private recordVisit(dir: string): Promise<void> {
+		const now = this.host.now();
+		return this.changeVisits(v => visited(v, dir, now));
+	}
+
+	/** Upstream `forgetVisits`: drop folders that no longer exist from the saved visits. */
+	private forgetVisits(dirs: string[]): Promise<void> {
+		const gone = new Set(dirs);
+		return this.changeVisits(v => Object.fromEntries(Object.entries(v).filter(([d]) => !gone.has(posix(d)))));
+	}
+
+	/**
+	 * Upstream `jumpRefresh`: rebuild the list for the query. Candidates are zoxide's folders, the visited folders (by
+	 * frecency) and the tree's own folders (listed ones, then the folders of the search index, up to 4,000). With no
+	 * query the list shows at most 10 folders, the most recently visited first, filled up with the best scored; with one,
+	 * up to 50 matches ranked zoxide style. A visited folder that is gone (or no longer a folder) is left out and
+	 * forgotten; the root is offered only for a typed query (as upstream).
+	 */
+	private async jumpRefresh(): Promise<void> {
+		const mine = ++this.jumpSeq;
+		const live = () => mine === this.jumpSeq && this.zjump.on;
+		const t = this.tree;
+		const now = this.host.now();
+		const [zox, seen, index] = await Promise.all([this.zoxideRows(), this.visits(), this.indexPaths(t)]);
+		if (!live()) return;
+		const cands: Candidate[] = [...zox];
+		for (const [path, v] of Object.entries(seen)) cands.push({ path: posix(path), score: frecency(v, now) });
+		const dirs = new Set<string>([t.root]);
+		for (const n of t.nodes) if (n.kind === "dir") dirs.add(n.id);
+		for (const p of index) {
+			if (dirs.size >= JUMP_INDEX_LIMIT) break;
+			for (let d = dirname(p); d.length > t.root.length && !dirs.has(d); d = dirname(d)) dirs.add(d);
+		}
+		for (const d of dirs) cands.push({ path: d, score: 0 });
+		const query = this.zjump.query;
+		const typed = query.trim() !== "";
+		const recent = typed
+			? []
+			: recentJump(seen)
+					.map(posix)
+					.filter(p => p !== t.root)
+					.slice(0, JUMP_RECENT * 2);
+		const ranked = typed
+			? rankJump(cands, query)
+			: [...new Set([...recent, ...rankJump(cands, "").filter(p => p !== t.root)])];
+		const remembered = new Set(Object.keys(seen).map(posix));
+		const there = await Promise.all(
+			ranked.map(async p => {
+				if (dirs.has(p) || !remembered.has(p)) return true;
+				const known = this.jumpExists.get(p);
+				if (known !== undefined) return known;
+				const exists = await this.isDir(p);
+				this.jumpExists.set(p, exists);
+				return exists;
+			}),
+		);
+		if (!live()) return;
+		const gone = ranked.filter((_, k) => !there[k]);
+		if (gone.length) await this.forgetVisits(gone);
+		if (!live()) return;
+		this.zjump.rows = ranked.filter((_, k) => there[k]).slice(0, typed ? undefined : JUMP_RECENT);
+		this.zjump.when = Object.fromEntries(Object.entries(seen).map(([p, v]) => [posix(p), v.at]));
+		this.zjump.sel = Math.min(this.zjump.sel, Math.max(0, this.zjump.rows.length - 1));
+		this.host.invalidate();
+	}
+
+	/** Upstream `jumpOpen` (`z`): open the list on the recent folders and move the keyboard to its input. */
+	jumpOpen(): void {
+		this.zjump = { ...this.zjump, on: true, query: "", sel: 0, rows: [] };
+		this.jumpExists.clear();
+		void this.jumpRefresh();
+		void this.host.focusPane("jump");
+		this.host.invalidate();
+	}
+
+	/** Upstream `jumpInput`: the typed query changed; the list ranks again from its first row. */
+	async jumpInput(value: string): Promise<void> {
+		if (!this.zjump.on) return;
+		this.zjump.query = value;
+		this.zjump.sel = 0;
+		this.host.invalidate();
+		await this.jumpRefresh();
+	}
+
+	/** Upstream `jumpClose`: close the list (and give the keyboard back to the tree with `refocus`). */
+	jumpClose(refocus = false): void {
+		if (!this.zjump.on) return;
+		this.zjump = { ...this.zjump, on: false, query: "", sel: 0, rows: [] };
+		this.jumpSeq += 1;
+		this.host.invalidate();
+		if (refocus) void this.host.focusPane("nav-o");
+	}
+
+	/**
+	 * Upstream `jumpTo`: root the tree at `dir` (it stops following the cwd, as after a double-clicked folder). A folder
+	 * that is gone, or is now a file, is forgotten, said in a toast, and the list refreshes without it. Host difference: omp's session stays
+	 * where it is (upstream also moves Claude with `/cd`; omp 19 gives extensions no command to move the session).
+	 */
+	private async jumpTo(dir: string): Promise<void> {
+		if (!(await this.isDir(dir))) {
+			await this.forgetVisits([dir]);
+			this.host.toast(`${this.shortPath(dir)} no longer exists`);
+			void this.jumpRefresh();
+			return;
+		}
+		this.jumpClose(true);
+		this.follow = false;
+		await this.reset(dir);
+	}
+
+	/** Upstream `jumpKey` for the keys that are not typing: Esc closes, Enter jumps, Up and Down pick a row. */
+	async jumpKey(key: "escape" | "return" | "up" | "down"): Promise<void> {
+		const j = this.zjump;
+		if (!j.on) return;
+		if (key === "escape") this.jumpClose(true);
+		else if (key === "return") {
+			const dir = j.rows[j.sel];
+			if (dir) await this.jumpTo(dir);
+		} else {
+			j.sel = Math.max(0, Math.min(j.rows.length - 1, j.sel + (key === "up" ? -1 : 1)));
+			this.host.invalidate();
+		}
+	}
+
+	/** Rows message `{press: id, ctrl, shift}` (click on a row; in the z list, on a folder to jump to). */
 	async rowsPress(id: string, mods: { ctrl?: boolean; shift?: boolean } = {}): Promise<void> {
+		if (this.zjump.on) {
+			if (this.zjump.rows.includes(id)) await this.jumpTo(id);
+			return;
+		}
 		void this.sync();
 		const t = this.tree;
 		const n = t.nodes.find(x => x.id === id);
@@ -2032,8 +2545,15 @@ export class FileTreeController {
 		void this.sync();
 	}
 
-	/** Rows message `{key, ctrl, shift}`: a key while the rows (or preview) have focus. Ctrl is ignored. */
+	/**
+	 * Rows message `{key, ctrl, shift}`: a key while the rows (or preview) have focus. Ctrl is ignored. While the z list
+	 * is open its keys go to it (upstream `navigate`); typing reaches it through {@link jumpInput}.
+	 */
 	async rowsKey(key: string, mods: { ctrl?: boolean; shift?: boolean } = {}): Promise<void> {
+		if (this.zjump.on) {
+			if (key === "escape" || key === "return" || key === "up" || key === "down") await this.jumpKey(key);
+			return;
+		}
 		void this.sync();
 		const t = this.tree;
 		if (t.preview) {
@@ -2061,6 +2581,7 @@ export class FileTreeController {
 	/** Mouse wheel over the pane (`ui.scroll`); at least 3 rows per event. `overSplit`: the pointer is on the split. */
 	async scroll(by: number, overSplit = false): Promise<void> {
 		const t = this.tree;
+		if (this.zjump.on) return;
 		const step = Math.sign(by) * Math.max(3, Math.abs(by));
 		if (t.preview) {
 			await this.scrollPreview(step);

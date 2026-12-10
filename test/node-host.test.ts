@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunResult } from "../src/host";
@@ -31,6 +31,7 @@ const hooks = (log: string[] = []): HostHooks => ({
 	closePane: () => log.push("close"),
 	focusPane: k => log.push(`focus:${k}`),
 	writeTerminal: s => log.push(`term:${s}`),
+	saveColumn: c => log.push(`column:${c}`),
 });
 
 describe("tmux sizer", () => {
@@ -446,5 +447,52 @@ describe("watch", () => {
 	test("watching a missing directory is harmless", () => {
 		const stop = new NodeHost(hooks()).watch([`${dir}/missing/index`], () => {});
 		stop();
+	});
+});
+
+describe.skipIf(process.platform === "win32")("run children", () => {
+	const alive = (pid: number) => {
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	/** Real time: the processes are real. Polls until `pid` is gone, at most 2 s. */
+	const gone = async (pid: number) => {
+		for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(20);
+		return !alive(pid);
+	};
+	const pidIn = async (file: string) => {
+		for (let i = 0; i < 100 && !existsSync(file); i++) await Bun.sleep(20);
+		return Number(readFileSync(file, "utf8").trim());
+	};
+
+	test("a timed-out command and the process it started are both killed", async () => {
+		const host = new NodeHost(hooks());
+		const file = join(dir, "pid");
+		const run = host.run(["sh", "-c", `sleep 30 & echo $! > '${file}'; wait`], { timeoutMs: 300 });
+		await expect(run).rejects.toThrow("timed out");
+		expect(await gone(await pidIn(file))).toBe(true);
+	});
+
+	test("disposing the host kills its running commands and their children, but not a process that left the group", async () => {
+		const host = new NodeHost(hooks());
+		const kept = join(dir, "kept");
+		await host.run([
+			"sh",
+			"-c",
+			`perl -e 'use POSIX; setsid(); sleep 30' </dev/null >/dev/null 2>&1 & echo $! > '${kept}'`,
+		]);
+		const file = join(dir, "pid");
+		const run = host.run(["sh", "-c", `sleep 30 & echo $! > '${file}'; wait`]).catch(() => null);
+		const child = await pidIn(file);
+		host.dispose();
+		expect(await gone(child)).toBe(true);
+		await run;
+		const opener = await pidIn(kept);
+		expect(alive(opener)).toBe(true);
+		process.kill(opener, "SIGKILL");
 	});
 });

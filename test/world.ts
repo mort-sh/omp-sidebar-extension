@@ -39,6 +39,18 @@ export type World = {
 	mtimes?: Record<string, number>;
 	/** Exit code of every newest-file scan (`sh -c NEWEST_SH`); absent = the scan works over `dirs` and `mtimes`. */
 	newestExit?: number;
+	/** Line and file count scans (`find <dir>/. ...`) throw this many times first, as a timed-out run does. */
+	countThrows?: number;
+	/** Milliseconds each successive line or file count scan takes. */
+	countDelays?: number[];
+	/** Folders whose line and file count scans always throw. */
+	countFail?: string[];
+	/** The host's saved state (`loadState` / `updateState`); worlds that share this object share it across sessions. */
+	state?: Record<string, unknown>;
+	/** `zoxide query --list --score` output; absent = zoxide is not installed (the run throws). */
+	zoxide?: string;
+	/** Milliseconds each zoxide run takes. */
+	zoxideDelay?: number;
 };
 
 export type Ran = string[][];
@@ -106,6 +118,8 @@ export class TestHost implements Host {
 	closes = 0;
 	focuses: FocusKey[] = [];
 	copied: string[] = [];
+	/** Every `saveColumn` call, in order. */
+	savedColumns: Options["column"][] = [];
 	envs: Record<string, string>[] = [];
 	watches: { paths: string[]; onChange: (p: string) => void }[] = [];
 	invalidations = 0;
@@ -180,6 +194,16 @@ export class TestHost implements Host {
 		const ok = (stdout: string): RunResult => ({ exitCode: 0, stdout, stderr: "", isStdoutTruncated: false });
 		const exit = w.exits?.[argv[0] ?? ""];
 		if (exit) return { exitCode: exit[0], stdout: "", stderr: exit[1], isStdoutTruncated: false };
+		if (argv[0] === "find" && argv[1]?.endsWith("/.")) {
+			const delay = w.countDelays?.shift();
+			if (delay) await this.clock.sleep(delay);
+			if (w.countFail?.some(d => argv[1] === `${d}/.`)) throw new Error("find timed out after 15000 ms");
+			if (w.countThrows) {
+				w.countThrows--;
+				throw new Error("find timed out after 15000 ms");
+			}
+			return ok(this.counted(argv));
+		}
 		if (argv[0] === "find" && w.find !== undefined) return ok(w.find);
 		if (argv[0] === "du") {
 			const delay = w.duDelays?.shift();
@@ -187,6 +211,11 @@ export class TestHost implements Host {
 			return ok(w.du?.[argv.at(-1) ?? ""] ?? "");
 		}
 		if (argv[0] === "uname") return ok(w.os === "darwin" ? "Darwin\n" : "Linux\n");
+		if (argv[0] === "zoxide") {
+			if (w.zoxideDelay) await this.clock.sleep(w.zoxideDelay);
+			if (w.zoxide === undefined) throw new Error("spawn zoxide ENOENT");
+			return ok(w.zoxide);
+		}
 		if (argv[0] === "sh" && argv[2] === NEWEST_SH) {
 			if (w.newestExit)
 				return { exitCode: w.newestExit, stdout: "", stderr: "find failed", isStdoutTruncated: false };
@@ -233,6 +262,41 @@ export class TestHost implements Host {
 		};
 		walk(dir, [dir]);
 		return [...newest].map(([d, secs]) => `${secs} ${d}`).join("\n");
+	}
+
+	/**
+	 * What `find <dir>/. [-maxdepth 1] <prune> -type f ...` prints for this world: `path:count` per file for the `loc`
+	 * scan (`grep -cvIH` of the file's text in `files`: non-blank lines, 0 for a binary file with a NUL byte or a file
+	 * with no text), or one path per file for the `files` scan. Links are not followed (`find` without `-L`).
+	 */
+	private counted(argv: string[]): string {
+		const dir = (argv[1] ?? "").slice(0, -2);
+		const shallow = argv.includes("-maxdepth");
+		const pruned = new Set(argv.filter((_, i) => argv[i - 1] === "-name"));
+		const skip = argv
+			.filter((_, i) => argv[i - 1] === "-iname")
+			.map(g => new RegExp(`^${g.replace(/[.]/g, "\\.").replace(/\*/g, ".*")}$`, "i"));
+		const loc = argv.includes("-exec");
+		const out: string[] = [];
+		const walk = (d: string, rel: string) => {
+			for (const [name, kind] of this.dirOf(d) ?? []) {
+				const path = `${d}/${name}`;
+				if (this.w.links?.includes(path)) continue;
+				if (kind === "dir") {
+					if (!shallow && !pruned.has(name)) walk(path, `${rel}${name}/`);
+					continue;
+				}
+				const shown = `${dir}/./${rel}${name}`;
+				if (!loc) out.push(shown);
+				else if (!skip.some(r => r.test(name))) {
+					const text = this.w.files?.[path] ?? "";
+					const lines = text.includes("\0") ? 0 : text.split("\n").filter(l => l.trim() !== "").length;
+					out.push(`${shown}:${lines}`);
+				}
+			}
+		};
+		walk(dir, "");
+		return out.length ? `${out.join("\n")}\n` : "";
 	}
 
 	env(name: string): string | undefined {
@@ -282,6 +346,17 @@ export class TestHost implements Host {
 	}
 	async focusPane(key: FocusKey): Promise<void> {
 		this.focuses.push(key);
+	}
+	async loadState(key: "visits"): Promise<unknown> {
+		return this.w.state?.[key];
+	}
+	async updateState(key: "visits", update: (stored: unknown) => unknown): Promise<unknown> {
+		this.w.state ??= {};
+		this.w.state[key] = update(this.w.state[key]);
+		return this.w.state[key];
+	}
+	saveColumn(column: Options["column"]): void {
+		this.savedColumns.push(column);
 	}
 }
 

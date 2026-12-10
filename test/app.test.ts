@@ -1199,3 +1199,24 @@ describe("closing and resizing", () => {
 		expect(b.app.ctl?.tree.flashOn).toBe(true);
 	});
 });
+
+describe("auto-sizing and the z list", () => {
+	test("the pane does not fit itself while the z list is open, and fits the tree again once it closes", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200 } });
+		await b.clock.advance(1);
+		expect(b.sizer?.resizes).toEqual([30]);
+		b.term.send("z");
+		await b.clock.settle();
+		expect(b.app.ctl?.zjump.on).toBe(true);
+		const path = `${root}/sub/${longName}`;
+		b.transport.emit({ t: "toolStart", call: { id: "r1", kind: "read", path }, cwd: root });
+		b.transport.emit({ t: "toolEnd", id: "r1", result: { isError: false }, cwd: root });
+		await b.clock.advance(2_000);
+		expect(b.sizer?.resizes).toEqual([30]);
+		b.term.send("\x1b");
+		await b.clock.advance(2_000);
+		expect(b.app.ctl?.zjump.on).toBe(false);
+		expect(b.sizer?.resizes.length).toBe(2);
+		expect(b.sizer?.resizes.at(-1) ?? 0).toBeGreaterThan(30);
+	});
+});

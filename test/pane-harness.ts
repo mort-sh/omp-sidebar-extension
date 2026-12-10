@@ -115,6 +115,7 @@ export class PaneTestHost extends TestHost implements PaneHost {
 		this.light = light;
 	}
 	setSessionId(): void {}
+	setStateFile(): void {}
 	override invalidate(): void {
 		if (this.queued) return;
 		this.queued = true;
@@ -138,6 +139,10 @@ export class PaneTestHost extends TestHost implements PaneHost {
 	override async focusPane(key: "nav-o" | "q" | "edit" | "back"): Promise<void> {
 		await super.focusPane(key);
 		this.hooks.focusPane(key);
+	}
+	override saveColumn(column: Options["column"]): void {
+		super.saveColumn(column);
+		this.hooks.saveColumn(column);
 	}
 }
 

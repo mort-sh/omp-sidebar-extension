@@ -1,5 +1,6 @@
 // Contract between the host-agnostic file-tree core and whatever TUI host drives it.
 // Derived from the engine surface used by data-goblin/claude-code-filetree v0.2.26 (MIT, Copyright (c) 2026 Kurt Buhler).
+import type { COLUMNS } from "./constants";
 
 /** One directory entry as returned by {@link Host.list}. `isLink` marks a symlink (not followed by `list`). */
 export interface HostEntry {
@@ -32,8 +33,8 @@ export interface Timer {
 	cancel(): void;
 }
 
-/** Keys of the elements the controller may ask the host to focus inside the pane. */
-export type FocusKey = "nav-o" | "q" | "edit" | "back";
+/** Keys of the elements the controller may ask the host to focus inside the pane (`jump`: the z list's input). */
+export type FocusKey = "nav-o" | "q" | "edit" | "back" | "jump";
 
 /** Everything the controller needs from the outside world. All paths are the host's native paths. */
 export interface Host {
@@ -75,6 +76,21 @@ export interface Host {
 	closePane(): Promise<void>;
 	/** Move keyboard focus to a keyed element of the pane. */
 	focusPane(key: FocusKey): Promise<void>;
+	/**
+	 * The right column the header button or `e` stopped on (upstream saves it as its `column` option): the host keeps it
+	 * as the default for later sessions.
+	 */
+	saveColumn(column: Options["column"]): void;
+	/**
+	 * Upstream `$.state`: plugin state that outlives the pane and the session (`visits`: the z list's folder visits).
+	 * Resolves undefined when nothing was saved or it cannot be read.
+	 */
+	loadState(key: "visits"): Promise<unknown>;
+	/**
+	 * Change plugin state under `key`: `update` gets what is stored now (also another pane's latest write) and returns
+	 * the new value, which is written and resolved. Rejects when it cannot be written.
+	 */
+	updateState(key: "visits", update: (stored: unknown) => unknown): Promise<unknown>;
 }
 
 /** The upstream `userConfig` options this port carries (plugin.json), same allowed values and defaults except `column`. */
@@ -87,8 +103,16 @@ export interface Options {
 	follow: "on" | "off";
 	/** `on`: open the pane at session start. */
 	start: "on" | "off";
-	/** Default right column: `date` | `age` | `size` (host difference: `age` by default, upstream `date`). */
-	column: "date" | "age" | "size";
+	/** Default right column, one of {@link COLUMNS} (host difference: `age` by default, upstream `date`). */
+	column: (typeof COLUMNS)[number];
+	/** How the date column writes a day (upstream v0.10.1 `dates`): `year-month-day` | `day-month` | `month-day`. */
+	dates: "year-month-day" | "day-month" | "month-day";
+	/** How the date column writes the time (upstream v0.10.1 `clock`): `24h` | `12h`. */
+	clock: "24h" | "12h";
+	/** How the age column writes an age (upstream v0.10.1 `ageStyle`): `short` (12m) | `words` (12 minutes ago). */
+	ageStyle: "short" | "words";
+	/** `loc` column (upstream v0.10.1 `long`): a file with more non-blank lines shows its count in red; `off` = never. */
+	long: string;
 	/** `on`: show the git hint line outside a repo. */
 	hints: "on" | "off";
 	/** `on`: a Name / Git / value header row above the tree (upstream v0.8.3 `headers`). */
@@ -112,6 +136,10 @@ export const DEFAULT_OPTIONS: Options = {
 	follow: "on",
 	start: "on",
 	column: "age",
+	dates: "year-month-day",
+	clock: "24h",
+	ageStyle: "short",
+	long: "500",
 	hints: "on",
 	headers: "on",
 	collapse: "off",

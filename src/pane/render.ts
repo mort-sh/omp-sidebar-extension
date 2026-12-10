@@ -374,13 +374,14 @@ export function renderPane(
 				),
 			);
 		}
-		// Search input: "/ " + ": " + value or placeholder, clear button at the right.
+		// Search input: "/ " + chip + ": " + value or placeholder, clear button at the right.
 		{
 			const y = lines.length;
 			const s = v.search;
 			const focused = ui.focus === "search";
 			const prefix = [
 				...cellsOf(s.label, focused ? { fg: theme.accent, bold: true } : {}),
+				...(s.chip ? cellsOf(s.chip.text, { fg: s.chip.color, bold: true }) : []),
 				...cellsOf(": ", { dim: true }),
 			];
 			const prefixW = width(prefix);
@@ -446,12 +447,12 @@ export function renderPane(
 			const indent = Math.max(0, Math.min(4, contentW - rightW - h.name.label.length - 2));
 			const leftW = Math.max(0, contentW - rightW);
 			const shownName = clip(name, Math.max(0, leftW - indent), "none");
-			if (shownName.length) hit(indent, indent + width(shownName), y, h.name.key);
+			if (shownName.length && h.name.key) hit(indent, indent + width(shownName), y, h.name.key);
 			let x = leftW;
 			const right: Cell[] = [];
 			for (const b of boxes) {
 				const blank = b.width - width(b.cells);
-				hit(x + blank, x + b.width, y, b.cell.key);
+				if (b.cell.key) hit(x + blank, x + b.width, y, b.cell.key);
 				right.push(...spaces(blank), ...b.cells);
 				x += b.width;
 			}
