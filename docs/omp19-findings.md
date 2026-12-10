@@ -159,7 +159,8 @@ with its release (0.46.1: `b1a5f508d9876e28bb24ae095ddea3168a74522b8ddb6b1b9f556
   (median 193), `list-tabs --json` 18-25 ms, `resize` 18-29 ms. The review measured `list-panes` at 305-336 ms on
   0.44.0. So a six-step fit (a read, six steps, a read-back) takes about 0.25 s on 0.46.1 and 0.5-0.8 s on 0.44.0: a
   resize can start while it runs. One against the steps is the user's (the pane withdraws its request); one the same
-  way cannot be told from a step and is fitted over (the pane stops its steps and fits again from where it lands).
+  way is seen as someone else's move, but with an own step possibly still landing the final width is unknown, so it is
+  not saved and is fitted over (the pane stops its steps and fits again from where it lands).
   Verified by: run (2026-12-10).
 - Zellij hands the `TMUX`/`TMUX_PANE` of the terminal it was started in to its panes: started with
   `TMUX=/private/tmp/tmux-501/default,4242,0 TMUX_PANE=%7`, a pane of a 0.46.1 and of a 0.44.0 session saw both, next

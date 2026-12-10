@@ -409,8 +409,9 @@ export class PaneApp {
 	 *   pane's own request (a clamp holds only while the pane stays where it was clamped). For Zellij that is the width
 	 *   read back, whichever step it rounded to. A landing more than a column under its target fits again from there
 	 *   (`again`), and a new window width refits.
-	 * - Stopped because the pane moved further its own way (`overrun`): not the user's either, since a move that way
-	 *   cannot be told from the pane's own steps. The pane fits again from where it is (in the new window, if any).
+	 * - Stopped because someone else moved the pane further its own way (`overrun`): not the user's either, since an own
+	 *   step may still be landing and the final width is unknown. The pane fits again from where it is (in the new
+	 *   window, if any).
 	 * - Within a second of a request that ended without a landing after it may have moved the pane (a timed-out step, a
 	 *   failed read-back; fitting stopped quietly then, `ownMove`): that move, not the user's.
 	 * - Auto-sizing whose start found no window (`unstarted`), settling within a second of that start: this may be the
