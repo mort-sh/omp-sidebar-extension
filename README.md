@@ -361,9 +361,10 @@ docs/               omp19-findings.md and the generated pictures in images/
 
 The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
 terminal with a fake host and a manual clock, and converts the terminal's cells to SVG with `scripts/term-svg.ts`. The
-script itself draws only the window frame, the omp stand-in on the left of the hero, the `/filetree` prompt line and the
-`Warning:` prefix and colour of the extension's own no-host message. Two runs give identical files, and
-`bun scripts/screenshots.ts --check` (run by `bun test`) fails when a picture differs from what the pane draws now.
+script itself draws only the window frame, the omp stand-in on the left of the hero and the one-column divider between
+it and the pane, the `/filetree` prompt line and the `Warning:` prefix and colour of the extension's own no-host
+message. Two runs give identical files, and `bun scripts/screenshots.ts --check` (run by `bun test`) fails when a
+picture differs from what the pane draws now.
 Nerd Font icons are drawn as vector outlines taken from the pinned Symbols Nerd Font Mono (v3.5.1, see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed as `scripts/nerd-glyphs.json`, so they look right on
 GitHub and in viewers without the font; a test fails when `src/` uses an icon that file lacks, and `bun run nerd-glyphs`

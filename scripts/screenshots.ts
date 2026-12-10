@@ -4,9 +4,9 @@
 //
 // Every pane row comes from the real pane program: a `PaneApp` runs on an @xterm/headless terminal
 // (test/pane-harness.ts) with a fake host on a manual clock, and scripts/term-svg.ts converts the xterm buffer cells
-// to SVG. The script itself draws only the window frame, the omp stand-in on the left of the hero, the `/filetree`
-// prompt line and the `Warning:` prefix and colour of the extension's own no-host message. Nothing reads the wall
-// clock, so two runs give identical files.
+// to SVG. The script itself draws only the window frame, the omp stand-in on the left of the hero and the one-column
+// divider between it and the pane, the `/filetree` prompt line and the `Warning:` prefix and colour of the extension's
+// own no-host message. Nothing reads the wall clock, so two runs give identical files.
 // The pane runs with `glyphs: "nerd"`; its Nerd Font icons are drawn as vector outlines from scripts/nerd-glyphs.json
 // (GitHub shows README SVGs without web fonts, so icon characters in <text> would be tofu).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
