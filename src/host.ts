@@ -86,8 +86,11 @@ export interface Host {
 	 * Resolves undefined when nothing was saved or it cannot be read.
 	 */
 	loadState(key: "visits"): Promise<unknown>;
-	/** Save plugin state under `key`; rejects when it cannot be written. */
-	saveState(key: "visits", value: unknown): Promise<void>;
+	/**
+	 * Change plugin state under `key`: `update` gets what is stored now (also another pane's latest write) and returns
+	 * the new value, which is written and resolved. Rejects when it cannot be written.
+	 */
+	updateState(key: "visits", update: (stored: unknown) => unknown): Promise<unknown>;
 }
 
 /** The upstream `userConfig` options this port carries (plugin.json), same allowed values and defaults except `column`. */

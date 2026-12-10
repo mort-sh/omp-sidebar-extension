@@ -1,6 +1,18 @@
 // The real `Host` on Bun/Node for the standalone pane program.
 import { watch as fsWatch } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	lstat,
+	mkdir,
+	open,
+	readdir,
+	readFile,
+	realpath,
+	rename,
+	stat,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { FocusKey, Host, HostEntry, HostStat, Options, RunResult, Timer } from "../host";
 
@@ -26,7 +38,7 @@ export interface PaneHost extends Host {
 	setCwd(cwd: string): void;
 	setLight(light: boolean): void;
 	setSessionId(id: string): void;
-	/** Where `saveState` keeps state across sessions (`hello.stateFile`); undefined keeps it in memory. */
+	/** Where `updateState` keeps state across sessions (`hello.stateFile`); undefined keeps it in memory. */
 	setStateFile(file: string | undefined): void;
 }
 
@@ -302,6 +314,30 @@ async function readCapped(
 	return { text: new TextDecoder().decode(Buffer.concat(chunks)), truncated };
 }
 
+/** State file updates in this process, one chain per file (two hosts on one file wait for each other). */
+const stateWrites = new Map<string, Promise<unknown>>();
+
+/**
+ * Take `lock` (created exclusively) for a state file update across processes; resolves with its release. Waits up to
+ * 2 s; a lock older than 10 s is left over from a crash and taken over; after 2 s the update goes ahead anyway.
+ */
+async function lockFile(lock: string): Promise<() => Promise<void>> {
+	for (let i = 0; i < 80; i++) {
+		try {
+			await (await open(lock, "wx", 0o600)).close();
+			return () => unlink(lock).catch(() => {});
+		} catch {
+			const age = await stat(lock).then(
+				s => Date.now() - s.mtimeMs,
+				() => 0,
+			);
+			if (age > 10_000) await unlink(lock).catch(() => {});
+			else await new Promise(r => setTimeout(r, 25));
+		}
+	}
+	return async () => {};
+}
+
 export class NodeHost implements PaneHost {
 	readonly platform: "win32" | "darwin" | "linux";
 	private cwdValue: string;
@@ -314,8 +350,6 @@ export class NodeHost implements PaneHost {
 	private stateFile: string | undefined;
 	/** State without a file (the demo pane, or a `hello` without `stateFile`). */
 	private memory: Record<string, unknown> = {};
-	/** Saves run one after another, so two never write the same temp file at once. */
-	private saving: Promise<void> = Promise.resolve();
 
 	constructor(
 		private hooks: HostHooks,
@@ -356,24 +390,43 @@ export class NodeHost implements PaneHost {
 	}
 
 	/**
-	 * Read the file, change one key, write a temp file and rename it over the file: the file's other keys survive, and a
-	 * crash never leaves half a file.
+	 * Read the file, apply `update` to the key's stored value, write a temp file (mode 0600: it lists visited folders)
+	 * and rename it over the file. Updates of one file run one at a time in this process, and under a lock file
+	 * (`<file>.lock`) across processes, so two panes never lose each other's change. A symlinked state file is written
+	 * through to its target; a failed rename leaves no temp file behind.
 	 */
-	saveState(key: "visits", value: unknown): Promise<void> {
+	updateState(key: "visits", update: (stored: unknown) => unknown): Promise<unknown> {
 		const file = this.stateFile;
 		if (!file) {
-			this.memory[key] = value;
-			return Promise.resolve();
+			this.memory[key] = update(this.memory[key]);
+			return Promise.resolve(this.memory[key]);
 		}
 		const write = async () => {
-			const all = { ...(await this.readState(file)), [key]: value };
-			await mkdir(dirname(file), { recursive: true });
-			const tmp = `${file}.${process.pid}.tmp`;
-			await writeFile(tmp, `${JSON.stringify(all, null, "\t")}\n`, "utf8");
-			await rename(tmp, file);
+			const target = await realpath(file).catch(() => file);
+			await mkdir(dirname(target), { recursive: true });
+			const unlock = await lockFile(`${target}.lock`);
+			try {
+				const all = await this.readState(target);
+				all[key] = update(all[key]);
+				const tmp = `${target}.${process.pid}.tmp`;
+				try {
+					await writeFile(tmp, `${JSON.stringify(all, null, "\t")}\n`, { encoding: "utf8", mode: 0o600 });
+					await chmod(tmp, 0o600);
+					await rename(tmp, target);
+				} catch (err) {
+					await unlink(tmp).catch(() => {});
+					throw err;
+				}
+				return all[key];
+			} finally {
+				await unlock();
+			}
 		};
-		const done = this.saving.then(write);
-		this.saving = done.catch(() => {});
+		const done = (stateWrites.get(file) ?? Promise.resolve()).then(write);
+		stateWrites.set(
+			file,
+			done.catch(() => {}),
+		);
 		return done;
 	}
 

@@ -1,6 +1,16 @@
 // The z folder jump list (upstream v0.10.1 hooks/jump.ts, specs.ts, columns.tsx, searchbar.tsx, pane.tsx).
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { frecency, jumpMatch, parseZoxide, rankJump, readVisits, terms, visited } from "../src/jump";
@@ -172,35 +182,71 @@ describe("the pane program", () => {
 		expect(b.app.ctl?.zjump.on).toBe(false);
 	});
 
-	test("the real host keeps state in its file, next to other keys", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "ft-state-"));
+	const host = () =>
+		new NodeHost(
+			{
+				repaint() {},
+				toast() {},
+				openPane() {},
+				closePane() {},
+				focusPane() {},
+				writeTerminal() {},
+				saveColumn() {},
+			},
+			realClock,
+		);
+	const tmp = () => mkdtempSync(join(tmpdir(), "ft-state-"));
+
+	test("without a file the host keeps state in memory", async () => {
+		const h = host();
+		expect(await h.loadState("visits")).toBeUndefined();
+		expect(await h.updateState("visits", () => ({ "/a": { n: 1, at: 2 } }))).toEqual({ "/a": { n: 1, at: 2 } });
+		expect(await h.loadState("visits")).toEqual({ "/a": { n: 1, at: 2 } });
+	});
+
+	test("two panes recording at once keep both visits; the file is 0600 and keeps its other keys", async () => {
+		const dir = tmp();
 		try {
-			const host = new NodeHost(
-				{
-					repaint() {},
-					toast() {},
-					openPane() {},
-					closePane() {},
-					focusPane() {},
-					writeTerminal() {},
-					saveColumn() {},
-				},
-				realClock,
-			);
-			expect(await host.loadState("visits")).toBeUndefined();
-			await host.saveState("visits", { "/a": { n: 1, at: 2 } });
-			expect(await host.loadState("visits")).toEqual({ "/a": { n: 1, at: 2 } });
 			const file = join(dir, "nested", "state.json");
-			host.setStateFile(file);
-			expect(await host.loadState("visits")).toBeUndefined();
-			await Promise.all([
-				host.saveState("visits", { "/b": { n: 1, at: 3 } }),
-				host.saveState("visits", { "/c": 1 }),
-			]);
-			expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ visits: { "/c": 1 } });
-			expect(await host.loadState("visits")).toEqual({ "/c": 1 });
+			const a = host();
+			const b = host();
+			a.setStateFile(file);
+			b.setStateFile(file);
+			await Promise.all(
+				[a, b, a, b].map((h, i) => h.updateState("visits", stored => visited(readVisits(stored), `/d${i}`, i + 1))),
+			);
+			expect(Object.keys(readVisits(await a.loadState("visits"))).sort()).toEqual(["/d0", "/d1", "/d2", "/d3"]);
+			if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+			expect(readdirSync(join(dir, "nested"))).toEqual(["state.json"]);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	test("a failed rename leaves no temp file; a symlinked state file is written through to its target", async () => {
+		const dir = tmp();
+		try {
+			const h = host();
+			mkdirSync(join(dir, "blocked"));
+			h.setStateFile(join(dir, "blocked"));
+			await expect(h.updateState("visits", () => ({}))).rejects.toThrow();
+			expect(readdirSync(dir)).toEqual(["blocked"]);
+			const real = join(dir, "real.json");
+			writeFileSync(real, '{"other": 1}\n');
+			symlinkSync(real, join(dir, "link.json"));
+			h.setStateFile(join(dir, "link.json"));
+			await h.updateState("visits", () => ({ "/x": { n: 1, at: 1 } }));
+			expect(lstatSync(join(dir, "link.json")).isSymbolicLink()).toBe(true);
+			expect(JSON.parse(readFileSync(real, "utf8"))).toEqual({ other: 1, visits: { "/x": { n: 1, at: 1 } } });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("visits recorded before the first load finished are all kept", async () => {
+		const w = world();
+		const s = makeWorld(w);
+		await Promise.all([s.ctl.reset(`${ROOT}/api`), s.ctl.reset(`${ROOT}/web`), s.ctl.reset(ROOT)]);
+		expect(Object.keys(readVisits(w.state?.visits)).sort()).toEqual([ROOT, `${ROOT}/api`, `${ROOT}/web`]);
 	});
 });

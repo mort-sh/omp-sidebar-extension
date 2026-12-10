@@ -45,7 +45,7 @@ export type World = {
 	countDelays?: number[];
 	/** Folders whose line and file count scans always throw. */
 	countFail?: string[];
-	/** The host's saved state (`loadState` / `saveState`); worlds that share this object share it across sessions. */
+	/** The host's saved state (`loadState` / `updateState`); worlds that share this object share it across sessions. */
 	state?: Record<string, unknown>;
 	/** `zoxide query --list --score` output; absent = zoxide is not installed (the run throws). */
 	zoxide?: string;
@@ -347,9 +347,10 @@ export class TestHost implements Host {
 	async loadState(key: "visits"): Promise<unknown> {
 		return this.w.state?.[key];
 	}
-	async saveState(key: "visits", value: unknown): Promise<void> {
+	async updateState(key: "visits", update: (stored: unknown) => unknown): Promise<unknown> {
 		this.w.state ??= {};
-		this.w.state[key] = value;
+		this.w.state[key] = update(this.w.state[key]);
+		return this.w.state[key];
 	}
 	saveColumn(column: Options["column"]): void {
 		this.savedColumns.push(column);

@@ -306,7 +306,7 @@ export class FileTreeController {
 	private jumpExists = new Map<string, boolean>();
 	private zoxideCache: { at: number; rows: Candidate[] } | null = null;
 	/** The visits as last loaded or saved (upstream `visitsCache`). */
-	private visitsCache: Record<string, Visit> | null = null;
+	private visitsCache: Promise<Record<string, Visit>> | null = null;
 
 	constructor(
 		readonly host: Host,
@@ -2353,22 +2353,35 @@ export class FileTreeController {
 		return rows;
 	}
 
-	private async visits(): Promise<Record<string, Visit>> {
-		this.visitsCache ??= readVisits(await this.host.loadState("visits").catch(() => undefined));
+	/** The visits, loaded once (the promise is cached, so visits recorded before the load finishes share it). */
+	private visits(): Promise<Record<string, Visit>> {
+		this.visitsCache ??= this.host.loadState("visits").then(readVisits, () => ({}));
 		return this.visitsCache;
 	}
 
+	/**
+	 * Change the saved visits with `change`, applied by the host to what is stored now, so another pane's visits are kept.
+	 * When the state cannot be written the change still applies to this pane's copy.
+	 */
+	private changeVisits(change: (visits: Record<string, Visit>) => Record<string, Visit>): Promise<void> {
+		const before = this.visits();
+		const after = this.host
+			.updateState("visits", stored => change(readVisits(stored)))
+			.then(readVisits, async () => change(await before));
+		this.visitsCache = after;
+		return after.then(() => undefined);
+	}
+
 	/** Upstream `recordVisit`: one more visit to `dir`, saved for later sessions. */
-	private async recordVisit(dir: string): Promise<void> {
-		this.visitsCache = visited(await this.visits(), dir, this.host.now());
-		await this.host.saveState("visits", this.visitsCache).catch(() => undefined);
+	private recordVisit(dir: string): Promise<void> {
+		const now = this.host.now();
+		return this.changeVisits(v => visited(v, dir, now));
 	}
 
 	/** Upstream `forgetVisits`: drop folders that no longer exist from the saved visits. */
-	private async forgetVisits(dirs: string[]): Promise<void> {
+	private forgetVisits(dirs: string[]): Promise<void> {
 		const gone = new Set(dirs);
-		this.visitsCache = Object.fromEntries(Object.entries(await this.visits()).filter(([d]) => !gone.has(posix(d))));
-		await this.host.saveState("visits", this.visitsCache).catch(() => undefined);
+		return this.changeVisits(v => Object.fromEntries(Object.entries(v).filter(([d]) => !gone.has(posix(d)))));
 	}
 
 	/**
