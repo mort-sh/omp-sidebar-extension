@@ -444,6 +444,23 @@ async function sort(): Promise<Grid> {
 	return grid;
 }
 
+/** `p` on users.ts: the split preview under the tree, the size of the sort scene so the two pair up. */
+async function split(): Promise<Grid> {
+	const shot = await bootShot(PROJECT, { columns: 56, rows: 18 });
+	await clickRow(shot, "src");
+	await clickRow(shot, "routes");
+	await clickRow(shot, "users.ts");
+	shot.term.send("p");
+	await shot.clock.settle();
+	const grid = await capture(shot);
+	const range = once(grid, `1–4/${USERS_TS.split("\n").length}`);
+	expectOnRow(grid, "1–4/", "src/routes/users.ts");
+	once(grid, "1 import { Router }");
+	once(grid, "4 const store");
+	check(once(grid, "health.ts").y < range.y, "the tree is not above the split");
+	return grid;
+}
+
 async function search(): Promise<Grid> {
 	const shot = await bootShot(PROJECT, { columns: 46, rows: 16 });
 	shot.term.send("s");
@@ -494,6 +511,7 @@ const SCENES: { name: string; title: string; build: () => Promise<Grid> | Grid }
 	{ name: "column-date", title: "File Tree", build: columnDate },
 	{ name: "column-size", title: "File Tree", build: columnSize },
 	{ name: "sort", title: "File Tree", build: sort },
+	{ name: "split", title: "File Tree", build: split },
 	{ name: "search", title: "File Tree", build: search },
 	{ name: "preview", title: "File Tree", build: preview },
 	{ name: "no-host", title: "omp — /filetree", build: noHost },
