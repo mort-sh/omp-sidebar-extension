@@ -1,10 +1,11 @@
 // The pane program's logic, written against small injectable interfaces so it runs without a real TTY or socket.
-import { FIT_MIN_COLUMNS, FIT_MS, FIT_SHRINK_COLUMNS } from "../constants";
+import { FIT_MIN_COLUMNS, FIT_MS } from "../constants";
 import { FileTreeController } from "../controller";
 import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
 import type { OmpMessage, PaneMessage } from "../protocol";
 import { TICK_MS } from "../rows";
 import { view as makeView, type PaneView } from "../view";
+import { type Fitted, fitGoal, fittedAfter } from "./fit";
 import { type InputEvent, InputParser, type KeyEvent, type MouseEvent } from "./input";
 import { type HostHooks, NodeHost, type PaneHost, type PaneSizer, type PaneWindow, paneSizer } from "./node-host";
 import { defaultUi, detectColor, type Frame, hasShimmer, type PaneUi, renderPane } from "./render";
@@ -65,20 +66,6 @@ const graphemeEdges = (s: string): number[] => {
 
 const isPrintable = (k: string): boolean => [...k].length === 1 && k.length <= 2 && !/^[\u0000-\u001f\u007f]$/.test(k);
 
-/**
- * The width nearest `target` a sizer moving `step` columns per request can land on from `columns` (with a step of 1,
- * `target` itself): never above `high` and, where a step allows, not below `low`. A tie grows, so names fit and a want
- * that sits halfway between two steps does not flip between them.
- */
-function reach(columns: number, target: number, step: number, low: number, high: number): number {
-	if (step <= 1) return target;
-	const at = (n: number) => Math.round(columns + n * step);
-	let n = Math.round((target - columns) / step);
-	if (at(n) > high) n--;
-	else if (at(n) < low && at(n + 1) <= high) n++;
-	return at(n);
-}
-
 export class PaneApp {
 	readonly ui: PaneUi = defaultUi();
 	readonly host: PaneHost;
@@ -113,6 +100,8 @@ export class PaneApp {
 	private windowColumns = 0;
 	/** Columns one resize request moves the pane by: 1 in tmux, 5% of the window in Zellij. */
 	private step = 1;
+	/** The last fit decision in this window (`fitGoal`). */
+	private fitted: Fitted | null = null;
 	/** Columns the tree wants (from the last view). */
 	private want = 0;
 	/**
@@ -503,11 +492,12 @@ export class PaneApp {
 		return this.sizer ? this.sizer.window().catch(() => null) : Promise.resolve(null);
 	}
 
-	/** Fit against a newly read window; a clamp belonged to the old one. */
+	/** Fit against a newly read window; a clamp and the decisions made belonged to the old one. */
 	private useWindow(window: PaneWindow): void {
 		this.windowColumns = window.columns;
 		this.step = Math.max(1, window.step);
 		this.clamped = null;
+		this.fitted = null;
 	}
 
 	// ---------------------------------------------------------------- auto-sizing (tmux, Zellij)
@@ -537,9 +527,9 @@ export class PaneApp {
 	}
 
 	/**
-	 * Ask for the width the tree wants, within `[min(FIT_MIN_COLUMNS, cap), cap]`, or the nearest a step sizer can land
-	 * on (`reach`); nothing when it would not change. Zellij lands where its steps round to, so the landing it reads back
-	 * becomes `pending`; a landing that did not move, or stopped well short, is a clamp.
+	 * Ask for the width the tree wants, within `[min(FIT_MIN_COLUMNS, cap), cap]`, or where a step sizer should land for
+	 * it (`fitGoal`); nothing when it would not change. Zellij lands where its steps round to, so the landing it reads
+	 * back becomes `pending`; a landing that did not move, or stopped well short, is a clamp.
 	 */
 	private async applyFit(): Promise<void> {
 		const sizer = this.sizer;
@@ -552,11 +542,20 @@ export class PaneApp {
 		}
 		const cap = Math.max(1, Math.round(this.windowColumns * this.fit.size));
 		const low = Math.min(FIT_MIN_COLUMNS, cap);
-		const target = Math.max(low, Math.min(cap, this.want));
 		const columns = this.term.columns;
-		if (target < columns && columns - target < FIT_SHRINK_COLUMNS) return;
-		const goal = reach(columns, target, this.step, low, cap);
-		if (goal === columns || goal === this.pending?.columns) return;
+		const { target, goal } = fitGoal({
+			columns,
+			want: this.want,
+			step: this.step,
+			low,
+			high: cap,
+			fitted: this.fitted,
+		});
+		if (goal === columns) {
+			this.fitted = fittedAfter(this.fitted, target, columns);
+			return;
+		}
+		if (goal === this.pending?.columns) return;
 		// The multiplexer settled an earlier request short of it: it cannot go further that way until the window changes.
 		const c = this.clamped;
 		if (c && c.got === columns && Math.sign(goal - columns) === Math.sign(c.asked - columns)) return;
@@ -579,6 +578,7 @@ export class PaneApp {
 				if (landed === null) return this.stopFit();
 				pending.columns = landed.columns;
 				pending.readBack = landed.readBack;
+				this.fitted = fittedAfter(this.fitted, target, landed.columns);
 				if (landed.columns === columns) {
 					// Nothing moved, so no resize will settle: the pane is at a limit that way.
 					this.pending = null;

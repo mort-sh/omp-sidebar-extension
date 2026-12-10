@@ -30,6 +30,7 @@ src/pane/input.ts     terminal input parser (keys, paste, SGR mouse, focus)
 src/pane/render.ts    PaneView -> terminal lines + hit rectangles (colour modes, wide chars, scrollbar)
 src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch), the tmux and Zellij PaneSizers, pure Zellij argv/JSON helpers
 src/pane/app.ts       pane program logic over injectable Terminal/Transport/PaneSizer (input, painting, resize, auto-sizing)
+src/pane/fit.ts       pure: where auto-sizing asks the pane to go (tmux: the width; Zellij: whole steps, shrink hysteresis)
 src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t]` or `--demo [dir]`
 src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /filetree-config
 src/settings.ts       settings persisted as JSON in omp's agent dir (the upstream options + size + autosize + launch)
