@@ -15,10 +15,6 @@ const argv = process.argv.slice(2);
 const recordAt = argv.indexOf("--record");
 const record = recordAt >= 0 ? argv.splice(recordAt, 2)[1] : undefined;
 const bin = resolve(argv[0] ?? Bun.which("zellij") ?? "zellij");
-const version = Bun.spawnSync([bin, "--version"]).stdout.toString().trim();
-const [, major = 0, minor = 0] = (/(\d+)\.(\d+)\.\d+/.exec(version) ?? []).map(Number);
-if (!version) throw new Error(`no zellij at ${bin}`);
-const newPane = major > 0 || minor >= 45;
 
 // A short path: Zellij's socket must stay under the 104-byte unix socket limit.
 const root = mkdtempSync("/tmp/zjs-");
@@ -67,6 +63,14 @@ const env: Record<string, string | undefined> = {
 	COLORTERM: "truecolor",
 };
 for (const k of Object.keys(env)) if (/^(ZELLIJ(?!_CONFIG_DIR)|TMUX)/.test(k)) delete env[k];
+// Even `zellij --version` creates its cache and log dirs, so it runs in the temp environment too.
+const version = Bun.spawnSync([bin, "--version"], { env }).stdout.toString().trim();
+const [, major = 0, minor = 0] = (/(\d+)\.(\d+)\.\d+/.exec(version) ?? []).map(Number);
+if (!version) {
+	rmSync(root, { recursive: true, force: true });
+	throw new Error(`no zellij at ${bin}`);
+}
+const newPane = major > 0 || minor >= 45;
 
 let cols = 160;
 const rows = 40;
