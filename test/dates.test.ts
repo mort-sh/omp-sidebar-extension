@@ -1,7 +1,7 @@
 // Date formats, clock and age style (upstream v0.10.1 `stamp`, `ageWords`, `whenText`, the `dates`, `clock` and
 // `ageStyle` options, `toggleTime` on `e` and the five-way column button, hooks/tree.ts:380-446, hooks/buttons.ts).
 // Every time is built from local wall-clock fields (`new Date(y, m, d, h, min)`), so the expectations hold in any
-// time zone, and the DST cases pick dates where common zones change their offset.
+// time zone; the DST cases pin a zone that changes its offset on that day.
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -60,17 +60,42 @@ describe("ageWords", () => {
 		expect(ageWords(now + 120_000, now, () => "exact")).toBe("exact");
 	});
 
-	test("days count calendar days, so a day that lost or gained an hour (DST) is still one day", () => {
-		// Europe and the US change their clocks on these weekends; elsewhere they are ordinary days.
-		for (const [from, to] of [
-			[at(2026, 3, 7, 9, 0), at(2026, 3, 8, 8, 0)],
-			[at(2026, 3, 28, 9, 0), at(2026, 3, 29, 8, 0)],
-			[at(2026, 10, 24, 9, 0), at(2026, 10, 25, 8, 0)],
-			[at(2026, 10, 31, 9, 0), at(2026, 11, 1, 8, 0)],
-		] as const)
+	/** Runs `fn` with the process time zone set to `zone` (Bun applies a changed `TZ` at once), then restores it. */
+	const inZone = (zone: string, fn: () => void) => {
+		// Deleting TZ does not bring the machine zone back in Bun: restore it by name.
+		const was = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+		process.env.TZ = zone;
+		try {
+			fn();
+		} finally {
+			process.env.TZ = was;
+		}
+	};
+
+	for (const [zone, sat, mon] of [
+		["America/New_York", [2026, 3, 7], [2026, 3, 9]],
+		["Europe/Berlin", [2026, 3, 28], [2026, 3, 30]],
+	] as const)
+		test(`days count calendar days across the night the clocks go forward in ${zone}`, () => {
+			inZone(zone, () => {
+				const from = at(sat[0], sat[1], sat[2], 23, 30);
+				const to = at(mon[0], mon[1], mon[2], 0, 15);
+				// The zone really changed its offset that weekend: under 24 hours passed over two calendar days.
+				expect(new Date(from).getTimezoneOffset()).not.toBe(new Date(to).getTimezoneOffset());
+				expect(to - from).toBe(23.75 * 3_600_000);
+				expect(ageWords(from, to)).toBe("2 days ago");
+				expect(ageWords(at(sat[0], sat[1], sat[2], 9, 0), at(sat[0], sat[1], sat[2] + 1, 8, 0))).toBe("yesterday");
+			});
+		});
+
+	test("days count calendar days across the night the clocks go back in Europe/Berlin", () => {
+		inZone("Europe/Berlin", () => {
+			const from = at(2026, 10, 24, 23, 30);
+			const to = at(2026, 10, 25, 23, 0);
+			expect(to - from).toBe(24.5 * 3_600_000);
 			expect(ageWords(from, to)).toBe("yesterday");
-		expect(ageWords(at(2026, 3, 1, 12, 0), at(2026, 3, 8, 12, 0))).toBe("1 week ago");
-		expect(ageWords(at(2026, 10, 20, 12, 0), at(2026, 10, 27, 12, 0))).toBe("1 week ago");
+			expect(ageWords(at(2026, 10, 20, 12, 0), at(2026, 10, 27, 12, 0))).toBe("1 week ago");
+		});
 	});
 });
 
