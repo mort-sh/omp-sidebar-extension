@@ -18,6 +18,7 @@ import {
 	unwrapHashlineHeaderPath,
 } from "@oh-my-pi/pi-coding-agent";
 import { type Bridge, startBridge } from "./bridge";
+import { MIN_COLUMNS } from "./constants";
 import type { ToolCall } from "./controller";
 import {
 	customArgv,
@@ -46,8 +47,6 @@ import {
 } from "./settings";
 import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
-/** Minimum omp terminal width for the sidebar (upstream's rule). */
-export const MIN_COLUMNS = 110;
 export const NO_HOST_TEXT =
 	'filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij (or a "launch" command in /filetree-config).';
 export const NARROW_TEXT =
