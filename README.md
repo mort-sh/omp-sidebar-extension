@@ -114,13 +114,32 @@ and off:
 
 Click a column header, or press `n` (`Name`), `g` (`Git`) or `m` (`Modified` / `Size`), to sort the tree by that
 column. The first click sorts descending, marked `▾`: Z to A, most lines changed, newest or largest first. The second
-click sorts ascending (`▴`), and the third returns to name order. Folders stay above files, and every open folder is
-sorted the same way, search results included. `Git` counts the lines added and removed, then the kind of change
-(deleted, modified, renamed, added, untracked). A folder sorts by its newest file or its total size; until those
-values arrive, its level keeps name order. The cursor stays on its file. A new root, or a pane restart, clears the
-sort.
+click sorts ascending (`▴`), and the third returns to name order.
 
-<p align="center"><img src="docs/images/sort.svg" width="50%" alt="The pane sorted by Modified, newest first: the header reads Modified ▾, src leads with its routes folder (users.ts 8m, health.ts 2d), then server.ts (now), config.ts (40m) and cli.ts (1d); test, then node_modules; package.json (5h) before README.md (3d)"></p>
+`Git` counts the lines added and removed, then the kind of change (deleted, modified, renamed, added, untracked). A
+folder sorts by its newest file or its total size; until those values arrive, its level keeps name order.
+
+Folders stay above files, and every open folder is sorted the same way, search results included. The cursor stays on
+its file. A new root, or a pane restart, clears the sort.
+
+The pictures show the tree sorted newest first, and the split preview of the file under the cursor:
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/sort.svg" alt="The pane sorted by Modified, newest first: the header reads Modified ▾, src leads with its routes folder (users.ts 8m, health.ts 2d), then server.ts (now), config.ts (40m) and cli.ts (1d); test, then node_modules; package.json (5h) before README.md (3d)"></td>
+<td width="50%"><img src="docs/images/split.svg" alt="The split preview under the tree: users.ts under the cursor, and below a rule src/routes/users.ts with 1–4/15 beside it and lines 1 to 4 of the file, numbered"></td>
+</tr>
+<tr>
+<td align="center">click <code>Modified</code> (or <code>m</code>)</td>
+<td align="center"><code>p</code> on <code>users.ts</code></td>
+</tr>
+</table>
+
+`p` (or `⊡`) shows the file under the cursor in a split under the tree (or under the header, with `split top`): its
+lines numbered, `a–b/N` beside the name, and `partial` when the file was too long to read whole. While it shows, `f`
+and `b` (or PgUp and PgDn) page it and the wheel over it scrolls it. It hides on a folder, when the pane is too short
+for it, and on `p` again. The agent's `write`, `edit` and `ast_edit` calls on the file reload it; a change made any
+other way (a bash command, your editor) shows once the cursor moves to another file and back.
 
 Search narrows the tree to paths that contain what you type, and a file opens in the pane's own preview:
 
@@ -163,12 +182,6 @@ disk) and skips `.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `dist`
 | In the preview: `j` `k` or arrow keys | Scroll a line; `f` `b` or PgUp PgDn scroll a page, Home and End go to the start and end. |
 | In the preview: `h` or `← files` | Go back to the tree. |
 | In the preview: `e` | Edit the file (see `edit` under [Settings](#settings)); the `↗` button opens it in the default app. |
-
-`p` (or `⊡`) shows the file under the cursor in a split under the tree (or under the header, with `split top`): its
-lines numbered, `a–b/N` beside the name, and `partial` when the file was too long to read whole. While it shows, `f`
-and `b` (or PgUp and PgDn) page it and the wheel over it scrolls it. It hides on a folder, when the pane is too short
-for it, and on `p` again. The agent's `write`, `edit` and `ast_edit` calls on the file reload it; a change made any
-other way (a bash command, your editor) shows once the cursor moves to another file and back.
 
 Both previews read at most 90,000 characters of a file and cut lines longer than 2,000 characters with `…`; past that
 the full preview says `first <n> lines of <m> characters`. A file over 4,000,000 bytes shows
