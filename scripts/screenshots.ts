@@ -523,7 +523,7 @@ const outDir = join(import.meta.dir, "..", "docs", "images");
 const checkOnly = process.argv.includes("--check");
 const glyphs = glyphsFromJson(glyphFile());
 const stale: string[] = [];
-mkdirSync(outDir, { recursive: true });
+if (!checkOnly) mkdirSync(outDir, { recursive: true });
 for (const scene of SCENES) {
 	const svg = gridSvg(scene.title, await scene.build(), { glyphs });
 	const file = join(outDir, `${scene.name}.svg`);
