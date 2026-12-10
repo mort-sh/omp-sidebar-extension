@@ -10,10 +10,10 @@ const rows = 30;
 const dir = resolve(process.argv[2] ?? process.cwd());
 const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 });
 let pending: Promise<void> = Promise.resolve();
-// Without TMUX/TMUX_PANE: run inside tmux, the demo's auto-sizing would resize the developer's own pane.
+// Without TMUX/TMUX_PANE and ZELLIJ/ZELLIJ_PANE_ID: run inside tmux or Zellij, the demo's auto-sizing would resize the
+// developer's own pane.
 const paneEnv: Record<string, string | undefined> = { ...process.env, COLORTERM: "truecolor" };
-delete paneEnv.TMUX;
-delete paneEnv.TMUX_PANE;
+for (const key of ["TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID"]) delete paneEnv[key];
 const proc = Bun.spawn(["bun", resolve(import.meta.dir, "../src/pane/main.ts"), "--demo", dir], {
 	terminal: {
 		cols,

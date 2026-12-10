@@ -209,7 +209,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
-| `autosize` | `on`, `off` | `on` | tmux only: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Elsewhere it does nothing. |
+| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Zellij resizes in steps of 5% of the window, so there the pane grows by whole steps until the tree fits (never past `size`, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
 | `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
@@ -221,7 +221,23 @@ For example, in WezTerm:
 ```
 
 On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
-omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher.
+omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher. In Zellij that
+launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.44.x the automatic open when a session
+starts (and the reopen after `/filetree-config`) fails with omp's message that `--no-focus` needs 0.45.0, while
+`/filetree`, which focuses the pane, opens it, and it auto-sizes there.
+
+A resize you make while the pane is in the middle of its own resize (about a quarter of a second on Zellij 0.46, up to
+a second on 0.44, about 30 ms in tmux) is undone once if it goes the same way as the pane's: the pane sees that someone
+else moved it and stops its steps, but while one of its own steps may still be landing it cannot know the final width,
+so it saves nothing and fits again from where it lands. One against its resize is yours: it is kept, and auto-sizing
+stops. A resize while the pane is idle always sticks and stops auto-sizing. In Zellij the pane estimates where a step
+lands from the width it sees, which can be half a column off Zellij's own. It does not ask for a grow whose estimate
+passes `size`, even where Zellij would have landed within it, and a pane wider than `size` (as Zellij opens it) can land
+a step under the tree's width and grow back one
+step. With Zellij inside tmux, or tmux inside Zellij, the pane resizes the inner pane, the one exactly as wide as its
+terminal. A Zellij pane alone in its tab without a pane frame is as wide as the tmux pane around it, and then that tmux
+pane is resized instead. Only a pane you start yourself (`bun src/pane/main.ts --demo`) can be alone there: the glue
+opens it beside omp.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -232,9 +248,10 @@ omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's o
 **It is a separate pane instead of an in-app sidebar.** omp 19 extensions cannot draw a non-modal panel, so the tree
 is a second program in a terminal pane. It needs a terminal that can split, or a `launch` command.
 
-**The pane width is the terminal's, and in tmux the pane sizes itself.** The terminal, not omp, owns the layout, so the
-width is stored as `size`, a fraction of the window. With `autosize` on (tmux only), the pane fits itself to the tree
-up to `size` until you resize it by hand. Upstream has no auto-sizing: Claude Code keeps the width you drag.
+**The pane width is the terminal's, and in tmux and Zellij the pane sizes itself.** The terminal, not omp, owns the
+layout, so the width is stored as `size`, a fraction of the window. With `autosize` on (tmux, or Zellij 0.44.0 and
+newer), the pane fits itself to the tree up to `size` until you resize it by hand. It never takes the focus to do it.
+Upstream has no auto-sizing: Claude Code keeps the width you drag.
 
 **Resize, close and focus belong to the terminal.** You drag the divider, close the pane with `X` or the terminal's own
 shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a closed pane.

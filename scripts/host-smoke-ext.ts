@@ -16,9 +16,8 @@ export default createExtension({
 		try {
 			const paneEnv: Record<string, string | undefined> = { ...process.env, COLORTERM: "truecolor" };
 			delete paneEnv.NO_COLOR;
-			// The pane runs in a logged PTY, not a tmux pane: it must not resize the developer's tmux pane.
-			delete paneEnv.TMUX;
-			delete paneEnv.TMUX_PANE;
+			// The pane runs in a logged PTY, not a tmux or Zellij pane: it must not resize the developer's own pane.
+			for (const key of ["TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID"]) delete paneEnv[key];
 			const proc = Bun.spawn(argv, {
 				cwd,
 				env: paneEnv,

@@ -1,12 +1,13 @@
 // The pane program's logic, written against small injectable interfaces so it runs without a real TTY or socket.
-import { FIT_MIN_COLUMNS, FIT_MS, FIT_SHRINK_COLUMNS } from "../constants";
+import { FIT_MIN_COLUMNS, FIT_MS } from "../constants";
 import { FileTreeController } from "../controller";
 import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
 import type { OmpMessage, PaneMessage } from "../protocol";
 import { TICK_MS } from "../rows";
 import { view as makeView, type PaneView } from "../view";
+import { type Fitted, fitGoal, fittedAfter, fittedLanding } from "./fit";
 import { type InputEvent, InputParser, type KeyEvent, type MouseEvent } from "./input";
-import { type HostHooks, NodeHost, type PaneHost, type PaneSizer, tmuxSizer } from "./node-host";
+import { type HostHooks, NodeHost, type PaneHost, type PaneSizer, type PaneWindow, paneSizers } from "./node-host";
 import { defaultUi, detectColor, type Frame, hasShimmer, type PaneUi, renderPane } from "./render";
 
 /** The terminal the pane draws on. */
@@ -45,8 +46,8 @@ export interface AppOptions {
 	/** Quiet time after the last resize before `{t:"width"}` is sent (ms). */
 	resizeMs?: number;
 	env?: Record<string, string | undefined>;
-	/** Build the pane resizer; default: the tmux one from `env` (null outside tmux). Tests pass a fake. */
-	makeSizer?: (host: PaneHost) => PaneSizer | null;
+	/** Build the pane resizers that may be this pane's; default: from the tmux and Zellij variables in `env`. */
+	makeSizers?: (host: PaneHost) => PaneSizer[];
 }
 
 /** Alternate screen, hidden cursor, SGR mouse with any-motion, bracketed paste, focus reporting. */
@@ -83,7 +84,7 @@ export class PaneApp {
 	private ompColumns = 0;
 	/** Columns when the last resize settled: a resize that keeps them changed only the height. */
 	private settledColumns = 0;
-	/** The last request tmux settled at another width (asked, got); a clamp holds until the window changes. */
+	/** The last request that settled short of where it asked (asked, got); a clamp holds until the window changes. */
 	private clamped: { asked: number; got: number } | null = null;
 	private closed = false;
 	private queue: Promise<void> = Promise.resolve();
@@ -92,15 +93,49 @@ export class PaneApp {
 	private readonly transport: Transport | null;
 	private readonly opts: AppOptions;
 	private painting = false;
-	/** Resizes this pane (tmux), or null where nothing can. */
-	private readonly sizer: PaneSizer | null;
+	/** Sizers whose variables the pane has; `sizer` is the one whose pane holds it, once a window read found it. */
+	private readonly sizers: PaneSizer[];
+	private sizer: PaneSizer | null = null;
 	/** Auto-sizing is on for this pane: the `size` limit from `hello`. Null when off, stopped or impossible. */
 	private fit: { size: number } | null = null;
+	/** Auto-sizing (`hello`) whose start found no window: tried once more on a settle before `until` (`startFit`). */
+	private unstarted: { size: number; until: number } | null = null;
 	private windowColumns = 0;
+	/** Columns one resize request moves the pane by: 1 in tmux, 5% of the window in Zellij. */
+	private step = 1;
+	/** The last fit decision in this window (`fitGoal`). */
+	private fitted: Fitted | null = null;
 	/** Columns the tree wants (from the last view). */
 	private want = 0;
-	/** The pane's own resize request in flight: asked width, width when asked, and when. */
-	private pending: { columns: number; from: number; at: number } | null = null;
+	/**
+	 * The pane's own resize request until its resize settles: where it lands (asked, or once known the width the sizer
+	 * read back, `readBack`), the width when asked, and when; while the sizer carries it out, the last width seen, how far
+	 * its steps so far reach (`onStep`), and whether a move by someone else stopped it (also through `abort`): a move
+	 * against it (`withdrawn`) or further its own way than its steps reach (`overrun`). `again`: it landed well under its
+	 * target, so the pane decides again from there once the landing settles (`fittedLanding`).
+	 */
+	private pending: {
+		columns: number;
+		from: number;
+		at: number;
+		readBack: boolean;
+		seen: number;
+		reach: number;
+		withdrawn: boolean;
+		overrun: boolean;
+		again: boolean;
+		abort: AbortController;
+	} | null = null;
+	/** The sizer is still carrying out the pending request (Zellij steps, then reads the landing back). */
+	private asking: Promise<void> | null = null;
+	/** Until then the next settle is the pane's own move: a request that ended without a landing may have moved it. */
+	private ownUntil = 0;
+	/** A settle is being judged (`resized`). */
+	private judging = false;
+	/** Resize events so far, and how many of them had settled at the last settle and at the last judgement. */
+	private resizes = 0;
+	private settledAt = 0;
+	private judged = 0;
 	private fitTimer: { cancel(): void } | null = null;
 
 	constructor(opts: AppOptions) {
@@ -117,10 +152,9 @@ export class PaneApp {
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
 		const host = this.host;
-		this.sizer =
-			opts.makeSizer === undefined
-				? tmuxSizer(opts.env ?? process.env, (argv, init) => host.run(argv, init))
-				: opts.makeSizer(host);
+		this.sizers = opts.makeSizers
+			? opts.makeSizers(host)
+			: paneSizers(opts.env ?? process.env, (argv, init) => host.run(argv, init));
 	}
 
 	/** Enter the alternate screen, start listening and (demo) load the directory. */
@@ -156,6 +190,7 @@ export class PaneApp {
 		this.escTimer?.cancel();
 		this.resizeTimer?.cancel();
 		this.fitTimer?.cancel();
+		this.pending?.abort.abort();
 		this.ctl?.dispose();
 		(this.host as { dispose?: () => void }).dispose?.();
 		for (const u of this.unsub) u();
@@ -334,6 +369,8 @@ export class PaneApp {
 	// ---------------------------------------------------------------- resize
 
 	private onResize(): void {
+		this.resizes++;
+		this.watchOwn();
 		this.prevLines = null;
 		this.paint();
 		this.resizeTimer?.cancel();
@@ -344,21 +381,85 @@ export class PaneApp {
 	}
 
 	/**
-	 * A resize settled. The rules, in order:
+	 * While the sizer carries out the pane's own request, its steps all move one way, towards where it goes, and never
+	 * further than the steps it started so far reach. A width that moves the other way is someone else's: withdraw the
+	 * request. One further its own way than that (by more than half a step, and more than a column: Zellij rounds) was
+	 * moved the same way by someone else, and the remaining steps would take the pane past where it goes: stop them
+	 * (`overrun`).
+	 */
+	private watchOwn(): void {
+		const p = this.pending;
+		if (!p || !this.asking || p.withdrawn || p.overrun) return;
+		const columns = this.term.columns;
+		const way = Math.sign(p.columns - p.from);
+		const moved = Math.sign(columns - p.seen);
+		p.seen = columns;
+		if (moved !== 0 && moved === -way) p.withdrawn = true;
+		else if ((columns - p.reach) * way > Math.max(1, this.step / 2)) p.overrun = true;
+		else return;
+		p.abort.abort();
+	}
+
+	/**
+	 * A resize settled. It is judged once the sizer finished the pending request (a Zellij resize is several steps and
+	 * a read-back). The rules, in order:
 	 * - Same column count as the last settle (height only): no width to save and `pending` stays, since the pane's own
 	 *   request has not landed yet. While fitting, a new window width still refits.
-	 * - Otherwise the settle consumes `pending`. Exactly the asked width: the pane's own request (any clamp is over).
+	 * - Otherwise the settle consumes `pending`. Exactly where it lands, and not stopped by someone else's move: the
+	 *   pane's own request (a clamp holds only while the pane stays where it was clamped). For Zellij that is the width
+	 *   read back, whichever step it rounded to. A landing more than a column under its target fits again from there
+	 *   (`again`), and a new window width refits.
+	 * - Stopped because someone else moved the pane further its own way (`overrun`): not the user's either, since an own
+	 *   step may still be landing and the final width is unknown. The pane fits again from where it is (in the new
+	 *   window, if any).
+	 * - Within a second of a request that ended without a landing after it may have moved the pane (a timed-out step, a
+	 *   failed read-back; fitting stopped quietly then, `ownMove`): that move, not the user's.
+	 * - Auto-sizing whose start found no window (`unstarted`), settling within a second of that start: this may be the
+	 *   resize that start caught, so the start is tried once more with this settle's window read, and when it starts the
+	 *   settle is not the user's. A later settle drops `unstarted` and is judged by the rules below.
 	 * - While fitting, a new window width refits and forgets any clamp (the pane's own width follows the window).
-	 * - While fitting, a settle within a second of the pane's request that lands strictly between the width at request
-	 *   time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is not asked again
-	 *   until the window changes. tmux never overshoots or goes the other way, so anything else is the user's.
-	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`).
-	 * The pane never asks while a resize is settling, so a drag is never fought mid-way. The one case it cannot tell
-	 * apart: a drag that ends within a second of a request, strictly between the old and the asked width, reads as a
-	 * clamp; fitting then continues from the user's width (the next refit may move it).
-	 * `hello` again stops fitting and drops `pending`; the new `autosize` starts afresh (window read, clamp forgotten).
+	 * - While fitting, a settle within a second of a request the sizer did not read back that lands strictly between the
+	 *   width at request time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is
+	 *   not asked again until the window changes. tmux never overshoots or goes the other way, so anything else is the
+	 *   user's. A landing that was read back is final, and a withdrawn request lands nowhere: anything else is the user's.
+	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`),
+	 *   unless the pane has a sizer that reads no window here.
+	 * The pane never asks while a resize is settling or being judged, so a drag is never fought once it is seen. While
+	 * the sizer is still carrying out the pane's request (a Zellij `resize` or `list-panes` takes 25-35 ms on 0.46.1, and
+	 * `list-panes` 0.2-0.35 s on 0.44.0: a six-step fit runs for about 0.25 s, or 0.5-0.8 s), `watchOwn` stops it when
+	 * the width moves against it (withdrawn: the settle is the user's, or the window's when the window changed) or more
+	 * than half a step (tmux: a column) further its own way than the steps it started reach (overrun, above). The cases
+	 * it cannot tell apart, none of them reported:
+	 * - In tmux, a drag that ends within a second of a request, strictly between the old and the asked width, reads as a
+	 *   clamp; fitting continues, without asking that way again until the window changes.
+	 * - A move the pane's own way while its request runs (until `resize-pane` returns, or in Zellij until the read-back)
+	 *   is the pane's own: within half a step (tmux: a column) of the reach of its steps it is taken for its landing,
+	 *   further than that it is an overrun. Fitting continues from where the pane is (the next refit may move it).
+	 * - A move within a second of a request that failed after it may have moved the pane, and a move as auto-sizing
+	 *   starts (the settle an unmatched start is tried again with, or one still settling when a start finds the width it
+	 *   brought), are taken for the multiplexer's.
+	 * `hello` again stops fitting, drops `pending` and stops the sizer; what the old request moved is the pane's own, as
+	 * above. The new `autosize` starts afresh (window read, clamp forgotten).
+	 * Settles are judged one at a time, and no fit starts while one is judged (it may be the user's). Settles that queued
+	 * up behind the sizer's request are judged together, once it is done; a resize still settling waits for its own.
 	 */
 	private async resized(): Promise<void> {
+		this.settledAt = this.resizes;
+		if (this.judging) return;
+		this.judging = true;
+		try {
+			for (;;) {
+				if (this.asking) await this.asking;
+				if (this.settledAt === this.judged || this.resizes !== this.settledAt) return;
+				this.judged = this.settledAt;
+				await this.judge();
+			}
+		} finally {
+			this.judging = false;
+		}
+	}
+
+	private async judge(): Promise<void> {
 		const columns = this.term.columns;
 		const changed = columns !== this.settledColumns;
 		this.settledColumns = columns;
@@ -368,22 +469,37 @@ export class PaneApp {
 		}
 		const asked = this.pending;
 		this.pending = null;
-		if (asked?.columns === columns) {
-			this.clamped = null;
-			// One tmux query per own resize: a window change landing in the same settle must still refit.
+		if (asked && !asked.withdrawn && !asked.overrun && asked.columns === columns) {
+			if (this.clamped?.got !== columns) this.clamped = null;
+			// One window read per own resize: a window change landing in the same settle must still refit.
+			if (this.fit) await this.refitOnWindowChange(asked.again);
+			return;
+		}
+		if (asked?.overrun) {
+			if (this.fit) await this.refitOnWindowChange(true);
+			return;
+		}
+		if (this.host.now() <= this.ownUntil) {
+			this.ownUntil = 0;
 			if (this.fit) await this.refitOnWindowChange();
 			return;
 		}
-		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
+		const window = await this.readWindow();
+		const unstarted = this.unstarted;
+		this.unstarted = null;
+		if (unstarted && window !== null && this.host.now() <= unstarted.until) {
+			return this.beginFit(unstarted.size, window);
+		}
 		if (this.fit) {
-			if (window !== null && window !== this.windowColumns) {
-				this.windowColumns = window;
-				this.clamped = null;
+			if (window !== null && window.columns !== this.windowColumns) {
+				this.useWindow(window);
 				this.scheduleFit(0);
 				return;
 			}
 			const short =
 				asked !== null &&
+				!asked.readBack &&
+				!asked.withdrawn &&
 				this.host.now() - asked.at <= 1_000 &&
 				Math.min(asked.from, asked.columns) < columns &&
 				columns < Math.max(asked.from, asked.columns);
@@ -393,36 +509,79 @@ export class PaneApp {
 			}
 			this.stopFit();
 		}
-		this.send({ t: "width", columns, of: window ?? this.ompColumns });
+		// A sizer that reads no window here (a floating pane, one alone in its tab, variables that name another pane)
+		// leaves no width worth a fraction: omp's window is not the pane's. Without a sizer (Windows Terminal, a `launch`
+		// command) omp's window is the best there is.
+		if (window === null && this.sizers.length > 0) return;
+		this.send({ t: "width", columns, of: window?.columns ?? this.ompColumns });
 	}
 
-	private async refitOnWindowChange(): Promise<void> {
-		const window = this.sizer ? await this.sizer.windowColumns().catch(() => null) : null;
-		if (!this.fit || window === null || window === this.windowColumns) return;
-		this.windowColumns = window;
-		this.clamped = null;
-		// A request tmux never applied belonged to the old window: let the new one ask for that width again.
-		this.pending = null;
+	/** Fit again when the window changed since it was read, or (`again`) in any case. */
+	private async refitOnWindowChange(again = false): Promise<void> {
+		const window = await this.readWindow();
+		if (!this.fit || window === null) return;
+		if (window.columns !== this.windowColumns) {
+			this.useWindow(window);
+			// A request tmux never applied belonged to the old window: let the new one ask for that width again.
+			this.pending = null;
+		} else if (!again) return;
 		this.scheduleFit(0);
 	}
 
-	// ---------------------------------------------------------------- auto-sizing (tmux)
+	/**
+	 * The window, from the sizer whose pane holds this program: found on the first read, as the first one whose pane is
+	 * exactly as wide as the terminal. Variables inherited from a pane around or inside this one (Zellij in tmux, tmux in
+	 * Zellij, a stale `TMUX_PANE`) name a pane of another width, and that sizer is never used.
+	 */
+	private async readWindow(): Promise<PaneWindow | null> {
+		if (this.sizer) return this.sizer.window().catch(() => null);
+		for (const sizer of this.sizers) {
+			const window = await sizer.window().catch(() => null);
+			if (window?.pane !== this.term.columns) continue;
+			this.sizer = sizer;
+			return window;
+		}
+		return null;
+	}
 
-	private async startFit(size: number): Promise<void> {
-		const sizer = this.sizer;
-		if (!sizer) return;
-		const window = await sizer.windowColumns().catch(() => null);
-		if (window === null || this.closed) return;
-		this.fit = { size };
-		this.windowColumns = window;
+	/** Fit against a newly read window; a clamp and the decisions made belonged to the old one. */
+	private useWindow(window: PaneWindow): void {
+		this.windowColumns = window.columns;
+		this.step = Math.max(1, window.step);
 		this.clamped = null;
+		this.fitted = null;
+	}
+
+	// ---------------------------------------------------------------- auto-sizing (tmux, Zellij)
+
+	/**
+	 * Start auto-sizing from a window read. A multiplexer reports a resize before the program in the pane has seen it, so
+	 * a read that finds no pane as wide as the terminal may have caught the pane being resized as it starts: the start is
+	 * tried once more with the read that the next settle of a new width makes anyway (`judge`) when that settle comes
+	 * within a second of the start, and then that settle is not the user's. A later one is judged as any other. Likewise
+	 * a resize still settling when fitting starts at the width it brought is not the user's.
+	 */
+	private async startFit(size: number): Promise<void> {
+		const until = this.host.now() + 1_000;
+		const window = await this.readWindow();
+		if (this.closed) return;
+		if (window === null) this.unstarted = { size, until };
+		else this.beginFit(size, window);
+	}
+
+	private beginFit(size: number, window: PaneWindow): void {
+		this.fit = { size };
+		this.useWindow(window);
+		this.settledColumns = this.term.columns;
 		this.scheduleFit(0);
 	}
 
 	private stopFit(): void {
 		this.fit = null;
+		this.unstarted = null;
 		this.fitTimer?.cancel();
 		this.fitTimer = null;
+		this.pending?.abort.abort();
 		this.pending = null;
 	}
 
@@ -434,25 +593,94 @@ export class PaneApp {
 		});
 	}
 
-	/** Ask for the width the tree wants, within `[min(FIT_MIN_COLUMNS, cap), cap]`; nothing when it would not change. */
+	/**
+	 * Ask for the width the tree wants, within `[min(FIT_MIN_COLUMNS, cap), cap]`, or where a step sizer should land for
+	 * it (`fitGoal`); nothing when it would not change. Zellij lands where its steps round to, so the landing it reads
+	 * back becomes `pending`; a landing that did not move, or stopped well short, is a clamp.
+	 */
 	private async applyFit(): Promise<void> {
 		const sizer = this.sizer;
 		if (!this.fit || !sizer || !this.want || this.closed) return;
-		// Never resize in the middle of a resize (the user may be dragging): try again once it settles.
-		if (this.resizeTimer) {
+		// Never resize in the middle of a resize (the user may be dragging), of its judgement or of the pane's own
+		// request: try again later.
+		if (this.resizeTimer || this.judging || this.asking) {
 			this.scheduleFit();
 			return;
 		}
 		const cap = Math.max(1, Math.round(this.windowColumns * this.fit.size));
-		const target = Math.max(Math.min(FIT_MIN_COLUMNS, cap), Math.min(cap, this.want));
+		const low = Math.min(FIT_MIN_COLUMNS, cap);
 		const columns = this.term.columns;
-		if (target === columns || target === this.pending?.columns) return;
-		if (target < columns && columns - target < FIT_SHRINK_COLUMNS) return;
-		// tmux settled an earlier request short of it: it cannot go further that way until the window changes.
+		const { target, goal } = fitGoal({
+			columns,
+			want: this.want,
+			step: this.step,
+			low,
+			high: cap,
+			fitted: this.fitted,
+		});
+		if (goal === columns) {
+			this.fitted = fittedAfter(this.fitted, target, columns);
+			return;
+		}
+		if (goal === this.pending?.columns) return;
+		// The multiplexer settled an earlier request short of it: it cannot go further that way until the window changes.
 		const c = this.clamped;
-		if (c && c.got === columns && Math.sign(target - columns) === Math.sign(c.asked - columns)) return;
-		this.pending = { columns: target, from: columns, at: this.host.now() };
-		if (!(await sizer.resize(target).catch(() => false))) this.stopFit();
+		if (c && c.got === columns && Math.sign(goal - columns) === Math.sign(c.asked - columns)) return;
+		const pending = {
+			columns: goal,
+			from: columns,
+			at: this.host.now(),
+			readBack: false,
+			seen: columns,
+			reach: columns,
+			withdrawn: false,
+			overrun: false,
+			again: false,
+			abort: new AbortController(),
+		};
+		this.pending = pending;
+		const onStep = (reach: number) => {
+			pending.reach = reach;
+		};
+		const asking = sizer.resize(goal, pending.abort.signal, onStep).then(
+			landed => {
+				// Stopped by someone else's move: the settle says what it was.
+				if (pending.withdrawn || pending.overrun) return;
+				// Replaced (`hello`) or stopped while the sizer worked: whatever it moved is not the user's doing.
+				if (this.pending !== pending) return this.ownMove();
+				if (landed === null) return this.stopFit();
+				pending.columns = landed.columns;
+				pending.readBack = landed.readBack;
+				if (landed.columns === columns) {
+					// Nothing moved, so no resize will settle: the pane is at a limit that way.
+					this.fitted = fittedAfter(this.fitted, target, columns);
+					this.pending = null;
+					this.clamped = { asked: goal, got: columns };
+					return;
+				}
+				this.fitted = fittedLanding(this.fitted, target, landed.columns);
+				pending.again = this.fitted === null;
+				if (
+					Math.abs(goal - landed.columns) >= this.step / 2 &&
+					Math.sign(goal - landed.columns) === Math.sign(goal - columns)
+				)
+					this.clamped = { asked: goal, got: landed.columns };
+			},
+			() => {
+				if (pending.withdrawn || pending.overrun) return;
+				// Failed after it may have moved the pane: stop quietly; that move is the pane's own.
+				if (this.pending === pending) this.stopFit();
+				this.ownMove();
+			},
+		);
+		this.asking = asking;
+		await asking;
+		if (this.asking === asking) this.asking = null;
+	}
+
+	/** The next settle, within a second from now, is the pane's own move though no landing says where (`judge`). */
+	private ownMove(): void {
+		this.ownUntil = this.host.now() + 1_000;
 	}
 
 	// ---------------------------------------------------------------- input

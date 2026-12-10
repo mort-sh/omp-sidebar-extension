@@ -27,10 +27,10 @@ const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 0 })
 let pending: Promise<void> = Promise.resolve();
 const mainTs = path.resolve(import.meta.dir, "../src/pane/main.ts");
 const [cmd, ...args] = paneCommand({ bun: "bun", mainTs, address: bridge.address, token: bridge.token });
-// Without TMUX/TMUX_PANE, so a run inside tmux can never resize the developer's own pane.
+// Without TMUX/TMUX_PANE and ZELLIJ/ZELLIJ_PANE_ID, so a run inside tmux or Zellij can never resize the developer's own
+// pane.
 const paneEnv: Record<string, string | undefined> = { ...process.env, COLORTERM: "truecolor" };
-delete paneEnv.TMUX;
-delete paneEnv.TMUX_PANE;
+for (const key of ["TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_PANE_ID"]) delete paneEnv[key];
 const proc = Bun.spawn([cmd as string, ...args], {
 	terminal: {
 		cols,
