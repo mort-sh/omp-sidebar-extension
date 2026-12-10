@@ -122,6 +122,12 @@ export class PaneApp {
 	private pending: { columns: number; from: number; at: number; readBack: boolean } | null = null;
 	/** The sizer is still carrying out the pending request (Zellij steps, then reads the landing back). */
 	private asking: Promise<void> | null = null;
+	/** A settle is being judged (`resized`). */
+	private judging = false;
+	/** Resize events so far, and how many of them had settled at the last settle and at the last judgement. */
+	private resizes = 0;
+	private settledAt = 0;
+	private judged = 0;
 	private fitTimer: { cancel(): void } | null = null;
 
 	constructor(opts: AppOptions) {
@@ -355,6 +361,7 @@ export class PaneApp {
 	// ---------------------------------------------------------------- resize
 
 	private onResize(): void {
+		this.resizes++;
 		this.prevLines = null;
 		this.paint();
 		this.resizeTimer?.cancel();
@@ -382,9 +389,26 @@ export class PaneApp {
 	 * clamp; fitting then continues from the user's width (the next refit may move it). In Zellij, a resize by the user
 	 * between the pane's last step and its read-back (a few milliseconds) is taken for the pane's own landing.
 	 * `hello` again stops fitting and drops `pending`; the new `autosize` starts afresh (window read, clamp forgotten).
+	 * Settles are judged one at a time, and no fit starts while one is judged (it may be the user's). Settles that queued
+	 * up behind the sizer's request are judged together, once it is done; a resize still settling waits for its own.
 	 */
 	private async resized(): Promise<void> {
-		if (this.asking) await this.asking;
+		this.settledAt = this.resizes;
+		if (this.judging) return;
+		this.judging = true;
+		try {
+			for (;;) {
+				if (this.asking) await this.asking;
+				if (this.settledAt === this.judged || this.resizes !== this.settledAt) return;
+				this.judged = this.settledAt;
+				await this.judge();
+			}
+		} finally {
+			this.judging = false;
+		}
+	}
+
+	private async judge(): Promise<void> {
 		const columns = this.term.columns;
 		const changed = columns !== this.settledColumns;
 		this.settledColumns = columns;
@@ -475,8 +499,9 @@ export class PaneApp {
 	private async applyFit(): Promise<void> {
 		const sizer = this.sizer;
 		if (!this.fit || !sizer || !this.want || this.closed) return;
-		// Never resize in the middle of a resize (the user may be dragging) or of the pane's own request: try again later.
-		if (this.resizeTimer || this.asking) {
+		// Never resize in the middle of a resize (the user may be dragging), of its judgement or of the pane's own
+		// request: try again later.
+		if (this.resizeTimer || this.judging || this.asking) {
 			this.scheduleFit();
 			return;
 		}

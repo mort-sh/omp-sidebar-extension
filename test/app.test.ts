@@ -538,6 +538,17 @@ describe("auto-sizing (tmux)", () => {
 		expect(failing.sizer?.resizes).toEqual([30]);
 		for (const b of [none, failing]) expect(b.transport.of("toast")).toEqual([]);
 	});
+
+	test("a fit falling due while a resize by hand is judged waits for the judgement: one width, the user's", async () => {
+		const { b, sizer } = await fitted({ windowMs: 340 });
+		await clickRow(b, "sub"); // a fit falls due 500 ms from now
+		await b.clock.advance(100);
+		b.term.resize(60, 30); // settles at +250 and reads the window until +590
+		await b.clock.advance(3_000);
+		expect(sizer.resizes).toEqual([30]);
+		expect(widths(b)).toEqual([60]);
+		expect(b.term.columns).toBe(60);
+	});
 });
 
 describe("auto-sizing (Zellij)", () => {
@@ -679,6 +690,30 @@ describe("auto-sizing (Zellij)", () => {
 			expect(b.transport.of("toast")).toEqual([]);
 			expect(widths(b)).toEqual([]);
 		}
+	});
+
+	test("a fit falling due while a resize by hand is judged waits for the judgement: one width, the user's", async () => {
+		const { b, z } = await zellij({ windowMs: 340 });
+		await clickRow(b, "sub"); // a fit falls due 500 ms from now
+		await b.clock.advance(100);
+		b.term.resize(60, 30); // settles at +250 and reads the window until +590
+		await b.clock.advance(3_000);
+		expect(z.requests).toEqual([31]);
+		expect(widths(b)).toEqual([60]);
+		expect(b.term.columns).toBe(60);
+	});
+
+	test("the settles of slow steps are judged once, with one window read", async () => {
+		const b = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { skew: 0.6, stepMs: 400 } },
+		});
+		await b.clock.advance(5_000);
+		expect(b.zellij?.requests).toEqual([31]);
+		expect(b.term.columns).toBe(32);
+		// One read to start fitting, one for the judgement of the landing (a window change in the same settle refits).
+		expect(b.zellij?.queries).toBe(2);
+		expect(widths(b)).toEqual([]);
 	});
 });
 

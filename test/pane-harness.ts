@@ -205,6 +205,8 @@ export type SizerOpts = {
 	ignore?: boolean;
 	/** Milliseconds (manual clock) before tmux applies the request. */
 	delay?: number;
+	/** Milliseconds (manual clock) a window read takes. */
+	windowMs?: number;
 };
 
 /** A tmux pane in a window `windowWidth` columns wide: records what it is asked and resizes the fake terminal. */
@@ -219,6 +221,7 @@ export class FakeSizer implements PaneSizer {
 	) {}
 	async window(): Promise<PaneWindow | null> {
 		this.queries++;
+		if (this.opts.windowMs) await this.clock.sleep(this.opts.windowMs);
 		return { columns: this.windowWidth, step: 1 };
 	}
 	async resize(columns: number): Promise<PaneLanding | null> {
@@ -246,6 +249,8 @@ export type ZellijOpts = {
 	skew?: number;
 	/** Milliseconds (manual clock) each `resize` step takes to run. */
 	stepMs?: number;
+	/** Milliseconds (manual clock) a window read takes (`list-panes` + `list-tabs`). */
+	windowMs?: number;
 };
 
 /**
@@ -257,6 +262,8 @@ export class FakeZellijSizer implements PaneSizer {
 	requests: number[] = [];
 	/** `zellij action resize` steps run. */
 	steps = 0;
+	/** Window reads. */
+	queries = 0;
 	/** Zellij's own (unrounded) width of the pane. */
 	private exact: number;
 	constructor(
@@ -271,6 +278,8 @@ export class FakeZellijSizer implements PaneSizer {
 		return this.windowWidth * 0.05;
 	}
 	async window(): Promise<PaneWindow | null> {
+		this.queries++;
+		if (this.opts.windowMs) await this.clock.sleep(this.opts.windowMs);
 		return this.opts.noWindow ? null : { columns: this.windowWidth, step: this.step };
 	}
 	async resize(columns: number): Promise<PaneLanding | null> {
