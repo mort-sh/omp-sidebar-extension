@@ -6,9 +6,11 @@
 // left the shell pane, and every `zellij` command the panes ran per phase (a logging wrapper sits on their PATH).
 // Kills and deletes its session and removes the temp dir at the end, and on Ctrl+C or SIGTERM. Run on macOS only;
 // on Linux the XDG_* variables are dropped so Zellij's dirs fall back into the temp HOME (unverified there).
-// Usage: bun scripts/zellij-smoke.ts [path/to/zellij] [--record <file>] [--during]   (default: zellij on PATH;
-// --record saves the raw `list-panes --json` / `list-tabs --json` output at start for the unit tests; --during presses
-// the resize keys while the sidebar's first fit is still stepping, instead of the phases)
+// Usage: bun scripts/zellij-smoke.ts [path/to/zellij] [--record <file>] [--during | --during-with]   (default: zellij on
+// PATH; --record saves the raw `list-panes --json` / `list-tabs --json` output at start for the unit tests; instead of
+// the phases, --during presses the resize keys in the shell pane, against the sidebar's own steps, and --during-with
+// moves the sidebar one step its own way (`zellij action resize decrease left --pane-id`), as soon as the sidebar's first
+// fit starts stepping)
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Terminal } from "@xterm/headless";
@@ -16,9 +18,12 @@ import { Terminal } from "@xterm/headless";
 const argv = process.argv.slice(2);
 const recordAt = argv.indexOf("--record");
 const record = recordAt >= 0 ? argv.splice(recordAt, 2)[1] : undefined;
-// --during: instead of the phases, press the resize keys while the sidebar's first fit is still stepping.
-const duringAt = argv.indexOf("--during");
-const during = duringAt >= 0 && argv.splice(duringAt, 1).length > 0;
+const flag = (name: string) => {
+	const at = argv.indexOf(name);
+	return at >= 0 && argv.splice(at, 1).length > 0;
+};
+const during = flag("--during");
+const duringWith = flag("--during-with");
 const bin = resolve(argv[0] ?? Bun.which("zellij") ?? "zellij");
 
 // A short path: Zellij's socket must stay under the 104-byte unix socket limit.
@@ -195,15 +200,24 @@ try {
 			`zellij action new-pane --direction right --name 'File Tree' --cwd '${at.demo}' --no-focus -- bun '${mainTs}' --demo '${at.demo}'\r`,
 		);
 	}
-	if (during) {
-		// The wrapper logs each step as it starts: press Ctrl n, - (shrink the shell pane: the sidebar grows, against its
-		// own shrinking steps), Enter, as soon as the first one runs.
+	if (during || duringWith) {
+		// The wrapper logs each step as it starts. --during: press Ctrl n, - (shrink the shell pane: the sidebar grows,
+		// against its own shrinking steps), Enter. --during-with: one `resize decrease left` of the sidebar, straight to
+		// the binary (not logged), from here. Either as soon as the first step runs; the sidebar's id is read before.
+		let sidebar: number | undefined;
 		const end = Date.now() + 20_000;
-		while (!readFileSync(log, "utf8").includes("action resize") && Date.now() < end) await Bun.sleep(5);
-		for (const key of ["\x0e", "-", "\r"]) {
-			tty.write(key);
-			await Bun.sleep(30);
+		while (Date.now() < end) {
+			if (duringWith && sidebar === undefined) sidebar = panes()?.tree.id;
+			if ((!duringWith || sidebar !== undefined) && readFileSync(log, "utf8").includes("action resize")) break;
+			await Bun.sleep(5);
 		}
+		phase(during ? "keys" : "one step its own way");
+		if (during) {
+			for (const key of ["\x0e", "-", "\r"]) {
+				tty.write(key);
+				await Bun.sleep(30);
+			}
+		} else zj("action", "resize", "decrease", "left", "--pane-id", `terminal_${sidebar}`);
 	}
 	const first = await waitFor("the sidebar pane", async () => panes());
 	if (record) {
@@ -218,19 +232,22 @@ try {
 	}
 	const id = first.tree.id;
 	results.push(`${"opened".padEnd(28)} sidebar ${String(first.tree.pane_content_columns).padStart(3)} columns`);
-	if (during) {
-		const byHand = await report("keys during its first fit");
+	if (during || duringWith) {
+		const byHand = await report(during ? "keys during its first fit" : "one step its own way during it");
 		const steps = readFileSync(log, "utf8")
 			.split("\n")
 			.filter(l => l.startsWith("action resize")).length;
-		results.push(`steps of its first fit that ran: ${steps} (6 without the keys)`);
+		results.push(`steps the sidebar ran until then: ${steps} (6 for its first fit alone)`);
 		await waitFor("the demo tree", async () => (await screen()).some(l => l.includes("README.md")));
 		keys(id, "k");
+		phase("folder opens after it");
 		keys(id, "l");
-		await report("folder opened after it");
+		const opened = await report("folder opened after it");
+		phase("folder closes after it");
 		keys(id, "h");
 		const after = await report("folder closed after it");
-		results.push(`no automatic resize after the keys: ${after === byHand ? "yes" : "NO"}`);
+		if (during) results.push(`no automatic resize after the keys: ${after === byHand ? "yes" : "NO"}`);
+		else results.push(`still fitting after it: ${opened > byHand && after === byHand ? "yes" : "NO"}`);
 	} else {
 		await report("start (fits)");
 		await waitFor("the demo tree", async () => (await screen()).some(l => l.includes("README.md")));
