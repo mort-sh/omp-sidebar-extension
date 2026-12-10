@@ -120,7 +120,7 @@ sorted the same way, search results included. `Git` counts the lines added and r
 values arrive, its level keeps name order. The cursor stays on its file. A new root, or a pane restart, clears the
 sort.
 
-<p align="center"><img src="docs/images/sort.svg" width="50%" alt="The pane sorted by Modified, newest first: the header reads Modified ▾, src and its server.ts (now) lead, then config.ts (40m) and cli.ts (1d); test, then node_modules; package.json (5h) before README.md (3d)"></p>
+<p align="center"><img src="docs/images/sort.svg" width="50%" alt="The pane sorted by Modified, newest first: the header reads Modified ▾, src leads with its routes folder (users.ts 8m, health.ts 2d), then server.ts (now), config.ts (40m) and cli.ts (1d); test, then node_modules; package.json (5h) before README.md (3d)"></p>
 
 Search narrows the tree to paths that contain what you type, and a file opens in the pane's own preview:
 
