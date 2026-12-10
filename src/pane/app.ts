@@ -383,8 +383,9 @@ export class PaneApp {
 	/**
 	 * While the sizer carries out the pane's own request, its steps all move one way, towards where it goes, and never
 	 * further than the steps it started so far reach. A width that moves the other way is someone else's: withdraw the
-	 * request. One further its own way than that (by more than half a step) was moved the same way by someone else, and
-	 * the remaining steps would take the pane past where it goes: stop them (`overrun`).
+	 * request. One further its own way than that (by more than half a step, and more than a column: Zellij rounds) was
+	 * moved the same way by someone else, and the remaining steps would take the pane past where it goes: stop them
+	 * (`overrun`).
 	 */
 	private watchOwn(): void {
 		const p = this.pending;
@@ -404,28 +405,37 @@ export class PaneApp {
 	 * a read-back). The rules, in order:
 	 * - Same column count as the last settle (height only): no width to save and `pending` stays, since the pane's own
 	 *   request has not landed yet. While fitting, a new window width still refits.
-	 * - Otherwise the settle consumes `pending`. Exactly where it lands, and not stopped by a move of someone else's: the
+	 * - Otherwise the settle consumes `pending`. Exactly where it lands, and not stopped by someone else's move: the
 	 *   pane's own request (a clamp holds only while the pane stays where it was clamped). For Zellij that is the width
-	 *   read back, whichever step it rounded to.
-	 * - A request stopped because the pane moved further its own way (`overrun`) is not the user's either: a move that
-	 *   way cannot be told from the pane's own steps. The pane fits again from where it is (in the new window, if any).
+	 *   read back, whichever step it rounded to. A landing more than a column under its target fits again from there
+	 *   (`again`), and a new window width refits.
+	 * - Stopped because the pane moved further its own way (`overrun`): not the user's either, since a move that way
+	 *   cannot be told from the pane's own steps. The pane fits again from where it is (in the new window, if any).
+	 * - Within a second of a request that ended without a landing after it may have moved the pane (a timed-out step, a
+	 *   failed read-back; fitting stopped quietly then, `ownMove`): that move, not the user's.
+	 * - Auto-sizing whose start found no window (`unstarted`): this may be the resize that start caught, so the start is
+	 *   tried once more with this settle's window read, and when it starts the settle is not the user's.
 	 * - While fitting, a new window width refits and forgets any clamp (the pane's own width follows the window).
 	 * - While fitting, a settle within a second of a request the sizer did not read back that lands strictly between the
 	 *   width at request time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is
 	 *   not asked again until the window changes. tmux never overshoots or goes the other way, so anything else is the
 	 *   user's. A landing that was read back is final, and a withdrawn request lands nowhere: anything else is the user's.
-	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`).
+	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`),
+	 *   unless the pane has a sizer that reads no window here.
 	 * The pane never asks while a resize is settling or being judged, so a drag is never fought once it is seen. While
 	 * the sizer is still carrying out the pane's request (a Zellij `resize` or `list-panes` takes 25-35 ms on 0.46.1, and
 	 * `list-panes` 0.2-0.35 s on 0.44.0: a six-step fit runs for about 0.25 s, or 0.5-0.8 s), `watchOwn` stops it when
-	 * the width moves against it (withdrawn: the settle is the user's, or the window's when the window changed) or
-	 * further its own way than its steps reach (overrun, above). The cases it cannot tell apart: in tmux, a drag that ends
-	 * within a second of a request, strictly between the old and the asked width, reads as a clamp; a move the pane's own
-	 * way while its request runs (in Zellij, until the read-back) is never the user's: within the reach of its steps it is
-	 * taken for the pane's own landing, further than that it is an overrun. Either way nothing is reported and fitting
-	 * continues from where the pane is (the next refit may move it).
-	 * A request that ends without a landing after it may have moved the pane (a timed-out step, a failed read-back) stops
-	 * fitting quietly, and the next settle within a second is that move, not the user's (`ownMove`).
+	 * the width moves against it (withdrawn: the settle is the user's, or the window's when the window changed) or more
+	 * than half a step (tmux: a column) further its own way than the steps it started reach (overrun, above). The cases
+	 * it cannot tell apart, none of them reported:
+	 * - In tmux, a drag that ends within a second of a request, strictly between the old and the asked width, reads as a
+	 *   clamp; fitting continues, without asking that way again until the window changes.
+	 * - A move the pane's own way while its request runs (until `resize-pane` returns, or in Zellij until the read-back)
+	 *   is the pane's own: within half a step (tmux: a column) of the reach of its steps it is taken for its landing,
+	 *   further than that it is an overrun. Fitting continues from where the pane is (the next refit may move it).
+	 * - A move within a second of a request that failed after it may have moved the pane, and a move as auto-sizing
+	 *   starts (the settle an unmatched start is tried again with, or one still settling when a start finds the width it
+	 *   brought), are taken for the multiplexer's.
 	 * `hello` again stops fitting, drops `pending` and stops the sizer; what the old request moved is the pane's own, as
 	 * above. The new `autosize` starts afresh (window read, clamp forgotten).
 	 * Settles are judged one at a time, and no fit starts while one is judged (it may be the user's). Settles that queued

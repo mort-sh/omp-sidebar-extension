@@ -158,30 +158,57 @@ with its release (0.46.1: `b1a5f508d9876e28bb24ae095ddea3168a74522b8ddb6b1b9f556
   (median 28), `list-tabs --json` 24-36 ms, `resize ... --pane-id` 24-32 ms; on 0.44.0 `list-panes --json` 179-205 ms
   (median 193), `list-tabs --json` 18-25 ms, `resize` 18-29 ms. The review measured `list-panes` at 305-336 ms on
   0.44.0. So a six-step fit (a read, six steps, a read-back) takes about 0.25 s on 0.46.1 and 0.5-0.8 s on 0.44.0: a
-  drag can start while it runs, which the pane notices and withdraws its request for. Verified by: run (2026-12-10).
+  resize can start while it runs. One against the steps is the user's (the pane withdraws its request); one the same
+  way cannot be told from a step and is fitted over (the pane stops its steps and fits again from where it lands).
+  Verified by: run (2026-12-10).
 - Zellij hands the `TMUX`/`TMUX_PANE` of the terminal it was started in to its panes: started with
   `TMUX=/private/tmp/tmux-501/default,4242,0 TMUX_PANE=%7`, a pane of a 0.46.1 and of a 0.44.0 session saw both, next
   to its own `ZELLIJ_PANE_ID=1`. tmux's `display-message -p -t <pane> '#{window_width} #{pane_width}'` answers both
   widths at once (tmux 3.5a, a 200-column window split in two: `%0: 200 100`, `%1: 200 99`). So the pane uses the
-  sizer whose pane is as wide as its terminal. Verified by: run.
+  sizer whose pane is as wide as its terminal, tmux first. Where the Zellij pane is as wide as the tmux pane around it
+  (alone in its tab, without a frame) that is tmux, whose pane holds all of Zellij; Zellij's own sizer reads no window
+  there anyway (no neighbour). The glue always opens the sidebar beside omp, so only a pane started by hand gets there.
+  Verified by: run (the variables and widths); the frameless case is inferred from the code, not run.
+- Start-up: omp's tmux `openTerminal` is a plain `split-window -h [-d]` with no size
+  (`SRC/subprocess/terminal-launch/tmux.ts:56-62`), and the glue resizes the new tmux pane only with `autosize` off
+  (`src/extension.ts:304`), so the glue never resizes a pane that auto-sizes. Anything else that resizes the pane as it
+  starts (a tmux layout hook, Zellij re-laying out a tab, the window) is seen by the multiplexer first: the pane's first
+  window read can report a width the program has not been told about yet. Before the second review that read found no
+  matching pane, auto-sizing never started and the resize's settle was reported as the user's width (the harness: pane
+  40 of 200 while the program still had 80, the resize 30 ms later: `{t:"width", columns: 40, of: 200}`, no request).
+  Verified by: read, and run in the unit tests' fakes (no real start-up resize was caught).
 - 0.46.1 opens a first-run "Welcome to Zellij" desktop wizard over the first pane, with "Copy Zellij to a Permanent
   Folder" and "Install Zellij.app" ticked and Enter approving; Esc dismisses it. Input typed into a new session before
   it is dismissed lands in the wizard. Verified by: run.
 - `scripts/zellij-smoke.ts` (160x40 PTY, sidebar opened with omp's `new-pane ... --no-focus` from the shell pane,
-  `--demo` with `size` 0.25), after the review fixes, on 0.46.1: opened at 80 columns, fitted to 32 (six `resize
-  decrease left` steps of 8; at most 40, at least 30), 40 with a folder of long names open, 32 again when it closed, 30
-  after the terminal shrank to 120 columns, 24 after the resize keys in the shell pane (Ctrl n, l, Enter) and still 24
-  through another open and close. The shell pane kept the focus throughout. The `zellij` commands the sidebar ran: 12
-  at start (`list-panes`, `list-tabs`, `list-panes`, 6 steps, `list-panes`, then `list-panes`, `list-tabs` for the
-  settle), 5 per later fit, 7 for the window change, 2 for the resize by hand, none in 5 idle seconds or after the
+  `--demo` with `size` 0.25), after the second review's fixes, on 0.46.1: opened at 80 columns, fitted to 32 (six
+  `resize decrease left` steps of 8; at most 40, at least 30), 40 with a folder of long names open, 32 again when it
+  closed, 30 after the terminal shrank to 120 columns, 24 after the resize keys in the shell pane (Ctrl n, l, Enter) and
+  still 24 through another open and close. The shell pane kept the focus throughout. The `zellij` commands the sidebar
+  ran: 12 at start (`list-panes`, `list-tabs`, `list-panes`, 6 steps, `list-panes`, then `list-panes`, `list-tabs` for
+  the settle), 5 per later fit, 7 for the window change, 2 for the resize by hand, none in 5 idle seconds or after the
   resize by hand. On 0.44.0 (a two-pane layout, since it has no `--no-focus`): 78 → 30 → 38 → 30 → 28 (120 columns,
-  where 0.44.0's own rounding landed two columns under the estimate) → 22 by hand, then no more resizes. On 0.43.1 the
-  sidebar ran one `zellij action list-panes --json` (exit 2) and kept its width. Verified by: run.
-- `scripts/zellij-smoke.ts --during` presses Ctrl n, -, Enter in the shell pane as soon as the sidebar's first step
-  starts. On 0.44.0 and on 0.46.1 (twice) the sidebar ran 2 of its 6 steps, read the window once for the settle and
-  stopped: it stayed at the user's 110 (0.44.0) or 112 (0.46.1) columns through a folder opening and closing, and the
-  shell pane kept the focus. (In `--demo` there is no glue, so the `width` report itself is not seen; the unit tests
-  check it.) Verified by: run.
+  where 0.44.0 landed a five-step shrink on 28 though the pane's estimate kept to the 30 target or more) → 22 by hand,
+  then no more resizes. On 0.43.1 the sidebar ran one `zellij action list-panes --json` (exit 2) and kept its width.
+  Verified by: run.
+- `scripts/zellij-smoke.ts --during` presses Ctrl n, -, Enter in the shell pane (against the sidebar's shrinking steps)
+  as soon as its first step starts. On 0.46.1 the sidebar ran 1 of its 6 steps (2 in both earlier runs), on 0.44.0 2,
+  then read the window once for the settle and stopped: it stayed at the user's 120 (0.46.1; 112 earlier) or 110
+  (0.44.0) columns through a folder opening and closing, and the shell pane kept the focus. (In `--demo` there is no
+  glue, so the `width` report itself is not seen; the unit tests check it.) Verified by: run.
+- `scripts/zellij-smoke.ts --during-with` instead runs one `zellij action resize decrease left --pane-id terminal_1`
+  (the sidebar's own way) as soon as its first step starts. Before the second review the sidebar ran its remaining
+  steps from there, landed one step past its goal, took that for the user's and stopped fitting (the review: 24 on
+  0.46.1, 22 on 0.44.0, staying there). Now, on 0.46.1, the command log shows its first step, the extra one, its second
+  step and no more (so it saw 56, past the reach of its two steps), a window read for the settle, then a new request of
+  three steps: it settled on 32, went to 40 with the folder open and back to 32. On 0.44.0 the same commands: 30, 38
+  open, 30 closed. Five steps of the sidebar's own each time, focus kept. Verified by: run.
+- Zellij lands a grow a column under the pane's estimate when the width it keeps is a fraction under the one it shows
+  (the review: a 171-column tab, from 22, one step asked for 31, landed on 30, on 0.46.1 and 0.44.0). A grow cut short
+  by the cap can then end a whole step short of a width that still fits (a 202-column tab, cap 91: 81 instead of 91).
+  The pane now decides again from a landing more than a column under its target (`fittedLanding`, `src/pane/fit.ts`);
+  `test/fit.test.ts` runs the rule as a closed loop against a model of Zellij's unrounded width. Verified by: the
+  review's runs (not repeated here) and the unit tests.
 
 ## IPC and PTY on Windows
 
@@ -200,10 +227,10 @@ with its release (0.46.1: `b1a5f508d9876e28bb24ae095ddea3168a74522b8ddb6b1b9f556
 | `find`'s runtime `toolName` and `details.hits[].rel`; `ast_edit` `details.files` shapes | run each tool in omp and log the `tool_result` event |
 | Subagent sessions share `globalThis` with the main session and report `ctx.mode === "print"` | log `ctx.mode`, `ctx.agent.kind` and a `globalThis` marker from a `task` subagent (see `scripts/host-smoke.ts` for the main-session part) |
 | Pane width ratio: wt `--size` fraction and the reported `width` message (tmux now reports against `#{window_width}`) | measure with a known window width |
-| Auto-sizing through the real extension in omp under tmux or Zellij (only `--demo` in tmux and Zellij and the fake sizers are run), including the `width` report of a resize by hand during the pane's steps | run omp in tmux or Zellij with `autosize on`, `/filetree`, open folders, then drag the divider |
+| Auto-sizing through the real extension in omp under tmux or Zellij (only `--demo` in tmux and Zellij and the fake sizers are run), including the `width` report of a resize by hand during the pane's steps, and a start whose first window read catches a resize the pane has not seen yet (only the fakes) | run omp in tmux or Zellij with `autosize on`, `/filetree`, open folders, then drag the divider; for the start, a tmux `after-split-window` hook that resizes the new pane after a short delay |
 | Zellij beyond the runs above: a mouse drag of the divider (only the resize keys were run), nested splits and stacked panes beside the sidebar, several clients of different sizes, versions other than 0.43.1, 0.44.0 and 0.46.1, Linux (`scripts/zellij-smoke.ts` drops `XDG_*` for it, untried) | repeat `scripts/zellij-smoke.ts` with those layouts, clients and binaries |
-| A Zellij pane inside tmux, and tmux inside a Zellij pane, end to end (the variables Zellij passes on and tmux's `#{pane_width}` are run; the choice between the sizers only in unit tests) | run `--demo` in a Zellij pane inside tmux and in a tmux pane inside Zellij; neither outer pane may move |
-| Zellij's rounding of a 5% step when the pane sees a width half a column off its own (the fit rule is proven against a model that rounds half up, `test/fit.test.ts`) | step panes from fractional widths and compare the read-backs with the estimate |
+| A Zellij pane inside tmux, and tmux inside a Zellij pane, end to end (the variables Zellij passes on and tmux's `#{pane_width}` are run; the choice between the sizers only in unit tests), and a lone frameless Zellij pane being as wide as its tmux pane (inferred) | run `--demo` in a Zellij pane inside tmux and in a tmux pane inside Zellij; neither outer pane may move |
+| Zellij's rounding of a 5% step when the pane sees a width half a column off its own (the fit rule is proven as a closed loop against a model whose width is at most half a column off the one shown and rounds half up, `test/fit.test.ts`; 0.44.0 landed a shrink after a window change on 28, under the 30 target the estimate kept to, which that model cannot do) | step panes from fractional widths and compare the read-backs with the estimate |
 | What tmux does with a `resize-pane -x` below its minimum pane width (the pane treats any resize within 1 s of its own request at the same window width as that request) | resize-pane to 1 column and read `#{pane_width}` |
 | Spike claims about the TUI render path (lines quoted from the earlier spike) | re-read those lines after an upgrade |
 | Behaviour with several omp processes sharing one terminal window | open two omp sessions and `/filetree` in both |

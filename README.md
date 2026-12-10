@@ -226,6 +226,17 @@ launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.
 starts (and the reopen after `/filetree-config`) fails with omp's message that `--no-focus` needs 0.45.0, while
 `/filetree`, which focuses the pane, opens it, and it auto-sizes there.
 
+While its own resize is still running (Zellij resizes in steps: about a quarter of a second on 0.46, up to a second on
+0.44), the pane tells your resizes from its own by their direction. One against its resize is yours: it is kept, and
+auto-sizing stops. One the same way cannot be told from the pane's own steps, so it is not saved and the pane fits
+again from where it lands. In Zellij the pane estimates where a step lands from the width it sees, which can be half a
+column off Zellij's own. It does not ask for a grow whose estimate passes `size`, even where Zellij would have landed
+within it, and a pane wider than `size` (as Zellij opens it) can land a step under the tree's width and grow back one
+step. With Zellij inside tmux, or tmux inside Zellij, the pane resizes the inner pane, the one exactly as wide as its
+terminal. A Zellij pane alone in its tab without a pane frame is as wide as the tmux pane around it, and then that tmux
+pane is resized instead. Only a pane you start yourself (`bun src/pane/main.ts --demo`) can be alone there: the glue
+opens it beside omp.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
 </p>
