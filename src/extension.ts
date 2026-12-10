@@ -344,12 +344,14 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		}
 		shared.bridge = bridge;
 		shared.lastCwd = ctx.cwd;
-		// Auto-sizing only where this glue itself splits the pane off with tmux: tmux then gives the pane its own
-		// `TMUX_PANE`. A custom `launch` (another terminal, another tmux pane) would leave the pane holding omp's.
+		// Auto-sizing only where this glue itself splits the pane off with tmux or Zellij: the new pane then gets its own
+		// `TMUX_PANE` / `ZELLIJ_PANE_ID`. A custom `launch` (another terminal, another pane) would leave it holding omp's.
+		// The pane itself finds out whether the multiplexer can resize it (Zellij 0.44.0 or newer) and stays quiet if not.
+		const host = detectPaneHost(deps.env, deps.platform);
 		const fits =
 			settings.autosize === "on" &&
 			!settings.launch.trim() &&
-			detectPaneHost(deps.env, deps.platform) === "tmux" &&
+			(host === "tmux" || host === "zellij") &&
 			Boolean(ctx.ui.openTerminal);
 		bridge.send({
 			t: "hello",
