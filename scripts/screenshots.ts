@@ -1,11 +1,15 @@
 #!/usr/bin/env bun
-// Regenerates docs/images/*.svg. Every pane row comes from the real pane program: a `PaneApp` runs on an
-// @xterm/headless terminal (test/pane-harness.ts) with a fake host on a manual clock, and each picture is drawn
-// from the xterm buffer cells. The script itself draws only the window frame, the omp stand-in on the left of the
-// hero and the `/filetree` prompt line. Nothing reads the wall clock, so two runs give identical files.
+// Regenerates the README pictures in docs/images/ (`bun run screenshots`); `--check` writes nothing and fails when a
+// picture on disk differs from what the code draws now.
+//
+// Every pane row comes from the real pane program: a `PaneApp` runs on an @xterm/headless terminal
+// (test/pane-harness.ts) with a fake host on a manual clock, and scripts/term-svg.ts converts the xterm buffer cells
+// to SVG. The script itself draws only the window frame, the omp stand-in on the left of the hero, the `/filetree`
+// prompt line and the `Warning:` prefix and colour of the extension's own no-host message. Nothing reads the wall
+// clock, so two runs give identical files.
 // The pane runs with `glyphs: "nerd"`; its Nerd Font icons are drawn as vector outlines from scripts/nerd-glyphs.json
 // (GitHub shows README SVGs without web fonts, so icon characters in <text> would be tofu).
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { IBufferCell } from "@xterm/headless";
 import { ADD_COLOR, DEL_COLOR, FLASH_MS } from "../src/constants";
@@ -15,65 +19,32 @@ import { PaneApp } from "../src/pane/app";
 import { TONES } from "../src/shell";
 import { FakeTerminal, MemTransport, mouse, PaneTestHost } from "../test/pane-harness";
 import { FakeClock, type Ran, type World } from "../test/world";
-import { glyphFile, isPua, outline } from "./nerd-glyphs";
+import { glyphFile } from "./nerd-glyphs";
+import {
+	beside,
+	blank,
+	check,
+	emptyGrid,
+	expectColors,
+	expectOnRow,
+	FRAME,
+	type Grid,
+	glyphsFromJson,
+	gridSvg,
+	isPua,
+	locate,
+	once,
+	palette,
+	promptBox,
+	put,
+	rgb,
+	rowText,
+	type Style,
+	wrap,
+} from "./term-svg";
 
 // The date column prints local time: pin the zone so the files do not depend on the machine.
 process.env.TZ = "UTC";
-
-const CELL_WIDTH = 8.4;
-const LINE_HEIGHT = 20;
-const FONT_SIZE = 14;
-const PADDING = 18;
-const TITLE_BAR = 34;
-const FONT_FAMILY = "ui-monospace, SFMono-Regular, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace";
-
-/** Colors of omp's `dark` theme that the frame and the omp stand-in need; the pane rows carry their own. */
-const FRAME = {
-	page: "#18181e",
-	titleBar: "#121212",
-	border: "#3d424a",
-	text: "#d7dae0",
-	dim: "#8f97a5",
-	accent: "#febc38",
-	toolOk: "#161a1f",
-	userMessage: "#1f2329",
-};
-
-const round = (n: number): number => Math.round(n * 10) / 10;
-
-type Style = { fg: string | null; bg: string | null; bold: boolean; dim: boolean; italic: boolean; underline: boolean };
-type Cell = Style & { ch: string };
-type Grid = Cell[][];
-
-const PLAIN: Style = { fg: null, bg: null, bold: false, dim: false, italic: false, underline: false };
-const style = (over: Partial<Style> = {}): Style => ({ ...PLAIN, ...over });
-const blank = (): Cell => ({ ...PLAIN, ch: " " });
-const emptyGrid = (cols: number, rows: number): Grid =>
-	Array.from({ length: rows }, () => Array.from({ length: cols }, blank));
-
-function put(g: Grid, x: number, y: number, text: string, over: Partial<Style> = {}): void {
-	const s = style(over);
-	[...text].forEach((ch, i) => {
-		const row = g[y];
-		if (row && x + i < row.length) row[x + i] = { ...s, ch };
-	});
-}
-
-function box(g: Grid, x: number, y: number, width: number, height: number, colour: string): void {
-	put(g, x, y, `╭${"─".repeat(width - 2)}╮`, { fg: colour });
-	put(g, x, y + height - 1, `╰${"─".repeat(width - 2)}╯`, { fg: colour });
-	for (let i = 1; i < height - 1; i++) {
-		put(g, x, y + i, "│", { fg: colour });
-		put(g, x + width - 1, y + i, "│", { fg: colour });
-	}
-}
-
-/** Stand-in for omp's prompt editor, as in the worktrunk README: a rounded box with an accent `›`. */
-function promptBox(g: Grid, x: number, y: number, width: number, text: string): void {
-	box(g, x, y, width, 3, FRAME.border);
-	put(g, x + 2, y + 1, "›", { fg: FRAME.accent });
-	put(g, x + 4, y + 1, text, { fg: FRAME.dim });
-}
 
 /** Stand-in for one omp tool block: rounded border, the title in the top rule, one background. */
 function toolBlock(
@@ -97,48 +68,6 @@ function toolBlock(
 	});
 	put(g, x, y + lines.length + 1, `╰${"─".repeat(width - 2)}╯`, { fg: FRAME.border, bg });
 }
-
-const wrap = (text: string, width: number): string[] => {
-	const out: string[] = [];
-	for (const word of text.split(" ")) {
-		const last = out.at(-1);
-		if (last !== undefined && last.length + 1 + word.length <= width) out[out.length - 1] = `${last} ${word}`;
-		else out.push(word);
-	}
-	return out;
-};
-
-const hex = (r: number, g: number, b: number) => `#${[r, g, b].map(v => v.toString(16).padStart(2, "0")).join("")}`;
-const rgb = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
-const BASIC = [
-	"#000000",
-	"#cd0000",
-	"#00cd00",
-	"#cdcd00",
-	"#0000ee",
-	"#cd00cd",
-	"#00cdcd",
-	"#e5e5e5",
-	"#7f7f7f",
-	"#ff0000",
-	"#00ff00",
-	"#ffff00",
-	"#5c5cff",
-	"#ff00ff",
-	"#00ffff",
-	"#ffffff",
-];
-const LEVELS = [0, 95, 135, 175, 215, 255];
-function palette(n: number): string {
-	if (n < 16) return BASIC[n] ?? "#000000";
-	if (n < 232) {
-		const i = n - 16;
-		return hex(LEVELS[Math.floor(i / 36)] ?? 0, LEVELS[Math.floor(i / 6) % 6] ?? 0, LEVELS[i % 6] ?? 0);
-	}
-	const v = 8 + (n - 232) * 10;
-	return hex(v, v, v);
-}
-
 // ---------------------------------------------------------------------------------------------- the real pane
 
 /** 2026-12-08 15:00 UTC. The fake clock starts here and fixture mtimes are offsets before it. */
@@ -333,55 +262,8 @@ async function capture(shot: Shot): Promise<Grid> {
 }
 
 // ---------------------------------------------------------------------------------------------- assertions
-
-function check(condition: unknown, message: string): asserts condition {
-	if (!condition) throw new Error(`screenshots: ${message}`);
-}
-
-/** The text of a grid row and the column of each of its characters. */
-function rowText(g: Grid, y: number): { s: string; cols: number[] } {
-	let s = "";
-	const cols: number[] = [];
-	g[y]?.forEach((c, x) => {
-		for (const _ of c.ch) cols.push(x);
-		s += c.ch;
-	});
-	return { s, cols };
-}
-
-/** Every place `needle` occurs in the grid, as the column of its first character and the row. */
-function locate(g: Grid, needle: string): { x: number; y: number }[] {
-	const hits: { x: number; y: number }[] = [];
-	for (let y = 0; y < g.length; y++) {
-		const { s, cols } = rowText(g, y);
-		for (let i = s.indexOf(needle); i >= 0; i = s.indexOf(needle, i + 1)) hits.push({ x: cols[i] ?? 0, y });
-	}
-	return hits;
-}
-
-function once(g: Grid, needle: string): { x: number; y: number } {
-	const hits = locate(g, needle);
-	check(hits.length === 1, `expected "${needle}" exactly once in the grid, found ${hits.length}`);
-	return hits[0] as { x: number; y: number };
-}
-
-/** Every cell of `text` (found once) has a foreground from `colors`. */
-function expectColors(g: Grid, text: string, colors: Set<string>, what: string): void {
-	const { x, y } = once(g, text);
-	for (let i = 0; i < text.length; i++) {
-		const fg = g[y]?.[x + i]?.fg;
-		check(fg && colors.has(fg), `${what}: "${text}" cell ${i} has fg ${fg}, outside its palette`);
-	}
-}
-
 const tonePalette = (tone: keyof typeof TONES): Set<string> =>
 	new Set([...TONES[tone].bright, ...TONES[tone].dim].map(c => c.toLowerCase()));
-
-/** The row of `text` also contains `also`. */
-function expectOnRow(g: Grid, text: string, also: string): void {
-	const { y } = once(g, text);
-	check(rowText(g, y).s.includes(also), `the "${text}" row lacks "${also}": ${rowText(g, y).s.trimEnd()}`);
-}
 
 /** `nerd`: the pane ran with `glyphs: "nerd"`, so the branch and ignored marks are Nerd Font icons. */
 function expectActivity(g: Grid, nerd = true): void {
@@ -484,13 +366,7 @@ async function hero(): Promise<Grid> {
 	for (const [i, l] of summary.entries()) put(left, 2, 14 + i, l, { fg: FRAME.text });
 	promptBox(left, 1, 23, 62, "add tests for the users route");
 
-	const grid = emptyGrid(110, 26);
-	grid.forEach((row, y) => {
-		row.splice(0, 63, ...(left[y] ?? []));
-		row[63] = { ...blank(), ch: "│", fg: FRAME.border };
-		row.splice(64, 46, ...(pane[y] ?? []));
-	});
-	return grid;
+	return beside(left, pane);
 }
 
 async function treeActivity(): Promise<Grid> {
@@ -507,7 +383,7 @@ async function treeActivityPlain(): Promise<Grid> {
 	await withActivity(shot);
 	const grid = await capture(shot);
 	expectActivity(grid, false);
-	check(!grid.some(row => row.some(c => isIcon(c))), "the plain scene draws a Nerd Font icon");
+	check(!grid.some(row => row.some(c => isPua(c.ch.codePointAt(0) ?? 0))), "the plain scene draws a Nerd Font icon");
 	return grid;
 }
 
@@ -600,151 +476,24 @@ const SCENES: { name: string; title: string; build: () => Promise<Grid> | Grid }
 	{ name: "no-host", title: "omp — /filetree", build: noHost },
 ];
 
-// ---------------------------------------------------------------------------------------------- SVG
-
-type Run = { x: number; cells: Cell[]; s: Style };
-
-function runs(row: Cell[]): Run[] {
-	const out: Run[] = [];
-	row.forEach((c, x) => {
-		const { ch, ...s } = c;
-		const last = out.at(-1);
-		if (last && JSON.stringify(last.s) === JSON.stringify(s)) last.cells.push(c);
-		else out.push({ x, cells: [c], s });
-	});
-	return out;
-}
-
-const escapeXml = (s: string) =>
-	s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-function attrs(s: Style): string {
-	const a: string[] = [`fill="${s.fg ?? FRAME.text}"`];
-	if (s.dim) a.push('opacity="0.6"');
-	if (s.bold) a.push('font-weight="700"');
-	if (s.italic) a.push('font-style="italic"');
-	if (s.underline) a.push('text-decoration="underline"');
-	return a.join(" ");
-}
-
-/** Vertical frame rules are drawn as lines, so they join up whatever font draws the rest. */
-const isRule = (c: Cell): boolean => c.ch === "│" && c.fg === FRAME.border;
-
-/** A Nerd Font icon cell: one Private Use Area character. */
-const isIcon = (c: Cell): boolean => c.ch !== "" && isPua(c.ch.codePointAt(0) ?? 0);
-
-/**
- * How wide an icon followed by a blank cell is drawn, in cells. The pane counts an icon as one cell (`Bun.stringWidth`
- * in src/pane/render.ts `cellsOf`) and always writes it before a space; kitty, Ghostty, WezTerm and Windows Terminal
- * with a regular Nerd Font let the icon overflow into that blank cell, so the pictures do the same.
- */
-const ICON_GROW = 1.3;
-
-/**
- * The `<defs>` entry of one icon, normalised to an advance of 1 with its em box centred on y = 0, so a `<use>` places
- * it with one translate and one scale (the drawn width in px).
- */
-function iconDef(cp: number): string {
-	const { ascender, descender } = glyphFile();
-	const g = outline(cp);
-	const s = 1 / g.advance;
-	return `<path id="nf-${cp.toString(16)}" transform="matrix(${s} 0 0 ${s} 0 ${((ascender + descender) / 2) * s})" d="${g.d}"/>`;
-}
-
-/** Drawn width in px of the icon at column `x`: grown into a following blank cell, else one cell; never taller than the row. */
-function iconWidth(row: Cell[], x: number): number {
-	const c = row[x];
-	const next = row[x + 1];
-	const room = next && next.ch === " " && next.bg === c?.bg;
-	const { unitsPerEm, ascender, descender } = glyphFile();
-	const maxWidth = (LINE_HEIGHT * unitsPerEm) / (ascender - descender);
-	return round(Math.min(room ? ICON_GROW * CELL_WIDTH : CELL_WIDTH, maxWidth));
-}
-
-function gridSvg(title: string, g: Grid): string {
-	const cols = g[0]?.length ?? 0;
-	const width = Math.ceil(cols * CELL_WIDTH + PADDING * 2);
-	const height = Math.ceil(TITLE_BAR + PADDING * 2 + g.length * LINE_HEIGHT);
-	const bgs: string[] = [];
-	const rules: string[] = [];
-	const texts: string[] = [];
-	const icons: string[] = [];
-	const used = new Set<number>();
-	g.forEach((row, y) => {
-		const top = TITLE_BAR + PADDING + y * LINE_HEIGHT;
-		row.forEach((c, x) => {
-			if (isRule(c))
-				rules.push(
-					`<rect x="${round(PADDING + (x + 0.5) * CELL_WIDTH - 0.5)}" y="${top}" width="1" height="${LINE_HEIGHT}" fill="${FRAME.border}"/>`,
-				);
-			if (isIcon(c)) {
-				const cp = c.ch.codePointAt(0) ?? 0;
-				used.add(cp);
-				icons.push(
-					`<use href="#nf-${cp.toString(16)}" transform="translate(${round(PADDING + x * CELL_WIDTH)} ${top + LINE_HEIGHT / 2}) scale(${iconWidth(row, x)})" fill="${c.fg ?? FRAME.text}"${c.dim ? ' opacity="0.6"' : ""}/>`,
-				);
-			}
-		});
-		for (const run of runs(row.map(c => (isRule(c) ? { ...c, ch: " " } : c)))) {
-			if (run.s.bg) {
-				bgs.push(
-					`<rect x="${round(PADDING + run.x * CELL_WIDTH)}" y="${top}" width="${round(run.cells.length * CELL_WIDTH)}" height="${LINE_HEIGHT}" fill="${run.s.bg}"/>`,
-				);
-			}
-			// Each word is its own <text>, pinned to its column: a font that draws a glyph wider than the cell
-			// (arrows, box drawing) cannot push the rest of the run out of line, and spaces draw nothing.
-			let word = 0;
-			for (let i = 0; i <= run.cells.length; i++) {
-				// Icons are drawn as outlines (below), so they end a word like a space and keep its column.
-				const cell = run.cells[i];
-				if (i < run.cells.length && cell && cell.ch !== " " && !isIcon(cell)) continue;
-				if (i > word) {
-					const text = run.cells
-						.slice(word, i)
-						.map(c => c.ch)
-						.join("");
-					check(![...text].some(ch => isPua(ch.codePointAt(0) ?? 0)), `a Nerd Font icon in <text>: ${text}`);
-					texts.push(
-						`<text x="${round(PADDING + (run.x + word) * CELL_WIDTH)}" y="${top + FONT_SIZE}" textLength="${round((i - word) * CELL_WIDTH)}" ${attrs(run.s)}>${escapeXml(text)}</text>`,
-					);
-				}
-				word = i + 1;
-			}
-		}
-	});
-	const dots = ["#ff5f57", "#febc2e", "#28c840"]
-		.map((fill, i) => `<circle cx="${20 + i * 18}" cy="${TITLE_BAR / 2}" r="5.5" fill="${fill}"/>`)
-		.join("");
-	return [
-		`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(title)}">`,
-		`<rect width="${width}" height="${height}" rx="10" fill="${FRAME.page}"/>`,
-		`<path d="M0 10a10 10 0 0 1 10-10h${width - 20}a10 10 0 0 1 10 10v${TITLE_BAR - 10}H0z" fill="${FRAME.titleBar}"/>`,
-		dots,
-		`<text x="${width / 2}" y="${TITLE_BAR / 2 + 4}" text-anchor="middle" font-family="${FONT_FAMILY}" font-size="12" fill="${FRAME.dim}">${escapeXml(title)}</text>`,
-		...(used.size
-			? [
-					`<defs>${[...used]
-						.sort((a, b) => a - b)
-						.map(iconDef)
-						.join("")}</defs>`,
-				]
-			: []),
-		`<g font-family="${FONT_FAMILY}" font-size="${FONT_SIZE}">`,
-		...bgs,
-		...rules,
-		...texts,
-		...icons,
-		"</g>",
-		`<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="10" fill="none" stroke="${FRAME.border}"/>`,
-		"</svg>",
-		"",
-	].join("\n");
-}
+// ---------------------------------------------------------------------------------------------- write or check
 
 const outDir = join(import.meta.dir, "..", "docs", "images");
+const checkOnly = process.argv.includes("--check");
+const glyphs = glyphsFromJson(glyphFile());
+const stale: string[] = [];
 mkdirSync(outDir, { recursive: true });
 for (const scene of SCENES) {
-	const grid = await scene.build();
-	writeFileSync(join(outDir, `${scene.name}.svg`), gridSvg(scene.title, grid));
-	console.log(`wrote docs/images/${scene.name}.svg`);
+	const svg = gridSvg(scene.title, await scene.build(), { glyphs });
+	const file = join(outDir, `${scene.name}.svg`);
+	if (checkOnly) {
+		if (!existsSync(file) || readFileSync(file, "utf8") !== svg) stale.push(`docs/images/${scene.name}.svg`);
+	} else {
+		writeFileSync(file, svg);
+		console.log(`wrote docs/images/${scene.name}.svg`);
+	}
+}
+if (stale.length) {
+	console.error(`out of date (run \`bun run screenshots\`): ${stale.join(", ")}`);
+	process.exit(1);
 }
