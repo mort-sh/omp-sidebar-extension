@@ -117,9 +117,18 @@ export class PaneApp {
 	private want = 0;
 	/**
 	 * The pane's own resize request until its resize settles: where it lands (asked, or once known the width the sizer
-	 * read back, `readBack`), the width when asked, and when.
+	 * read back, `readBack`), the width when asked, and when; while the sizer carries it out, the last width seen, and
+	 * whether the user's resize took it over (`withdrawn`, which also stops the sizer through `abort`).
 	 */
-	private pending: { columns: number; from: number; at: number; readBack: boolean } | null = null;
+	private pending: {
+		columns: number;
+		from: number;
+		at: number;
+		readBack: boolean;
+		seen: number;
+		withdrawn: boolean;
+		abort: AbortController;
+	} | null = null;
 	/** The sizer is still carrying out the pending request (Zellij steps, then reads the landing back). */
 	private asking: Promise<void> | null = null;
 	/** A settle is being judged (`resized`). */
@@ -183,6 +192,7 @@ export class PaneApp {
 		this.escTimer?.cancel();
 		this.resizeTimer?.cancel();
 		this.fitTimer?.cancel();
+		this.pending?.abort.abort();
 		this.ctl?.dispose();
 		(this.host as { dispose?: () => void }).dispose?.();
 		for (const u of this.unsub) u();
@@ -362,6 +372,7 @@ export class PaneApp {
 
 	private onResize(): void {
 		this.resizes++;
+		this.watchOwn();
 		this.prevLines = null;
 		this.paint();
 		this.resizeTimer?.cancel();
@@ -372,22 +383,44 @@ export class PaneApp {
 	}
 
 	/**
+	 * While the sizer carries out the pane's own request, its steps all move one way, towards where it goes. A width that
+	 * moves the other way, or more than a column past that, is the user's (or the window's): withdraw the request.
+	 */
+	private watchOwn(): void {
+		const p = this.pending;
+		if (!p || !this.asking || p.withdrawn) return;
+		const columns = this.term.columns;
+		const way = Math.sign(p.columns - p.from);
+		const moved = Math.sign(columns - p.seen);
+		p.seen = columns;
+		if ((moved !== 0 && moved === -way) || (columns - p.columns) * way > 1) {
+			p.withdrawn = true;
+			p.abort.abort();
+		}
+	}
+
+	/**
 	 * A resize settled. It is judged once the sizer finished the pending request (a Zellij resize is several steps and
 	 * a read-back). The rules, in order:
 	 * - Same column count as the last settle (height only): no width to save and `pending` stays, since the pane's own
 	 *   request has not landed yet. While fitting, a new window width still refits.
-	 * - Otherwise the settle consumes `pending`. Exactly where it lands: the pane's own request (a clamp holds only while
-	 *   the pane stays where it was clamped). For Zellij that is the width read back, whichever step it rounded to.
+	 * - Otherwise the settle consumes `pending`. Exactly where it lands, and not withdrawn: the pane's own request (a
+	 *   clamp holds only while the pane stays where it was clamped). For Zellij that is the width read back, whichever
+	 *   step it rounded to.
 	 * - While fitting, a new window width refits and forgets any clamp (the pane's own width follows the window).
 	 * - While fitting, a settle within a second of a request the sizer did not read back that lands strictly between the
 	 *   width at request time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is
 	 *   not asked again until the window changes. tmux never overshoots or goes the other way, so anything else is the
-	 *   user's. A landing that was read back is final: anything else is the user's.
+	 *   user's. A landing that was read back is final, and a withdrawn request lands nowhere: anything else is the user's.
 	 * - The user's resize while fitting stops fitting for good; with or without fitting it is reported once (`width`).
-	 * The pane never asks while a resize is settling, so a drag is never fought mid-way. The cases it cannot tell apart:
-	 * in tmux, a drag that ends within a second of a request, strictly between the old and the asked width, reads as a
-	 * clamp; fitting then continues from the user's width (the next refit may move it). In Zellij, a resize by the user
-	 * between the pane's last step and its read-back (a few milliseconds) is taken for the pane's own landing.
+	 * The pane never asks while a resize is settling or being judged, so a drag is never fought once it is seen. While
+	 * the sizer is still carrying out the pane's request (a Zellij `resize` or `list-panes` takes 25-30 ms on 0.46.1 and
+	 * `list-panes` about 0.3 s on 0.44.0, so a six-step fit runs for about 0.2 s or 0.8 s), a width moving against the
+	 * request or more than a column past where it goes withdraws it (`watchOwn`): the sizer stops stepping, and the
+	 * settle is the user's, or the window's when the window changed. The cases it cannot tell apart: in tmux, a drag that
+	 * ends within a second of a request, strictly between the old and the asked width, reads as a clamp; in Zellij, a
+	 * drag in the direction of the pane's own steps that stays within their range before the read-back is taken for the
+	 * pane's own landing. Either way fitting continues from the user's width (the next refit may move it).
 	 * `hello` again stops fitting and drops `pending`; the new `autosize` starts afresh (window read, clamp forgotten).
 	 * Settles are judged one at a time, and no fit starts while one is judged (it may be the user's). Settles that queued
 	 * up behind the sizer's request are judged together, once it is done; a resize still settling waits for its own.
@@ -418,7 +451,7 @@ export class PaneApp {
 		}
 		const asked = this.pending;
 		this.pending = null;
-		if (asked?.columns === columns) {
+		if (asked && !asked.withdrawn && asked.columns === columns) {
 			if (this.clamped?.got !== columns) this.clamped = null;
 			// One window read per own resize: a window change landing in the same settle must still refit.
 			if (this.fit) await this.refitOnWindowChange();
@@ -434,6 +467,7 @@ export class PaneApp {
 			const short =
 				asked !== null &&
 				!asked.readBack &&
+				!asked.withdrawn &&
 				this.host.now() - asked.at <= 1_000 &&
 				Math.min(asked.from, asked.columns) < columns &&
 				columns < Math.max(asked.from, asked.columns);
@@ -480,6 +514,7 @@ export class PaneApp {
 		this.fit = null;
 		this.fitTimer?.cancel();
 		this.fitTimer = null;
+		this.pending?.abort.abort();
 		this.pending = null;
 	}
 
@@ -515,13 +550,22 @@ export class PaneApp {
 		// The multiplexer settled an earlier request short of it: it cannot go further that way until the window changes.
 		const c = this.clamped;
 		if (c && c.got === columns && Math.sign(goal - columns) === Math.sign(c.asked - columns)) return;
-		const pending = { columns: goal, from: columns, at: this.host.now(), readBack: false };
+		const pending = {
+			columns: goal,
+			from: columns,
+			at: this.host.now(),
+			readBack: false,
+			seen: columns,
+			withdrawn: false,
+			abort: new AbortController(),
+		};
 		this.pending = pending;
 		const asking = sizer
-			.resize(goal)
+			.resize(goal, pending.abort.signal)
 			.catch(() => null)
 			.then(landed => {
-				if (this.pending !== pending) return;
+				// Withdrawn: the settle is the user's, judged as such. Replaced: not this request's business any more.
+				if (pending.withdrawn || this.pending !== pending) return;
 				if (landed === null) return this.stopFit();
 				pending.columns = landed.columns;
 				pending.readBack = landed.readBack;

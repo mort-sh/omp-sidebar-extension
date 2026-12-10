@@ -715,6 +715,56 @@ describe("auto-sizing (Zellij)", () => {
 		expect(b.zellij?.queries).toBe(2);
 		expect(widths(b)).toEqual([]);
 	});
+
+	// Six 300 ms steps from 78 down to 31: the pane is at 71, 63, 55 after the steps at 0, 300 and 600 ms.
+	const stepping = async () => {
+		const b = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { skew: 0.6, stepMs: 300 } },
+		});
+		await b.clock.advance(650);
+		if (!b.zellij) throw new Error("no sizer");
+		expect(b.term.columns).toBe(55);
+		return { b, z: b.zellij };
+	};
+
+	test("a resize by hand against the pane's own steps stops them: the user's width is saved once, fitting ends", async () => {
+		const { b, z } = await stepping();
+		b.term.resize(90, 30);
+		await b.clock.advance(2_000);
+		expect(z.steps).toBe(3);
+		expect(b.transport.of("width")).toEqual([{ t: "width", columns: 90, of: 157 }]);
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(z.requests).toEqual([31]);
+		expect(b.term.columns).toBe(90);
+	});
+
+	test("a resize by hand past where the pane's own steps go stops them too", async () => {
+		const { b, z } = await stepping();
+		b.term.resize(20, 30);
+		await b.clock.advance(2_000);
+		expect(z.steps).toBe(3);
+		expect(widths(b)).toEqual([20]);
+		expect(b.term.columns).toBe(20);
+	});
+
+	test("a window change during the pane's own steps refits without saving a width", async () => {
+		const grow = await stepping();
+		grow.z.windowWidth = 200;
+		grow.b.term.resize(70, 30); // Zellij scales the pane with the window: against the steps
+		await grow.b.clock.advance(3_000);
+		expect(widths(grow.b)).toEqual([]);
+		expect(grow.z.requests).toEqual([31, 30]);
+		expect(grow.b.term.columns).toBe(31);
+		const shrink = await stepping();
+		shrink.z.windowWidth = 120;
+		shrink.b.term.resize(42, 30); // with the steps: they go on, then the new window refits
+		await shrink.b.clock.advance(4_000);
+		expect(widths(shrink.b)).toEqual([]);
+		expect(shrink.b.term.columns).toBeGreaterThanOrEqual(30);
+		expect(shrink.b.term.columns).toBeLessThanOrEqual(36);
+	});
 });
 
 describe("search", () => {

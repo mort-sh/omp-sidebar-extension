@@ -194,6 +194,21 @@ describe("Zellij sizer", () => {
 		expect(await partial?.resize(104)).toEqual({ columns: 88, readBack: true });
 	});
 
+	test("a withdrawn request takes no further step and reads nothing back", async () => {
+		const abort = new AbortController();
+		const { ran, run } = cli([ok(PANES_0461), ok(TABS_0461), ok(PANES_0461), ok(), ok()]);
+		const steps = async (argv: string[]) => {
+			const r = await run(argv);
+			// The user drags the divider while the second step runs.
+			if (ran.filter(a => a[2] === "resize").length === 2) abort.abort();
+			return r;
+		};
+		const sizer = zellijSizer({ ZELLIJ: "0", ZELLIJ_PANE_ID: "1" }, steps);
+		await sizer?.window();
+		expect(await sizer?.resize(32, abort.signal)).toBeNull();
+		expect(ran.slice(3)).toEqual(Array(2).fill(zellijResizeArgv(1, false, "left")));
+	});
+
 	test("reads no window where Zellij cannot resize the pane: before 0.44.0, outside a session, nothing beside it", async () => {
 		const env = { ZELLIJ: "0", ZELLIJ_PANE_ID: "1" };
 		for (const out of [[OLD], [NO_SESSION], [ok(PANES_0461), NO_SESSION]]) {
