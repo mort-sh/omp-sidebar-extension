@@ -131,6 +131,8 @@ export class PaneApp {
 	} | null = null;
 	/** The sizer is still carrying out the pending request (Zellij steps, then reads the landing back). */
 	private asking: Promise<void> | null = null;
+	/** Until then the next settle is the pane's own move: a request that ended without a landing may have moved it. */
+	private ownUntil = 0;
 	/** A settle is being judged (`resized`). */
 	private judging = false;
 	/** Resize events so far, and how many of them had settled at the last settle and at the last judgement. */
@@ -421,7 +423,10 @@ export class PaneApp {
 	 * ends within a second of a request, strictly between the old and the asked width, reads as a clamp; in Zellij, a
 	 * drag in the direction of the pane's own steps that stays within their range before the read-back is taken for the
 	 * pane's own landing. Either way fitting continues from the user's width (the next refit may move it).
-	 * `hello` again stops fitting and drops `pending`; the new `autosize` starts afresh (window read, clamp forgotten).
+	 * A request that ends without a landing after it may have moved the pane (a timed-out step, a failed read-back) stops
+	 * fitting quietly, and the next settle within a second is that move, not the user's (`ownMove`).
+	 * `hello` again stops fitting, drops `pending` and stops the sizer; what the old request moved is the pane's own, as
+	 * above. The new `autosize` starts afresh (window read, clamp forgotten).
 	 * Settles are judged one at a time, and no fit starts while one is judged (it may be the user's). Settles that queued
 	 * up behind the sizer's request are judged together, once it is done; a resize still settling waits for its own.
 	 */
@@ -454,6 +459,11 @@ export class PaneApp {
 		if (asked && !asked.withdrawn && asked.columns === columns) {
 			if (this.clamped?.got !== columns) this.clamped = null;
 			// One window read per own resize: a window change landing in the same settle must still refit.
+			if (this.fit) await this.refitOnWindowChange();
+			return;
+		}
+		if (this.host.now() <= this.ownUntil) {
+			this.ownUntil = 0;
 			if (this.fit) await this.refitOnWindowChange();
 			return;
 		}
@@ -560,12 +570,12 @@ export class PaneApp {
 			abort: new AbortController(),
 		};
 		this.pending = pending;
-		const asking = sizer
-			.resize(goal, pending.abort.signal)
-			.catch(() => null)
-			.then(landed => {
-				// Withdrawn: the settle is the user's, judged as such. Replaced: not this request's business any more.
-				if (pending.withdrawn || this.pending !== pending) return;
+		const asking = sizer.resize(goal, pending.abort.signal).then(
+			landed => {
+				// Withdrawn: the settle is the user's, judged as such.
+				if (pending.withdrawn) return;
+				// Replaced (`hello`) or stopped while the sizer worked: whatever it moved is not the user's doing.
+				if (this.pending !== pending) return this.ownMove();
 				if (landed === null) return this.stopFit();
 				pending.columns = landed.columns;
 				pending.readBack = landed.readBack;
@@ -578,10 +588,22 @@ export class PaneApp {
 					Math.sign(goal - landed.columns) === Math.sign(goal - columns)
 				)
 					this.clamped = { asked: goal, got: landed.columns };
-			});
+			},
+			() => {
+				if (pending.withdrawn) return;
+				// Failed after it may have moved the pane: stop quietly; that move is the pane's own.
+				if (this.pending === pending) this.stopFit();
+				this.ownMove();
+			},
+		);
 		this.asking = asking;
 		await asking;
 		if (this.asking === asking) this.asking = null;
+	}
+
+	/** The next settle, within a second from now, is the pane's own move though no landing says where (`judge`). */
+	private ownMove(): void {
+		this.ownUntil = this.host.now() + 1_000;
 	}
 
 	// ---------------------------------------------------------------- input

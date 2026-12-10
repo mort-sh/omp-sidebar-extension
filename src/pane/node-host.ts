@@ -46,8 +46,10 @@ export interface PaneSizer {
 	/** The window the pane is in; null when it cannot be read or the pane cannot be resized there. */
 	window(): Promise<PaneWindow | null>;
 	/**
-	 * Move the pane as close to `columns` columns as its steps allow; null when the request failed. `signal` withdraws
-	 * the request (the user resized the pane meanwhile): a sizer that steps takes no further step and reads nothing back.
+	 * Move the pane as close to `columns` columns as its steps allow. Resolves to where it lands; to null when the
+	 * request failed before it moved the pane; rejects when it failed after it may have moved it (a timed-out command, a
+	 * failed read-back). `signal` withdraws the request (the user resized the pane, `hello`, closing): a sizer that steps
+	 * takes no further step, reads nothing back and resolves to null.
 	 */
 	resize(columns: number, signal?: AbortSignal): Promise<PaneLanding | null>;
 }
@@ -192,21 +194,23 @@ export function zellijSizer(env: Record<string, string | undefined>, run: Host["
 			return { columns, step };
 		},
 		async resize(columns, signal) {
-			if (!step && !(await sizer.window())) return null;
-			const p = await pane();
+			if (!step && !(await sizer.window().catch(() => null))) return null;
+			const p = await pane().catch(() => null);
 			if (!p?.side) return null;
 			const n = Math.max(-ZELLIJ_MAX_STEPS, Math.min(ZELLIJ_MAX_STEPS, Math.round((columns - p.columns) / step)));
 			for (let i = 0; i < Math.abs(n); i++) {
 				if (signal?.aborted) return null;
-				const r = await run(zellijResizeArgv(id, n > 0, p.side), { timeoutMs: 3_000 });
-				if (r.exitCode === 0) continue;
-				// Nothing moved yet: the request failed. Later steps did move the pane, so say where it is.
-				if (i === 0) return null;
+				// A step that timed out may still have moved the pane: like a refused later step, it ends the steps.
+				const r = await run(zellijResizeArgv(id, n > 0, p.side), { timeoutMs: 3_000 }).catch(() => null);
+				if (r?.exitCode === 0) continue;
+				if (i === 0 && r) return null;
 				break;
 			}
 			if (signal?.aborted) return null;
-			const landed = n === 0 ? p : await pane();
-			return landed ? { columns: landed.columns, readBack: true } : null;
+			if (n === 0) return { columns: p.columns, readBack: true };
+			const landed = await pane();
+			if (!landed) throw new Error("zellij action list-panes failed after resizing the pane");
+			return { columns: landed.columns, readBack: true };
 		},
 	};
 	return sizer;

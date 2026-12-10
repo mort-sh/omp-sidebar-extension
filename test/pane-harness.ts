@@ -251,6 +251,10 @@ export type ZellijOpts = {
 	stepMs?: number;
 	/** Milliseconds (manual clock) a window read takes (`list-panes` + `list-tabs`). */
 	windowMs?: number;
+	/** The step with this index moves the pane, then its command fails the way a timed-out one does. */
+	throwAt?: number;
+	/** The read-back `list-panes` after the steps fails. */
+	failReadBack?: boolean;
 };
 
 /**
@@ -289,7 +293,7 @@ export class FakeZellijSizer implements PaneSizer {
 		for (let i = 0; i < Math.abs(n); i++) {
 			// Withdrawn: no more steps and no read-back.
 			if (signal?.aborted) return null;
-			if (o.failResize) return i === 0 ? null : { columns: this.term.columns, readBack: true };
+			if (o.failResize) return i === 0 ? null : this.readBack();
 			this.steps++;
 			// Someone else (the user, the window) moved the pane since: Zellij steps from where it is now.
 			if (Math.abs(this.exact + (o.skew ?? 0) - this.term.columns) >= 1) this.exact = this.term.columns;
@@ -300,8 +304,14 @@ export class FakeZellijSizer implements PaneSizer {
 			}
 			// The step is applied; the command takes this long to return.
 			if (o.stepMs) await this.clock.sleep(o.stepMs);
+			// Like `zellijSizer`: a step that failed after it may have moved the pane ends the steps; the read-back says.
+			if (o.throwAt === i) break;
 		}
 		if (signal?.aborted) return null;
+		return this.readBack();
+	}
+	private readBack(): PaneLanding {
+		if (this.opts.failReadBack) throw new Error("zellij action list-panes timed out after 3000 ms");
 		return { columns: this.term.columns, readBack: true };
 	}
 }

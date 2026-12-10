@@ -209,6 +209,35 @@ describe("Zellij sizer", () => {
 		expect(ran.slice(3)).toEqual(Array(2).fill(zellijResizeArgv(1, false, "left")));
 	});
 
+	test("a step that times out ends the steps and is read back; a failed read-back after steps rejects", async () => {
+		const timedOut = (out: RunResult[]) => {
+			const fake = cli(out);
+			return {
+				ran: fake.ran,
+				run: async (a: string[]) => {
+					// The second step's command hangs until NodeHost.run kills it (3 s).
+					if (a[2] === "resize" && fake.ran.filter(x => x[2] === "resize").length === 1) {
+						fake.ran.push(a);
+						throw new Error("zellij timed out after 3000 ms");
+					}
+					return fake.run(a);
+				},
+			};
+		};
+		const slow = timedOut([ok(PANES_0461), ok(TABS_0461), ok(PANES_0461), ok(), ok(sidebarAt(64))]);
+		const sizer = zellijSizer({ ZELLIJ: "0", ZELLIJ_PANE_ID: "1" }, slow.run);
+		await sizer?.window();
+		expect(await sizer?.resize(32)).toEqual({ columns: 64, readBack: true });
+		expect(slow.ran.filter(a => a[2] === "resize")).toHaveLength(2);
+		expect(slow.ran.at(-1)).toEqual(ZELLIJ_LIST_PANES);
+		for (const back of [NO_SESSION, undefined]) {
+			const failing = cli([ok(PANES_0461), ok(TABS_0461), ok(PANES_0461), ok(), ok(), ...(back ? [back] : [])]);
+			const lost = zellijSizer({ ZELLIJ: "0", ZELLIJ_PANE_ID: "1" }, failing.run);
+			await lost?.window();
+			await expect(lost?.resize(64)).rejects.toThrow();
+		}
+	});
+
 	test("reads no window where Zellij cannot resize the pane: before 0.44.0, outside a session, nothing beside it", async () => {
 		const env = { ZELLIJ: "0", ZELLIJ_PANE_ID: "1" };
 		for (const out of [[OLD], [NO_SESSION], [ok(PANES_0461), NO_SESSION]]) {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DEFAULT_OPTIONS } from "../src/host";
 import { ENTER } from "../src/pane/app";
 import { stripSgr } from "../src/pane/render";
 import { type Booted, boot, frameText, mouse, rowWith, type SizerOpts, type ZellijOpts } from "./pane-harness";
@@ -764,6 +765,52 @@ describe("auto-sizing (Zellij)", () => {
 		expect(widths(shrink.b)).toEqual([]);
 		expect(shrink.b.term.columns).toBeGreaterThanOrEqual(30);
 		expect(shrink.b.term.columns).toBeLessThanOrEqual(36);
+	});
+
+	test("a request that fails after it moved the pane stops fitting quietly: its own move is not saved", async () => {
+		// The read-back fails after the steps; or a step times out (it may have moved the pane) and then the read-back does.
+		for (const opts of [{ failReadBack: true }, { throwAt: 2, failReadBack: true }]) {
+			const b = await boot(deep(), {
+				columns: 78,
+				autosize: { size: 0.3, window: 157, zellij: { skew: 0.6, ...opts } },
+			});
+			await b.clock.advance(2_000);
+			expect(b.zellij?.requests).toEqual([31]);
+			expect(b.term.columns).toBeLessThan(78);
+			await clickRow(b, "sub");
+			await b.clock.advance(2_000);
+			expect(b.zellij?.requests).toEqual([31]);
+			expect(widths(b)).toEqual([]);
+			expect(b.transport.of("toast")).toEqual([]);
+		}
+	});
+
+	test("a step that times out ends the steps and the read-back says where the pane is: nothing saved", async () => {
+		const b = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { skew: 0.6, throwAt: 2 } },
+		});
+		await b.clock.advance(2_000);
+		expect(b.zellij?.steps).toBe(3);
+		expect(b.term.columns).toBe(55);
+		expect(widths(b)).toEqual([]);
+	});
+
+	test("a second hello while the pane's own steps run stops them; their move is not saved as the user's", async () => {
+		const { b, z } = await stepping();
+		b.transport.emit({
+			t: "hello",
+			options: DEFAULT_OPTIONS,
+			cwd: b.w.cwd,
+			sessionId: "s1",
+			light: false,
+			columns: 200,
+			autosize: { size: 0.3 },
+		});
+		await b.clock.advance(4_000);
+		expect(widths(b)).toEqual([]);
+		expect(z.requests.length).toBe(2);
+		expect(b.term.columns).toBe(32);
 	});
 });
 
