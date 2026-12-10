@@ -12,7 +12,7 @@ import { DEFAULT_OPTIONS, type Options } from "./host";
 export interface Settings extends Omit<Options, "nerdHint"> {
 	/** Fraction of the window the pane takes, clamped to `SIZE_MIN`–`SIZE_MAX`; the upper limit while auto-sizing. */
 	size: number;
-	/** `on`: in tmux the pane fits itself to the tree (at most `size`) until the user resizes it by hand. */
+	/** `on`: in tmux and Zellij 0.44.0+ the pane fits itself to the tree (at most `size`) until resized by hand. */
 	autosize: "on" | "off";
 	/** `""` = auto-detect Windows Terminal / tmux / Zellij; else a command template with `{command}` and `{cwd}`. */
 	launch: string;
@@ -85,7 +85,8 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	open: 'what a double-click/Enter does with a file: "" (default app) | editor | preview | a command with {path}/{dir}',
 	edit: 'what `e` does in the preview: "" ($VISUAL/$EDITOR/vi in tmux) | a command with {path}/{line}',
 	size: `fraction of the window the pane takes (${SIZE_MIN}-${SIZE_MAX}, default ${DEFAULT_SIZE})`,
-	autosize: "tmux: fit the pane to the tree, at most `size` of the window, until you resize it by hand: on | off",
+	autosize:
+		"tmux, Zellij 0.44.0+: fit the pane to the tree, at most `size` of the window, until you resize it by hand: on | off",
 	launch:
 		'pane launch command, "" = auto; template with {command} and {cwd}, e.g. wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}',
 };
