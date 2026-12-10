@@ -4,9 +4,11 @@
 // 0.45.0+; a two-pane layout before that), running `--demo`. Prints the sidebar's width as Zellij reports it at start,
 // after a folder opens and closes, after the terminal window shrinks, and after a resize by hand, whether the focus ever
 // left the shell pane, and every `zellij` command the panes ran per phase (a logging wrapper sits on their PATH).
-// Kills and deletes its session and removes the temp dir at the end.
-// Usage: bun scripts/zellij-smoke.ts [path/to/zellij] [--record <file>]   (default: zellij on PATH; --record saves the
-// raw `list-panes --json` / `list-tabs --json` output at start for the unit tests)
+// Kills and deletes its session and removes the temp dir at the end, and on Ctrl+C or SIGTERM. Run on macOS only;
+// on Linux the XDG_* variables are dropped so Zellij's dirs fall back into the temp HOME (unverified there).
+// Usage: bun scripts/zellij-smoke.ts [path/to/zellij] [--record <file>] [--during]   (default: zellij on PATH;
+// --record saves the raw `list-panes --json` / `list-tabs --json` output at start for the unit tests; --during presses
+// the resize keys while the sidebar's first fit is still stepping, instead of the phases)
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Terminal } from "@xterm/headless";
@@ -14,6 +16,9 @@ import { Terminal } from "@xterm/headless";
 const argv = process.argv.slice(2);
 const recordAt = argv.indexOf("--record");
 const record = recordAt >= 0 ? argv.splice(recordAt, 2)[1] : undefined;
+// --during: instead of the phases, press the resize keys while the sidebar's first fit is still stepping.
+const duringAt = argv.indexOf("--during");
+const during = duringAt >= 0 && argv.splice(duringAt, 1).length > 0;
 const bin = resolve(argv[0] ?? Bun.which("zellij") ?? "zellij");
 
 // A short path: Zellij's socket must stay under the 104-byte unix socket limit.
@@ -62,7 +67,8 @@ const env: Record<string, string | undefined> = {
 	TERM: "xterm-256color",
 	COLORTERM: "truecolor",
 };
-for (const k of Object.keys(env)) if (/^(ZELLIJ(?!_CONFIG_DIR)|TMUX)/.test(k)) delete env[k];
+// The variables of an outer tmux or Zellij, and XDG_* (on Linux Zellij keeps config, cache, data and sockets there).
+for (const k of Object.keys(env)) if (/^(ZELLIJ(?!_CONFIG_DIR)|TMUX|XDG_)/.test(k)) delete env[k];
 // Even `zellij --version` creates its cache and log dirs, so it runs in the temp environment too.
 const version = Bun.spawnSync([bin, "--version"], { env }).stdout.toString().trim();
 const [, major = 0, minor = 0] = (/(\d+)\.(\d+)\.\d+/.exec(version) ?? []).map(Number);
@@ -154,6 +160,22 @@ async function report(name: string): Promise<number> {
 }
 const keys = (id: number, chars: string) => zj("action", "write-chars", "--pane-id", `terminal_${id}`, chars);
 
+let cleaned = false;
+/** Kill and delete the session, then remove the temp dir; once, from `finally` or a signal. */
+async function cleanUp(): Promise<void> {
+	if (cleaned) return;
+	cleaned = true;
+	zj("kill-session", session);
+	await Promise.race([proc.exited, Bun.sleep(3_000)]);
+	proc.kill();
+	zj("delete-session", session);
+	rmSync(root, { recursive: true, force: true });
+}
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+	process.on(signal, () => {
+		void cleanUp().then(() => process.exit(130));
+	});
+
 try {
 	console.log(`${version} at ${bin}; temp dir ${root}`);
 	const shellUp = await waitFor("Zellij and the shell prompt", async () => {
@@ -173,6 +195,16 @@ try {
 			`zellij action new-pane --direction right --name 'File Tree' --cwd '${at.demo}' --no-focus -- bun '${mainTs}' --demo '${at.demo}'\r`,
 		);
 	}
+	if (during) {
+		// The wrapper logs each step as it starts: press Ctrl n, - (shrink the shell pane: the sidebar grows, against its
+		// own shrinking steps), Enter, as soon as the first one runs.
+		const end = Date.now() + 20_000;
+		while (!readFileSync(log, "utf8").includes("action resize") && Date.now() < end) await Bun.sleep(5);
+		for (const key of ["\x0e", "-", "\r"]) {
+			tty.write(key);
+			await Bun.sleep(30);
+		}
+	}
 	const first = await waitFor("the sidebar pane", async () => panes());
 	if (record) {
 		writeFileSync(
@@ -186,40 +218,55 @@ try {
 	}
 	const id = first.tree.id;
 	results.push(`${"opened".padEnd(28)} sidebar ${String(first.tree.pane_content_columns).padStart(3)} columns`);
-	await report("start (fits)");
-	await waitFor("the demo tree", async () => (await screen()).some(l => l.includes("README.md")));
-	keys(id, "k"); // the cursor onto the folder (the first row)
+	if (during) {
+		const byHand = await report("keys during its first fit");
+		const steps = readFileSync(log, "utf8")
+			.split("\n")
+			.filter(l => l.startsWith("action resize")).length;
+		results.push(`steps of its first fit that ran: ${steps} (6 without the keys)`);
+		await waitFor("the demo tree", async () => (await screen()).some(l => l.includes("README.md")));
+		keys(id, "k");
+		keys(id, "l");
+		await report("folder opened after it");
+		keys(id, "h");
+		const after = await report("folder closed after it");
+		results.push(`no automatic resize after the keys: ${after === byHand ? "yes" : "NO"}`);
+	} else {
+		await report("start (fits)");
+		await waitFor("the demo tree", async () => (await screen()).some(l => l.includes("README.md")));
+		keys(id, "k"); // the cursor onto the folder (the first row)
 
-	phase("idle 5 s");
-	await Bun.sleep(5_000);
+		phase("idle 5 s");
+		await Bun.sleep(5_000);
 
-	phase("folder opens");
-	keys(id, "l");
-	await report("folder opened (grows)");
+		phase("folder opens");
+		keys(id, "l");
+		await report("folder opened (grows)");
 
-	phase("folder closes");
-	keys(id, "h");
-	await report("folder closed (shrinks)");
+		phase("folder closes");
+		keys(id, "h");
+		await report("folder closed (shrinks)");
 
-	phase("window 160 -> 120");
-	cols = 120;
-	term.resize(cols, rows);
-	tty.resize(cols, rows);
-	await report("window resized (refits)");
+		phase("window 160 -> 120");
+		cols = 120;
+		term.resize(cols, rows);
+		tty.resize(cols, rows);
+		await report("window resized (refits)");
 
-	phase("resize by hand");
-	// Zellij's own resize keys in the focused shell pane: Ctrl n (resize mode), l (grow at the right border), Enter.
-	for (const key of ["\x0e", "l", "\r"]) {
-		tty.write(key);
-		await Bun.sleep(300);
+		phase("resize by hand");
+		// Zellij's own resize keys in the focused shell pane: Ctrl n (resize mode), l (grow at the right border), Enter.
+		for (const key of ["\x0e", "l", "\r"]) {
+			tty.write(key);
+			await Bun.sleep(300);
+		}
+		const byHand = await report("resized by hand");
+		phase("folder opens and closes after the resize by hand");
+		keys(id, "l");
+		await report("folder opened after it");
+		keys(id, "h");
+		const after = await report("folder closed after it");
+		results.push(`no automatic resize after the resize by hand: ${after === byHand ? "yes" : "NO"}`);
 	}
-	const byHand = await report("resized by hand");
-	phase("folder opens and closes after the resize by hand");
-	keys(id, "l");
-	await report("folder opened after it");
-	keys(id, "h");
-	const after = await report("folder closed after it");
-	results.push(`no automatic resize after the resize by hand: ${after === byHand ? "yes" : "NO"}`);
 	results.push(
 		`focus stayed on the shell pane: ${focusLost.length ? `NO (lost during ${[...new Set(focusLost)].join(", ")})` : "yes"}`,
 	);
@@ -227,9 +274,5 @@ try {
 	console.log(`--- zellij commands the panes ran, per phase\n${readFileSync(log, "utf8")}`);
 	console.log(`--- screen\n${(await screen()).map((l, y) => `${String(y).padStart(2)}|${l}`).join("\n")}`);
 } finally {
-	zj("kill-session", session);
-	await Promise.race([proc.exited, Bun.sleep(3_000)]);
-	proc.kill();
-	zj("delete-session", session);
-	rmSync(root, { recursive: true, force: true });
+	await cleanUp();
 }
