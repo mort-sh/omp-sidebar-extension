@@ -264,7 +264,8 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	const ignored = new Set(t.ignored);
 	const untracked = new Set(t.untrackedDirs);
 	const width = Math.max(24, size.columns);
-	const rows = c.rows();
+	// The z list replaces the tree: its rows, cells and sort are not built while it is open.
+	const rows = c.zjump.on ? [] : c.rows();
 	const fixed =
 		3 + (c.showHeaders ? 1 : 0) + (t.top ? (t.branch ? 1 : 0) : c.showHints ? 1 : 0) + (t.selected || latest ? 1 : 0);
 	// Upstream v0.8.3 split preview: about 45% of the body, at least 6 rows, only while the tree keeps 5 rows plus
@@ -308,7 +309,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 		from = Math.max(0, Math.min(t.scroll, max));
 		pinned = [];
 	}
-	c.viewport = { from, max };
+	if (!c.zjump.on) c.viewport = { from, max };
 	const shown = rows.slice(from, from + room - pinned.length);
 	// Upstream v0.10.1 `layoutOf` (hooks/layout.ts:70-77): only the rows on screen ask for their column's values (none
 	// while the z list hides the tree).
@@ -537,8 +538,8 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	let jumpHeaders: ColumnHeaders | null = null;
 	if (c.zjump.on) {
 		const j = c.zjump;
-		const whenOf = (dir: string) => whenText(j.when[dir] ?? 0, now, when);
-		const dateW = j.rows.reduce((m, dir) => Math.max(m, [...whenOf(dir)].length), 0);
+		const whens = new Map(j.rows.map(dir => [dir, whenText(j.when[dir] ?? 0, now, when)]));
+		const dateW = j.rows.reduce((m, dir) => Math.max(m, [...(whens.get(dir) ?? "")].length), 0);
 		// As in the tree, names keep NAME_MIN columns: in a narrow pane the date gives way.
 		const dated = dateW > 0 && width - 4 - (dateW + 1) - 2 >= NAME_MIN;
 		const all: RowSpec[] = j.rows.length
@@ -549,7 +550,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 						{ t: dir.split("/").filter(Boolean).pop() ?? dir, c: theme.fg || undefined },
 						{ t: `  ${c.shortPath(dirname(dir))}`, c: theme.muted },
 					]),
-					right: dated && whenOf(dir) ? [{ t: ` ${whenOf(dir)}`, c: theme.muted }, { t: "  " }] : [],
+					right: dated && whens.get(dir) ? [{ t: ` ${whens.get(dir)}`, c: theme.muted }, { t: "  " }] : [],
 				}))
 			: [note("no matching folder")];
 		const top = Math.max(0, Math.min(j.sel - Math.floor(room / 2), all.length - room));

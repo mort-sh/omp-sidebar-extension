@@ -340,7 +340,9 @@ export class PaneApp {
 			this.frame = frame;
 			this.write(frame, size);
 			this.updateTick(hasShimmer(v));
-			if (!cached && v.mode === "tree" && v.want !== this.want) {
+			// While the z list is open the pane keeps its width: the hidden tree has no say, and nothing resizes under
+			// the user typing; fitting resumes with the tree when the list closes.
+			if (!cached && v.mode === "tree" && !ctl.zjump.on && v.want !== this.want) {
 				this.want = v.want;
 				if (this.fit) this.scheduleFit();
 			}
@@ -614,6 +616,10 @@ export class PaneApp {
 	private async applyFit(): Promise<void> {
 		const sizer = this.sizer;
 		if (!this.fit || !sizer || !this.want || this.closed) return;
+		if (this.ctl?.zjump.on) {
+			this.scheduleFit();
+			return;
+		}
 		// Never resize in the middle of a resize (the user may be dragging), of its judgement or of the pane's own
 		// request: try again later.
 		if (this.resizeTimer || this.judging || this.asking) {
