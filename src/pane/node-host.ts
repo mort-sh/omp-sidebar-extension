@@ -54,9 +54,11 @@ export interface PaneSizer {
 	 * Move the pane as close to `columns` columns as its steps allow. Resolves to where it lands; to null when the
 	 * request failed before it moved the pane; rejects when it failed after it may have moved it (a timed-out command, a
 	 * failed read-back). `signal` withdraws the request (the user resized the pane, `hello`, closing): a sizer that steps
-	 * takes no further step, reads nothing back and resolves to null.
+	 * takes no further step, reads nothing back and resolves to null. `onStep` hears, before each command that may move
+	 * the pane, where the pane should be once the commands so far ran (unrounded): a width further along than that was
+	 * moved by someone else.
 	 */
-	resize(columns: number, signal?: AbortSignal): Promise<PaneLanding | null>;
+	resize(columns: number, signal?: AbortSignal, onStep?: (reach: number) => void): Promise<PaneLanding | null>;
 }
 
 /**
@@ -81,7 +83,8 @@ export function tmuxSizer(env: Record<string, string | undefined>, run: Host["ru
 			const ok = (n: number | undefined): n is number => Number.isInteger(n) && (n ?? 0) > 0;
 			return r.exitCode === 0 && ok(columns) && ok(width) ? { columns, step: 1, pane: width } : null;
 		},
-		async resize(columns) {
+		async resize(columns, _signal, onStep) {
+			onStep?.(columns);
 			const r = await run(["tmux", "resize-pane", "-t", pane, "-x", String(columns)], { timeoutMs: 3_000 });
 			return r.exitCode === 0 ? { columns, readBack: false } : null;
 		},
@@ -205,13 +208,14 @@ export function zellijSizer(env: Record<string, string | undefined>, run: Host["
 			step = columns * ZELLIJ_STEP;
 			return { columns, step, pane: p.columns };
 		},
-		async resize(columns, signal) {
+		async resize(columns, signal, onStep) {
 			if (!step && !(await sizer.window().catch(() => null))) return null;
 			const p = await pane().catch(() => null);
 			if (!p?.side) return null;
 			const n = Math.max(-ZELLIJ_MAX_STEPS, Math.min(ZELLIJ_MAX_STEPS, Math.round((columns - p.columns) / step)));
 			for (let i = 0; i < Math.abs(n); i++) {
 				if (signal?.aborted) return null;
+				onStep?.(p.columns + (i + 1) * Math.sign(n) * step);
 				// A step that timed out may still have moved the pane: like a refused later step, it ends the steps.
 				const r = await run(zellijResizeArgv(id, n > 0, p.side), { timeoutMs: 3_000 }).catch(() => null);
 				if (r?.exitCode === 0) continue;

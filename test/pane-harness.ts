@@ -236,10 +236,11 @@ export class FakeSizer implements PaneSizer {
 		if (this.opts.windowMs) await this.clock.sleep(this.opts.windowMs);
 		return { columns: this.windowWidth, step: 1, pane: this.opts.pane ?? this.term.columns };
 	}
-	async resize(columns: number): Promise<PaneLanding | null> {
+	async resize(columns: number, _signal?: AbortSignal, onStep?: (reach: number) => void): Promise<PaneLanding | null> {
 		this.resizes.push(columns);
 		const o = this.opts;
 		if (o.failResize) return null;
+		onStep?.(columns);
 		const apply = () => {
 			if (!o.ignore) this.term.resize(Math.min(columns, o.max ?? Number.POSITIVE_INFINITY), this.term.rows);
 		};
@@ -302,14 +303,16 @@ export class FakeZellijSizer implements PaneSizer {
 			? null
 			: { columns: this.windowWidth, step: this.step, pane: this.opts.pane ?? this.term.columns };
 	}
-	async resize(columns: number, signal?: AbortSignal): Promise<PaneLanding | null> {
+	async resize(columns: number, signal?: AbortSignal, onStep?: (reach: number) => void): Promise<PaneLanding | null> {
 		this.requests.push(columns);
 		const o = this.opts;
-		const n = Math.max(-20, Math.min(20, Math.round((columns - this.term.columns) / this.step)));
+		const from = this.term.columns;
+		const n = Math.max(-20, Math.min(20, Math.round((columns - from) / this.step)));
 		for (let i = 0; i < Math.abs(n); i++) {
 			// Withdrawn: no more steps and no read-back.
 			if (signal?.aborted) return null;
 			if (o.failResize) return i === 0 ? null : this.readBack();
+			onStep?.(from + (i + 1) * Math.sign(n) * this.step);
 			this.steps++;
 			// Someone else (the user, the window) moved the pane since: Zellij steps from where it is now.
 			if (Math.abs(this.exact + (o.skew ?? 0) - this.term.columns) >= 1) this.exact = this.term.columns;

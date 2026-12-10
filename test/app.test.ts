@@ -759,13 +759,31 @@ describe("auto-sizing (Zellij)", () => {
 		expect(b.term.columns).toBe(90);
 	});
 
-	test("a resize by hand past where the pane's own steps go stops them too", async () => {
+	test("a move one step further the way the pane's own steps go stops them: nothing saved, it fits again from there", async () => {
+		// A resize-mode key (or another `zellij action resize`) after the third step: Zellij runs the rest from there.
+		const { b, z } = await stepping();
+		b.term.resize(47, 30);
+		await b.clock.advance(3_000);
+		expect(z.steps).toBe(5);
+		expect(z.requests).toEqual([31, 31]);
+		expect(b.term.columns).toBe(32);
+		expect(widths(b)).toEqual([]);
+		// Fitting goes on.
+		await clickRow(b, "sub");
+		await b.clock.advance(2_000);
+		expect(z.requests.length).toBeGreaterThan(2);
+		expect(b.term.columns).toBeGreaterThan(32);
+		expect(widths(b)).toEqual([]);
+	});
+
+	test("a move past where the pane's own steps go is not taken for the user's either: it fits again from there", async () => {
 		const { b, z } = await stepping();
 		b.term.resize(20, 30);
-		await b.clock.advance(2_000);
-		expect(z.steps).toBe(3);
-		expect(widths(b)).toEqual([20]);
-		expect(b.term.columns).toBe(20);
+		await b.clock.advance(3_000);
+		expect(z.steps).toBe(5);
+		expect(z.requests).toEqual([31, 36]);
+		expect(b.term.columns).toBe(36);
+		expect(widths(b)).toEqual([]);
 	});
 
 	test("a window change during the pane's own steps refits without saving a width", async () => {

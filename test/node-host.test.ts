@@ -168,8 +168,11 @@ describe("Zellij sizer", () => {
 		expect(zellijSizer({ ZELLIJ: "0", ZELLIJ_PANE_ID: "terminal_1" }, run)).toBeNull();
 		const sizer = zellijSizer({ ZELLIJ: "0", ZELLIJ_PANE_ID: "1", ZELLIJ_SESSION_NAME: "s" }, run);
 		expect(await sizer?.window()).toEqual({ columns: 160, step: 8, pane: 80 });
-		// 80 to 32 columns is six 8-column steps of the left border; Zellij says where they landed.
-		expect(await sizer?.resize(32)).toEqual({ columns: 32, readBack: true });
+		// 80 to 32 columns is six 8-column steps of the left border; Zellij says where they landed. Before each step the
+		// pane hears where the steps so far reach.
+		const reach: number[] = [];
+		expect(await sizer?.resize(32, undefined, r => reach.push(r))).toEqual({ columns: 32, readBack: true });
+		expect(reach).toEqual([72, 64, 56, 48, 40, 32]);
 		expect(ran).toEqual([
 			ZELLIJ_LIST_PANES,
 			ZELLIJ_LIST_TABS,
