@@ -49,6 +49,8 @@ export type World = {
 	state?: Record<string, unknown>;
 	/** `zoxide query --list --score` output; absent = zoxide is not installed (the run throws). */
 	zoxide?: string;
+	/** Milliseconds each zoxide run takes. */
+	zoxideDelay?: number;
 };
 
 export type Ran = string[][];
@@ -210,6 +212,7 @@ export class TestHost implements Host {
 		}
 		if (argv[0] === "uname") return ok(w.os === "darwin" ? "Darwin\n" : "Linux\n");
 		if (argv[0] === "zoxide") {
+			if (w.zoxideDelay) await this.clock.sleep(w.zoxideDelay);
 			if (w.zoxide === undefined) throw new Error("spawn zoxide ENOENT");
 			return ok(w.zoxide);
 		}

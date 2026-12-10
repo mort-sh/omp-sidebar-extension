@@ -8,11 +8,11 @@ export type Candidate = { path: string; score: number };
 
 const HOUR = 3_600_000;
 
-/** Upstream `parseZoxide`: `zoxide query --list --score` lines, `<score> <path>`. */
+/** Upstream `parseZoxide`: `zoxide query --list --score` lines, `<padded score> <path>`; the path is kept exactly. */
 export function parseZoxide(stdout: string): Candidate[] {
 	const out: Candidate[] = [];
 	for (const line of stdout.split("\n")) {
-		const m = /^\s*([\d.]+)\s+(.+?)\s*$/.exec(line);
+		const m = /^\s*([\d.]+) (.+)$/.exec(line);
 		if (m?.[2]) out.push({ path: m[2], score: Number(m[1]) });
 	}
 	return out;

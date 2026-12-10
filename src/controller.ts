@@ -304,7 +304,7 @@ export class FileTreeController {
 	private jumpSeq = 0;
 	/** Whether a remembered folder exists, asked once per opening of the list (upstream `jumpExists`). */
 	private jumpExists = new Map<string, boolean>();
-	private zoxideCache: { at: number; rows: Candidate[] } | null = null;
+	private zoxideCache: { at: number; rows: Promise<Candidate[]> } | null = null;
 	/** The visits as last loaded or saved (upstream `visitsCache`). */
 	private visitsCache: Promise<Record<string, Visit>> | null = null;
 
@@ -544,6 +544,15 @@ export class FileTreeController {
 	}
 
 	// ---------------------------------------------------------------- listing
+
+	/** `path` exists and is a folder (links followed). */
+	private async isDir(path: string): Promise<boolean> {
+		try {
+			return (await this.host.stat(path)).kind === "dir";
+		} catch {
+			return false;
+		}
+	}
 
 	private async exists(path: string): Promise<boolean> {
 		try {
@@ -2336,19 +2345,23 @@ export class FileTreeController {
 
 	// ---------------------------------------------------------------- z jump list (upstream v0.10.1 hooks/jump.ts)
 
-	/** Upstream `zoxideRows`: zoxide's folders and scores, asked at most every 10 s; none when zoxide is missing. */
-	private async zoxideRows(): Promise<Candidate[]> {
+	/**
+	 * Upstream `zoxideRows`: zoxide's folders and scores, asked at most every 10 s; none when zoxide is missing. The run
+	 * is cached from its start, so keys typed while zoxide still runs do not start another one.
+	 */
+	private zoxideRows(): Promise<Candidate[]> {
 		const now = this.host.now();
 		if (this.zoxideCache && now - this.zoxideCache.at < ZOXIDE_TTL_MS) return this.zoxideCache.rows;
-		let rows: Candidate[] = [];
-		try {
-			const run = await this.host.run(["zoxide", "query", "--list", "--score"], { timeoutMs: ZOXIDE_TIMEOUT_MS });
-			if (run.exitCode === 0)
-				rows = parseZoxide(run.stdout).map(c => ({
-					path: posix(c.path).replace(/([^:])\/+$/, "$1"),
-					score: c.score,
-				}));
-		} catch {}
+		const rows = this.host.run(["zoxide", "query", "--list", "--score"], { timeoutMs: ZOXIDE_TIMEOUT_MS }).then(
+			run =>
+				run.exitCode !== 0
+					? []
+					: parseZoxide(run.stdout).map(c => ({
+							path: posix(c.path).replace(/([^:])\/+$/, "$1"),
+							score: c.score,
+						})),
+			() => [],
+		);
 		this.zoxideCache = { at: now, rows };
 		return rows;
 	}
@@ -2387,8 +2400,9 @@ export class FileTreeController {
 	/**
 	 * Upstream `jumpRefresh`: rebuild the list for the query. Candidates are zoxide's folders, the visited folders (by
 	 * frecency) and the tree's own folders (listed ones, then the folders of the search index, up to 4,000). With no
-	 * query the list is the 10 most recently visited folders, then the best scored; with one, up to 50 matches ranked
-	 * zoxide style. A visited folder that no longer exists is left out and forgotten; the root is never offered.
+	 * query the list shows at most 10 folders, the most recently visited first, filled up with the best scored; with one,
+	 * up to 50 matches ranked zoxide style. A visited folder that is gone (or no longer a folder) is left out and
+	 * forgotten; the root is offered only for a typed query (as upstream).
 	 */
 	private async jumpRefresh(): Promise<void> {
 		const mine = ++this.jumpSeq;
@@ -2423,7 +2437,7 @@ export class FileTreeController {
 				if (dirs.has(p) || !remembered.has(p)) return true;
 				const known = this.jumpExists.get(p);
 				if (known !== undefined) return known;
-				const exists = await this.exists(p);
+				const exists = await this.isDir(p);
 				this.jumpExists.set(p, exists);
 				return exists;
 			}),
@@ -2467,11 +2481,11 @@ export class FileTreeController {
 
 	/**
 	 * Upstream `jumpTo`: root the tree at `dir` (it stops following the cwd, as after a double-clicked folder). A folder
-	 * that is gone is forgotten, said in a toast, and the list refreshes without it. Host difference: omp's session stays
+	 * that is gone, or is now a file, is forgotten, said in a toast, and the list refreshes without it. Host difference: omp's session stays
 	 * where it is (upstream also moves Claude with `/cd`; omp 19 gives extensions no command to move the session).
 	 */
 	private async jumpTo(dir: string): Promise<void> {
-		if (!(await this.exists(dir))) {
+		if (!(await this.isDir(dir))) {
 			await this.forgetVisits([dir]);
 			this.host.toast(`${this.shortPath(dir)} no longer exists`);
 			void this.jumpRefresh();

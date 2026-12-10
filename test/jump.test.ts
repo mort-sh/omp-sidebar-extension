@@ -250,3 +250,28 @@ describe("the pane program", () => {
 		expect(Object.keys(readVisits(w.state?.visits)).sort()).toEqual([ROOT, `${ROOT}/api`, `${ROOT}/web`]);
 	});
 });
+
+describe("review fixes", () => {
+	test("keys typed while zoxide runs start no second run; a path keeps its trailing space", async () => {
+		expect(parseZoxide("  3.5 /tmp/odd name \n")).toEqual([{ path: "/tmp/odd name ", score: 3.5 }]);
+		const s = await scene({ zoxide: "9 /home/k/other\n", zoxideDelay: 2_000 });
+		await s.ui.post({ key: "z" });
+		for (const q of ["o", "ot", "oth", "othe"]) void s.ctl.jumpInput(q);
+		await s.clock.advance(2_000);
+		expect(s.ran.filter(a => a[0] === "zoxide")).toHaveLength(1);
+		expect(s.ctl.zjump.rows[0]).toBe("/home/k/other");
+	});
+
+	test("a remembered folder that is now a file is forgotten, and jumping to it says it no longer exists", async () => {
+		const was = "/home/k/was";
+		const visits = { [was]: { n: 2, at: 1_799_999_000_000 } };
+		const s = await scene({ state: { visits }, dirs: { ...world().dirs, "/home/k": [["was", "file"]] } });
+		await s.ui.post({ key: "z" });
+		expect(s.ctl.zjump.rows).not.toContain(was);
+		expect(readVisits(s.w.state?.visits)).not.toHaveProperty(was);
+		s.ctl.zjump = { on: true, query: "", sel: 0, rows: [was], when: {} };
+		await s.ui.post({ key: "return" });
+		expect(s.ran).toContainEqual(["toast", "~/was no longer exists"]);
+		expect(s.ctl.tree.root).toBe(ROOT);
+	});
+});
