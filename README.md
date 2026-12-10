@@ -83,7 +83,7 @@ From top to bottom (symbols as in the `glyphs plain` picture):
   against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
 - **Search box and key hints.** A box labelled `/`, then clickable hints for `j` `k` `h` `l`, `o` open and `s` search.
 - **Column headers.** `Name`, then `Git` over the line and file counts (once there are any) and `Modified` (or `Size`)
-  over the right-hand column. `headers off` hides the row.
+  over the right-hand column. Click one to sort by it (see below). `headers off` hides the row.
 - **Rows.** A caret and icon per folder or file, the name, then on the right, in aligned columns, the line counts
   (`+14 -3`), the folder's change counts (`?:1 M:2`), the date, age or size, and the git mark (`M`, `?`, `D`, ...).
   Ignored paths are grey with `⊘`. A folder row rolls up the counts of everything below it. When names would get
@@ -112,6 +112,16 @@ and off:
 </tr>
 </table>
 
+Click a column header, or press `n` (`Name`), `g` (`Git`) or `m` (`Modified` / `Size`), to sort the tree by that
+column. The first click sorts descending, marked `▾`: Z to A, most lines changed, newest or largest first. The second
+click sorts ascending (`▴`), and the third returns to name order. Folders stay above files, and every open folder is
+sorted the same way, search results included. `Git` counts the lines added and removed, then the kind of change
+(deleted, modified, renamed, added, untracked). A folder sorts by its newest file or its total size; until those
+values arrive, its level keeps name order. The cursor stays on its file. A new root, or a pane restart, clears the
+sort.
+
+<p align="center"><img src="docs/images/sort.svg" width="50%" alt="The pane sorted by Modified, newest first: the header reads Modified ▾, src and its server.ts (now) lead, then config.ts (40m) and cli.ts (1d); test, then node_modules; package.json (5h) before README.md (3d)"></p>
+
 Search narrows the tree to paths that contain what you type, and a file opens in the pane's own preview:
 
 <table>
@@ -139,6 +149,7 @@ query) clears it. Folders that hold a match open automatically.
 | `y` / `Y` | Copy the relative / absolute path. |
 | `s` | Search. |
 | `a` | Turn auto-collapse on or off (`collapse`). |
+| `n` / `g` / `m` | Sort by name / git changes / the right-hand column: descending, ascending, off. |
 | `p` | Show or hide the split preview of the file under the cursor. |
 | `f` / `b` | Page the split preview down / up while it shows. |
 | Ctrl+C | Close the pane. Clicking the `X` in the top row does the same. |
@@ -146,7 +157,7 @@ query) clears it. Folders that hold a match open automatically.
 | Double-click | Open a file (what `open` says), or make a folder the tree's root. |
 | Right-click | Copy the relative path (absolute with Shift). |
 | Wheel, scrollbar drag | Scroll; the wheel over the split preview scrolls the preview. |
-| Header buttons | Act as described above. |
+| Header buttons | Act as described above; a column header sorts by its column. |
 
 In the preview, `j` and `k` scroll a line, `f` and `b` a page, `h` goes back to the tree and `e` edits the file (see
 `edit` under [Settings](#settings)).
@@ -235,9 +246,13 @@ folder, images, video frames and PDF or Office pages are not ported, so on a fol
 
 **The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. A
 settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`.
-The column cycles only between that and sizes (no lines-of-code or file-count columns), the column headers do not
-sort, and there are no `dates` / `clock` formats or z-jump folder list (upstream's "Last accessed" column belongs to
-that list; no file access times are read).
+The column cycles only between that and sizes (no lines-of-code or file-count columns, so the value sort has only
+dates and sizes), and there are no `dates` / `clock` formats or z-jump folder list (upstream's "Last accessed" column
+belongs to that list; no file access times are read).
+
+**A sort lasts as long as the pane.** Upstream keeps it in the session's saved tree; here a pane restart (including
+the one after `/filetree-config`) returns to name order, as it closes expanded folders. When the tree is scrolled, a
+re-sort scrolls it so the cursor keeps its row on screen; upstream keeps the scroll offset.
 
 **Auto-collapse keeps a folder only when you go there.** Moving the cursor onto or into a folder the agent opened (with
 a key, a click or a search jump), or toggling it, keeps it open; the agent's own reveals, including `@` mentions in
