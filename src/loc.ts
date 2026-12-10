@@ -38,6 +38,7 @@ export function locArgv(dir: string, prune: string[], shallow = false): string[]
 	return [
 		"find",
 		scanFrom(dir),
+		"-xdev",
 		...(shallow ? ["-maxdepth", "1"] : []),
 		...prune,
 		"-type",
@@ -56,7 +57,7 @@ export function locArgv(dir: string, prune: string[], shallow = false): string[]
 
 /** The `files` column's scan: every file under `dir` (`shallow`: directly in it), one path per line. */
 export function countArgv(dir: string, prune: string[], shallow = false): string[] {
-	return ["find", scanFrom(dir), ...(shallow ? ["-maxdepth", "1"] : []), ...prune, "-type", "f", "-print"];
+	return ["find", scanFrom(dir), "-xdev", ...(shallow ? ["-maxdepth", "1"] : []), ...prune, "-type", "f", "-print"];
 }
 
 /** Upstream `parseLocIn`: `path:count` lines of a {@link locArgv} scan of `dir`; files with no counted line are left out. */

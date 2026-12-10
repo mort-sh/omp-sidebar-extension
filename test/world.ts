@@ -43,6 +43,8 @@ export type World = {
 	countThrows?: number;
 	/** Milliseconds each successive line or file count scan takes. */
 	countDelays?: number[];
+	/** Folders whose line and file count scans always throw. */
+	countFail?: string[];
 	/** The host's saved state (`loadState` / `saveState`); worlds that share this object share it across sessions. */
 	state?: Record<string, unknown>;
 	/** `zoxide query --list --score` output; absent = zoxide is not installed (the run throws). */
@@ -193,6 +195,7 @@ export class TestHost implements Host {
 		if (argv[0] === "find" && argv[1]?.endsWith("/.")) {
 			const delay = w.countDelays?.shift();
 			if (delay) await this.clock.sleep(delay);
+			if (w.countFail?.some(d => argv[1] === `${d}/.`)) throw new Error("find timed out after 15000 ms");
 			if (w.countThrows) {
 				w.countThrows--;
 				throw new Error("find timed out after 15000 ms");
@@ -265,7 +268,7 @@ export class TestHost implements Host {
 	 */
 	private counted(argv: string[]): string {
 		const dir = (argv[1] ?? "").slice(0, -2);
-		const shallow = argv[2] === "-maxdepth";
+		const shallow = argv.includes("-maxdepth");
 		const pruned = new Set(argv.filter((_, i) => argv[i - 1] === "-name"));
 		const skip = argv
 			.filter((_, i) => argv[i - 1] === "-iname")

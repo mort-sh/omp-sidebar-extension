@@ -25,6 +25,7 @@ import {
 	SIZE_JOBS,
 	SIZE_TIMEOUT_MS,
 	SIZE_WALK_LIMIT,
+	STALE_LIMIT,
 	THEME_FILE,
 	THEME_POLL_MS,
 	TIME_TRIES,
@@ -247,6 +248,8 @@ export class FileTreeController {
 	private listSeq = 0;
 	private lastRoot = "";
 	private sizeEpoch = 0;
+	/** Upstream `dirEpoch`: bumped for a folder whose running scan a change made stale. */
+	private dirEpoch = new Map<string, number>();
 	private sizeActive = 0;
 	private sizeQueue: string[] = [];
 	private sizing = new Set<string>();
@@ -754,6 +757,15 @@ export class FileTreeController {
 		return pruneArgsFor(this.broad(root), ignored);
 	}
 
+	/**
+	 * `dir` is one of the folders the scans skip below the root (`PRUNE`, plus `HOME_PRUNE` at a home or disk root, as
+	 * search does): shown as a row itself, its date and counts cover only the files directly in it.
+	 */
+	private pruned(dir: string): boolean {
+		const name = dir.split("/").pop() ?? "";
+		return PRUNE.includes(name) || (this.broad(this.tree.root) && HOME_PRUNE.includes(name));
+	}
+
 	private async newer(paths: string[], sinceMs: number): Promise<string[]> {
 		const stats = await Promise.all(
 			paths.map(async p => {
@@ -858,13 +870,13 @@ export class FileTreeController {
 	private pumpSizes(): void {
 		while (this.sizeActive < SIZE_JOBS && this.sizeQueue.length) {
 			const dir = this.sizeQueue.shift() ?? "";
-			const epoch = this.sizeEpoch;
+			const epoch = this.epochOf(dir);
 			this.sizing.add(dir);
 			this.sizeActive += 1;
 			this.metricEpoch += 1;
 			void this.dirSize(dir)
 				.then(bytes => {
-					if (epoch === this.sizeEpoch)
+					if (epoch === this.epochOf(dir))
 						return this.patch(cur =>
 							inside(cur.root, dir) ? { dirSizes: { ...cur.dirSizes, [dir]: bytes } } : {},
 						);
@@ -887,45 +899,81 @@ export class FileTreeController {
 		}
 	}
 
+	/** Upstream `epochOf`: a scan's result applies only while neither the whole tree nor its folder went stale. */
+	private epochOf(dir: string): string {
+		return `${this.sizeEpoch}:${this.dirEpoch.get(dir) ?? 0}`;
+	}
+
+	/**
+	 * Upstream v0.10.1 `staleSizes` (hooks/sizes.ts): with no paths (↻, the Windows fallback), every folder value and
+	 * queued scan goes. With paths (an edit, a write, what a bash command changed), only what lies above or below them:
+	 * those folders' dates, sizes, line and file counts and their failed tries, and the result of a scan running over
+	 * them. Other folders keep their values, failed ones stay blank, and their running scans still land.
+	 */
 	private staleSizes(paths?: string[]): void {
-		this.sizeEpoch += 1;
 		this.metricEpoch += 1;
-		this.sizeQueue = [];
-		this.timeQueue = [];
-		this.locQueue = [];
-		this.countQueue = [];
 		if (!paths) {
+			this.sizeEpoch += 1;
+			this.dirEpoch.clear();
+			this.sizeQueue = [];
+			this.timeQueue = [];
 			this.dirTimes.clear();
 			this.timeFailed.clear();
 			this.timeTries.clear();
 			this.dropCounts();
+			this.patch(() => ({ dirSizes: {} }));
+			return;
 		}
-		for (const p of paths ?? []) {
+		if (!paths.length) return;
+		const busy = new Set([
+			...this.sizing,
+			...this.timing,
+			...this.counting,
+			...[...this.locBusy].map(k => k.slice(1)),
+		]);
+		for (const d of busy)
+			if (paths.some(p => inside(d, p) || inside(p, d))) this.dirEpoch.set(d, (this.dirEpoch.get(d) ?? 0) + 1);
+		for (const p of paths) {
 			for (let d = p, prev = ""; d !== prev; prev = d, d = dirname(d)) {
 				this.dirTimes.delete(d);
 				this.timeFailed.delete(d);
+				this.timeTries.delete(d);
+				this.countTries.delete(d);
+				this.locTries.delete(`d${d}`);
+				this.locTries.delete(`s${d}`);
 			}
 			for (const d of [...this.dirTimes.keys()]) if (inside(p, d)) this.dirTimes.delete(d);
-			// Upstream `staleSizes`: the file's own count and every total above it; file counts inside a changed folder.
+			// The file's own count and every total above it; file counts inside a changed folder.
 			this.locCache.delete(p);
 			this.locListed.delete(p);
 			for (let d = dirname(p), prev = p; d !== prev; prev = d, d = dirname(d)) {
 				this.locCache.delete(d);
 				this.locListed.delete(d);
-				this.locTries.delete(`d${d}`);
-				this.locTries.delete(`s${d}`);
 				this.fileCounts.delete(d);
-				this.countTries.delete(d);
 			}
 			for (const d of [...this.fileCounts.keys()]) if (inside(p, d)) this.fileCounts.delete(d);
 		}
 		this.patch(cur => {
-			if (!paths) return { dirSizes: {} };
 			const keep: Record<string, number> = {};
 			for (const [dir, bytes] of Object.entries(cur.dirSizes))
 				if (!paths.some(p => inside(dir, p))) keep[dir] = bytes;
 			return { dirSizes: keep };
 		});
+	}
+
+	/**
+	 * Upstream `settleSizes` (after a bash command that writes): a command can change files the change scan misses, so
+	 * every known value is counted again, but a folder whose scan failed stays blank and keeps its tries unless
+	 * something changed under it; then {@link staleSizes} for what the command changed.
+	 */
+	private settleSizes(changed: string[]): void {
+		this.locListed.clear();
+		this.dirTimes.clear();
+		for (const [d, n] of this.locCache) if (n >= 0) this.locCache.delete(d);
+		for (const [d, n] of this.fileCounts) if (n >= 0) this.fileCounts.delete(d);
+		this.metricEpoch += 1;
+		this.patch(cur => ({ dirSizes: Object.fromEntries(Object.entries(cur.dirSizes).filter(([, n]) => n < 0)) }));
+		this.staleSizes(changed);
 	}
 
 	// ---------------------------------------------------------------- lines of code and file counts (upstream v0.10.1)
@@ -985,7 +1033,8 @@ export class FileTreeController {
 			const [dir, deep] = this.locQueue.shift() ?? ["", false];
 			if (deep ? this.locCache.has(dir) : this.locListed.has(dir)) continue;
 			const key = `${deep ? "d" : "s"}${dir}`;
-			const epoch = this.sizeEpoch;
+			const epoch = this.epochOf(dir);
+			let retry = false;
 			this.locBusy.add(key);
 			this.metricEpoch += 1;
 			const giveUp = () => {
@@ -995,7 +1044,7 @@ export class FileTreeController {
 			void this.scanLoc(dir, deep)
 				.then(
 					files => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						this.locTries.delete(key);
 						if (!files) return giveUp();
 						for (const [path, n] of files) this.locCache.set(path, n);
@@ -1007,15 +1056,17 @@ export class FileTreeController {
 						this.locListed.add(dir);
 					},
 					() => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						const tries = (this.locTries.get(key) ?? 0) + 1;
 						this.locTries.set(key, tries);
 						if (tries >= TIME_TRIES) giveUp();
-						else if (!this.locQueue.some(([d, k]) => d === dir && k === deep)) this.locQueue.push([dir, deep]);
+						else retry = true;
 					},
 				)
 				.finally(() => {
 					this.locBusy.delete(key);
+					// Queued again only once it stopped running, so the next paint cannot start a second copy.
+					if (retry && !this.locQueue.some(([d, k]) => d === dir && k === deep)) this.locQueue.push([dir, deep]);
 					this.metricEpoch += 1;
 					if (this.disposed) return;
 					// A scan that a write made stale is asked for again by the next paint, if its rows still show.
@@ -1031,7 +1082,7 @@ export class FileTreeController {
 	 */
 	private async scanLoc(dir: string, deep: boolean): Promise<Map<string, number> | null> {
 		if (this.host.platform === "win32" || rootOfDisk(dir)) return null;
-		const shallow = !deep || PRUNE.includes(dir.split("/").pop() ?? "");
+		const shallow = !deep || this.pruned(dir);
 		const run = await this.host.run(locArgv(dir, this.pruneArgs(this.tree.root), shallow), {
 			timeoutMs: SIZE_TIMEOUT_MS,
 		});
@@ -1058,27 +1109,29 @@ export class FileTreeController {
 		while (this.counting.size < SIZE_JOBS && this.countQueue.length) {
 			const dir = this.countQueue.shift() ?? "";
 			if (this.fileCounts.has(dir)) continue;
-			const epoch = this.sizeEpoch;
+			const epoch = this.epochOf(dir);
+			let retry = false;
 			this.counting.add(dir);
 			this.metricEpoch += 1;
 			void this.scanCounts(dir)
 				.then(
 					found => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						this.countTries.delete(dir);
 						if (!found) this.fileCounts.set(dir, -1);
 						else for (const [d, n] of found) this.fileCounts.set(d, n);
 					},
 					() => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						const tries = (this.countTries.get(dir) ?? 0) + 1;
 						this.countTries.set(dir, tries);
 						if (tries >= TIME_TRIES) this.fileCounts.set(dir, -1);
-						else if (!this.countQueue.includes(dir)) this.countQueue.push(dir);
+						else retry = true;
 					},
 				)
 				.finally(() => {
 					this.counting.delete(dir);
+					if (retry && !this.countQueue.includes(dir)) this.countQueue.push(dir);
 					this.metricEpoch += 1;
 					if (this.disposed) return;
 					this.host.invalidate();
@@ -1090,7 +1143,7 @@ export class FileTreeController {
 	/** Upstream `pumpCounts`' scan: files below `dir` and each folder under it; null on Windows and at a disk root. */
 	private async scanCounts(dir: string): Promise<Map<string, number> | null> {
 		if (this.host.platform === "win32" || rootOfDisk(dir)) return null;
-		const shallow = PRUNE.includes(dir.split("/").pop() ?? "");
+		const shallow = this.pruned(dir);
 		const run = await this.host.run(countArgv(dir, this.pruneArgs(this.tree.root), shallow), {
 			timeoutMs: SIZE_TIMEOUT_MS,
 		});
@@ -1125,21 +1178,21 @@ export class FileTreeController {
 		while (this.timeActive < SIZE_JOBS && this.timeQueue.length) {
 			const dir = this.timeQueue.shift() ?? "";
 			if (this.dirTimes.has(dir) || [...this.timing].some(w => inside(w, dir))) continue;
-			const epoch = this.sizeEpoch;
+			const epoch = this.epochOf(dir);
 			this.timeActive += 1;
 			this.timing.add(dir);
 			this.metricEpoch += 1;
 			void this.newestUnder(dir)
 				.then(
 					found => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						for (const [d, ms] of found) this.dirTimes.set(d, ms);
 						this.timeTries.delete(dir);
 						this.metricEpoch += 1;
 						this.host.invalidate();
 					},
 					() => {
-						if (epoch !== this.sizeEpoch) return;
+						if (epoch !== this.epochOf(dir)) return;
 						const tries = (this.timeTries.get(dir) ?? 0) + 1;
 						this.timeTries.set(dir, tries);
 						if (tries < TIME_TRIES) {
@@ -1157,7 +1210,7 @@ export class FileTreeController {
 					this.metricEpoch += 1;
 					// A failed scan said so while it was still running: settle the value sort now that it is not.
 					if (this.tree.sortCol === "metric" && !this.disposed) this.host.invalidate();
-					if (epoch !== this.sizeEpoch && !this.disposed) {
+					if (epoch !== this.epochOf(dir) && !this.disposed) {
 						const known = this.dirTimes.has(dir) || this.timeQueue.includes(dir);
 						if (!known && inside(this.tree.root, dir)) this.timeQueue.push(dir);
 						this.host.invalidate();
@@ -1196,7 +1249,7 @@ export class FileTreeController {
 			return out;
 		}
 		// A pruned folder itself (node_modules, .git, ...) is dated by the files directly in it only.
-		const shallow = PRUNE.includes(dir.split("/").pop() ?? "");
+		const shallow = this.pruned(dir);
 		const run = await this.host.run(
 			[
 				"sh",
@@ -1450,10 +1503,7 @@ export class FileTreeController {
 		else if (!t.top && (await this.exists(join(t.root, ".git")))) await this.detectRepo();
 		const probed = this.tree;
 		if (probed.top && (writes || probed.top !== t.top)) await this.refreshGit();
-		if (writes) {
-			this.searchIndex = null;
-			this.staleSizes();
-		}
+		if (writes) this.searchIndex = null;
 		const fresh = this.tree;
 		const ignored = new Set(fresh.ignored);
 		const tones: Record<string, string> = {};
@@ -1464,6 +1514,9 @@ export class FileTreeController {
 						hits: since.os === "win32" ? [] : await this.changedSince(t.root, since, NO_REPO_DEPTH),
 						gone: [] as string[],
 					};
+			// Upstream `afterBash` (hooks/activity.ts:108-111): only what the command changed goes stale.
+			if (!fresh.top && since.os === "win32") this.staleSizes();
+			else this.settleSizes([...found.hits, ...found.gone].slice(0, STALE_LIMIT));
 			const hits = found.hits.filter(x => inside(t.root, x) && !underAny(x, ignored, t.root)).slice(0, FIND_LIMIT);
 			await this.revealPaths(hits);
 			const loaded = this.tree;

@@ -33,7 +33,7 @@ describe("pure", () => {
 	test("the scans start at dir/. so a pruned name never prunes the folder itself; shallow stops at depth 1", () => {
 		const prune = ["(", "-name", "node_modules", ")", "-prune", "-o"];
 		expect(locArgv("/r/node_modules/", prune).slice(0, 2)).toEqual(["find", "/r/node_modules/."]);
-		expect(locArgv("/r", prune, true).slice(0, 4)).toEqual(["find", "/r/.", "-maxdepth", "1"]);
+		expect(locArgv("/r", prune, true).slice(0, 5)).toEqual(["find", "/r/.", "-xdev", "-maxdepth", "1"]);
 		expect(locArgv("/r", prune).slice(-8)).toEqual([
 			"-exec",
 			"grep",
@@ -44,7 +44,7 @@ describe("pure", () => {
 			"{}",
 			"+",
 		]);
-		expect(countArgv("/r", prune)).toEqual(["find", "/r/.", ...prune, "-type", "f", "-print"]);
+		expect(countArgv("/r", prune)).toEqual(["find", "/r/.", "-xdev", ...prune, "-type", "f", "-print"]);
 		expect(scanned("/r/./a/b\n/r/./c", "/r/")).toBe("/r/a/b\n/r/c");
 	});
 
@@ -353,5 +353,92 @@ describe("files column", () => {
 				.rows.rows.map(r => r.left.at(-1)?.t)
 				.slice(0, 3),
 		).toEqual(["empty", "node_modules", "src"]);
+	});
+});
+
+describe("review fixes", () => {
+	test("at the home folder Library is skipped like search skips it: a row of its own counts only its own files", async () => {
+		const home = "/home/k";
+		const w = makeWorld(
+			{
+				os: "darwin",
+				env: { HOME: home },
+				cwd: home,
+				top: "",
+				dirs: {
+					[home]: [
+						["Library", "dir"],
+						["code", "dir"],
+					],
+					[`${home}/Library`]: [
+						["Caches", "dir"],
+						["a.plist", "file"],
+					],
+					[`${home}/Library/Caches`]: [["big.db", "file"]],
+					[`${home}/code`]: [["x.ts", "file"]],
+				},
+				files: { [`${home}/Library/a.plist`]: "a\nb\n", [`${home}/Library/Caches/big.db`]: "x\n".repeat(9) },
+				status: "",
+				numstat: "",
+			},
+			{ column: "files" },
+		);
+		await start(w);
+		const ui = mount(w);
+		await w.clock.settle();
+		const lib = scans(w.ran).find(a => a[1] === `${home}/Library/.`) ?? [];
+		expect(lib).toContain("-maxdepth");
+		expect(lib).toContain("-xdev");
+		expect(metricOf(ui, "Library")).toBe("1");
+		const code = scans(w.ran).find(a => a[1] === `${home}/code/.`) ?? [];
+		expect(code.filter((_, i) => code[i - 1] === "-name")).toContain("Library");
+	});
+
+	const failing = () => scene({ column: "files" }, { countFail: [`${ROOT}/src`] });
+	const srcScans = (ran: string[][]) => scans(ran).filter(a => a[1] === `${ROOT}/src/.`).length;
+
+	test("a failed count stays blank after an unrelated bash write, and is tried again after a change under it or ↻", async () => {
+		const s = await failing();
+		expect(metricOf(s.ui, "src")).toBe("");
+		expect(srcScans(s.ran)).toBe(3);
+		s.w.find = `${ROOT}/README.md\0`;
+		await tool(s, { tool: "Bash", command: "echo x >> README.md" });
+		await s.clock.settle();
+		expect(srcScans(s.ran)).toBe(3);
+		expect(metricOf(s.ui, "empty")).toBe("0");
+		s.w.find = `${ROOT}/src/new.ts\0`;
+		await tool(s, { tool: "Bash", command: "touch src/new.ts" });
+		await s.clock.settle();
+		expect(srcScans(s.ran)).toBe(6);
+		await s.ui.press({ key: "refresh" });
+		await s.clock.settle();
+		expect(srcScans(s.ran)).toBe(9);
+	});
+
+	test("an edit drops only the running scans over it: an unrelated one still lands", async () => {
+		const s = await scene({ column: "files" }, { countDelays: [5_000, 5_000, 5_000, 5_000] });
+		const before = scans(s.ran).length;
+		await tool(s, { tool: "Edit", file_path: `${ROOT}/src/main.ts`, old_string: "a", new_string: "b" });
+		await s.clock.advance(5_000);
+		expect(metricOf(s.ui, "empty")).toBe("0");
+		await s.clock.advance(15_000);
+		expect(metricOf(s.ui, "src")).toBe("3");
+		expect(scans(s.ran).filter(a => a[1] === `${ROOT}/empty/.`)).toHaveLength(1);
+		expect(scans(s.ran).length).toBeGreaterThan(before);
+	});
+
+	test("a count from the old root is dropped after a re-root", async () => {
+		const s = await scene({ column: "files" }, { countDelays: [5_000, 5_000] });
+		await s.ctl.command("src", 200);
+		await s.clock.advance(5_000);
+		expect(s.ctl.fileCount(ROOT)).toBeUndefined();
+		expect(s.ctl.fileCount(`${ROOT}/empty`)).toBeUndefined();
+	});
+
+	test("at most two count scans run at once", async () => {
+		const s = await scene({ column: "files" }, { countDelays: [5_000, 5_000, 5_000, 5_000] });
+		expect(scans(s.ran)).toHaveLength(2);
+		await s.clock.advance(5_000);
+		expect(scans(s.ran)).toHaveLength(3);
 	});
 });

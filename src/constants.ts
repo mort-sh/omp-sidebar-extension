@@ -28,6 +28,8 @@ export const FONT_SCRIPT =
 	'p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d " "); done; echo ok';
 export const PRUNE = [".git", "node_modules", "target", ".venv", "__pycache__", "dist", ".next"];
 export const HOME_PRUNE = ["Library", "AppData", ".Trash"];
+/** Upstream v0.10.1 hooks/activity.ts: a bash command marks at most this many changed paths stale. */
+export const STALE_LIMIT = 2_000;
 export const SIZE_TIMEOUT_MS = 15_000;
 export const SIZE_JOBS = 2;
 export const SIZE_WALK_LIMIT = 50_000;
