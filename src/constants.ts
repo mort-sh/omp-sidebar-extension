@@ -44,6 +44,8 @@ export const PREVIEW_CHARS = 90_000;
 export const PREVIEW_LINE = 2_000;
 /** Upstream's `/filetree` needs at least this many terminal columns. */
 export const MIN_COLUMNS = 110;
+/** What `/filetree` says in a terminal narrower than {@link MIN_COLUMNS} (the glue and the pane both say it). */
+export const NARROW_TEXT = `filetree shows in the sidebar, which needs a terminal at least ${MIN_COLUMNS} columns wide. Widen it, then run /filetree.`;
 /** Fraction of the terminal window the pane takes (`size` setting): bounds and default. */
 export const SIZE_MIN = 0.1;
 export const SIZE_MAX = 0.6;

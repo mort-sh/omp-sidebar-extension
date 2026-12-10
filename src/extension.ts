@@ -18,7 +18,7 @@ import {
 	unwrapHashlineHeaderPath,
 } from "@oh-my-pi/pi-coding-agent";
 import { type Bridge, startBridge } from "./bridge";
-import { MIN_COLUMNS } from "./constants";
+import { MIN_COLUMNS, NARROW_TEXT } from "./constants";
 import type { ToolCall } from "./controller";
 import {
 	customArgv,
@@ -49,8 +49,6 @@ import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
 export const NO_HOST_TEXT =
 	'filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij (or a "launch" command in /filetree-config).';
-export const NARROW_TEXT =
-	"filetree shows in the sidebar, which needs a terminal at least 110 columns wide. Widen it, then run /filetree.";
 export const NO_BUN_TEXT = "filetree needs bun on PATH to run its pane; it was not found.";
 export const SELECTION_TYPE = "com.mort-sh.filetree.selection";
 
