@@ -434,3 +434,15 @@ test("subagent sessions report mode print and still forward their tool events", 
 	);
 	expect(r.sent.map(m => m.t)).toEqual(["toolStart", "toolEnd"]);
 });
+
+test("/filetree-config applies its answer to the settings as they are after the dialog, keeping a column the pane sent meanwhile", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	const ctx = r.ctx();
+	ctx.ui.select = async () => {
+		r.pane({ t: "column", column: "files" });
+		return "words";
+	};
+	await r.commands.get("filetree-config").handler("ageStyle", ctx);
+	expect(await loadSettings(r.settingsFile)).toMatchObject({ column: "files", ageStyle: "words" });
+});

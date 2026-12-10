@@ -461,7 +461,9 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 						);
 			if (value === undefined) return;
 		}
-		const result = setSetting(settings, key, value);
+		// The dialog may have been open a while: apply the answer to the settings as they are now (a `column` or `width`
+		// message from the pane may have changed them meanwhile).
+		const result = setSetting(await settingsOf(), key, value);
 		if (!result.ok) return notify(result.error, "error");
 		settings = result.settings;
 		shared.settings = settings;
