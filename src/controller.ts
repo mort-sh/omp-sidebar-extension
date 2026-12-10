@@ -5,6 +5,7 @@ import {
 	AGE_TICK_MS,
 	BRANCH_ROW,
 	COLLAPSE_MS,
+	COLUMNS,
 	DOUBLE_MS,
 	FIND_LIMIT,
 	FLASH_MS,
@@ -34,6 +35,7 @@ import {
 	type Activity,
 	ancestorsOf,
 	type Change,
+	type Column,
 	DEFAULT_THEME,
 	dropBelow,
 	type Entry,
@@ -55,6 +57,7 @@ import {
 	toNodes,
 	underAny,
 	visibleRows,
+	type WhenStyle,
 } from "./tree";
 
 /** A tool call as the host reports it before it runs. `id` joins it with {@link ToolResult} later. */
@@ -200,6 +203,7 @@ export class FileTreeController {
 	viewport = { from: 0, max: 0 };
 	home = "";
 	pointer = true;
+	/** The date column shows ages (upstream `settings.showAge`); the header button and `e` change it. */
 	showAge: boolean;
 	showHints: boolean;
 	/** `headers` option: the Name / Git / value header row above the tree (upstream v0.8.3). */
@@ -209,7 +213,8 @@ export class FileTreeController {
 	followClaude: boolean;
 	readonly editWithSetting: string;
 	private openWithSetting: string;
-	private sizeDefault: boolean;
+	/** Right column of a new tree (upstream `settings.columnDefault`). */
+	private columnDefault: Column;
 	private noDock: boolean;
 	private autoCollapseDefault: boolean;
 	/** Auto-collapse toggled for the current root (upstream `t.autoCollapse`); null = follow the option. */
@@ -269,7 +274,7 @@ export class FileTreeController {
 		this.showReads = options.activity.includes("reads");
 		this.showWrites = options.activity.includes("writes");
 		this.followClaude = options.follow !== "off";
-		this.sizeDefault = options.column === "size";
+		this.columnDefault = options.column === "size" ? "size" : "date";
 		this.showAge = options.column === "age";
 		this.showHints = options.hints !== "off";
 		this.showHeaders = options.headers !== "off";
@@ -344,7 +349,7 @@ export class FileTreeController {
 			m.t.sortDir === t.sortDir &&
 			(t.sortCol !== "git" || (m.t.git === t.git && m.t.diff === t.diff && m.t.counts === t.counts)) &&
 			(t.sortCol !== "metric" ||
-				(m.t.showSize === t.showSize && m.t.dirSizes === t.dirSizes && m.epoch === this.metricEpoch))
+				(m.t.column === t.column && m.t.dirSizes === t.dirSizes && m.epoch === this.metricEpoch))
 		)
 			return m.rows;
 		const rows = this.ordered(t);
@@ -359,7 +364,7 @@ export class FileTreeController {
 
 	/** Upstream `metricOf` / `metricKnown` / `metricWorking` for the date (or age) and size columns. */
 	private metricOf(t: FileTree): MetricSource {
-		return t.showSize
+		return t.column === "size"
 			? {
 					value: n => (n.kind === "dir" ? (t.dirSizes[n.id] ?? -1) : n.size),
 					known: n => n.kind !== "dir" || n.id in t.dirSizes,
@@ -374,6 +379,31 @@ export class FileTreeController {
 							this.timeQueue.includes(n.id) ||
 							[...this.timing].some(w => inside(w, n.id))),
 				};
+	}
+
+	/** How the date column writes times (the `dates`, `clock` and `ageStyle` options, and whether it shows ages). */
+	get when(): WhenStyle {
+		const o = this.options;
+		return { age: this.showAge, ageStyle: o.ageStyle, dates: o.dates, clock: o.clock };
+	}
+
+	/** What the right column shows, as upstream's `column` button reads it (`age` is the date column with ages). */
+	get column(): Options["column"] {
+		return this.tree.column === "date" && this.showAge ? "age" : this.tree.column;
+	}
+
+	/**
+	 * Upstream v0.10.1 `pressButton('column', to)` (hooks/buttons.ts:64-73, 121-130): show `to` in the right column, make
+	 * it the default of later trees and later sessions (`host.saveColumn`), and tick the age column only while it shows.
+	 */
+	private setColumn(to: Options["column"]): void {
+		const column: Column = to === "age" ? "date" : to;
+		this.showAge = to === "age";
+		this.columnDefault = column;
+		if (this.tree.column !== column) this.patch(() => ({ column }));
+		else this.host.invalidate();
+		this.syncAgeTick();
+		this.host.saveColumn(to);
 	}
 
 	/**
@@ -448,7 +478,7 @@ export class FileTreeController {
 	private syncAgeTick(): void {
 		this.ageTick?.cancel();
 		this.ageTick =
-			this.showAge && !this.tree.showSize && !this.disposed
+			this.showAge && this.tree.column === "date" && !this.disposed
 				? this.host.every(AGE_TICK_MS, () => this.host.invalidate())
 				: null;
 	}
@@ -622,10 +652,10 @@ export class FileTreeController {
 		this.tree = {
 			...emptyTree(root),
 			showHidden: prev.showHidden,
-			showSize: prev.root ? prev.showSize : this.sizeDefault,
+			column: prev.root ? prev.column : this.columnDefault,
 			split: prev.split,
 		};
-		if ((this.ageTick !== null) !== (this.showAge && !this.tree.showSize)) this.syncAgeTick();
+		if ((this.ageTick !== null) !== (this.showAge && this.tree.column === "date")) this.syncAgeTick();
 		this.host.invalidate();
 		const title = `Files: ${root.split("/").pop() || root}`;
 		if (focus) await this.host.openPane({ title, focus: true });
@@ -779,7 +809,12 @@ export class FileTreeController {
 							inside(cur.root, dir) ? { dirSizes: { ...cur.dirSizes, [dir]: bytes } } : {},
 						);
 					const cur = this.tree;
-					if (cur.showSize && inside(cur.root, dir) && !(dir in cur.dirSizes) && !this.sizeQueue.includes(dir))
+					if (
+						cur.column === "size" &&
+						inside(cur.root, dir) &&
+						!(dir in cur.dirSizes) &&
+						!this.sizeQueue.includes(dir)
+					)
 						this.sizeQueue.push(dir);
 				})
 				.catch(() => undefined)
@@ -1716,6 +1751,7 @@ export class FileTreeController {
 		else if (cur && (key === " " || key === "space"))
 			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : toggle(cur));
 		else if (key === "a") await this.pressHeader("autocollapse");
+		else if (key === "e") this.setColumn(this.column === "age" ? "date" : "age");
 		else if (key === "n") this.sortBy("name");
 		else if (key === "g") this.sortBy("git");
 		else if (key === "m") this.sortBy("metric");
@@ -1969,10 +2005,8 @@ export class FileTreeController {
 			await this.refreshGit();
 			if (t.query.trim()) await this.search(t.query);
 		} else if (id === "hidden") this.patch(cur => ({ showHidden: !cur.showHidden }));
-		else if (id === "size") {
-			this.patch(cur => ({ showSize: !cur.showSize }));
-			this.syncAgeTick();
-		} else if (id === "collapse")
+		else if (id === "size") this.setColumn(COLUMNS[(COLUMNS.indexOf(this.column) + 1) % COLUMNS.length] ?? "date");
+		else if (id === "collapse")
 			this.patch(cur => ({
 				expanded: [],
 				nodes: dropBelow(

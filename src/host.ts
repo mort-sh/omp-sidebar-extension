@@ -1,5 +1,6 @@
 // Contract between the host-agnostic file-tree core and whatever TUI host drives it.
 // Derived from the engine surface used by data-goblin/claude-code-filetree v0.2.26 (MIT, Copyright (c) 2026 Kurt Buhler).
+import type { COLUMNS } from "./constants";
 
 /** One directory entry as returned by {@link Host.list}. `isLink` marks a symlink (not followed by `list`). */
 export interface HostEntry {
@@ -75,6 +76,11 @@ export interface Host {
 	closePane(): Promise<void>;
 	/** Move keyboard focus to a keyed element of the pane. */
 	focusPane(key: FocusKey): Promise<void>;
+	/**
+	 * The right column the header button or `e` stopped on (upstream saves it as its `column` option): the host keeps it
+	 * as the default for later sessions.
+	 */
+	saveColumn(column: Options["column"]): void;
 }
 
 /** The upstream `userConfig` options this port carries (plugin.json), same allowed values and defaults except `column`. */
@@ -87,8 +93,14 @@ export interface Options {
 	follow: "on" | "off";
 	/** `on`: open the pane at session start. */
 	start: "on" | "off";
-	/** Default right column: `date` | `age` | `size` (host difference: `age` by default, upstream `date`). */
-	column: "date" | "age" | "size";
+	/** Default right column, one of {@link COLUMNS} (host difference: `age` by default, upstream `date`). */
+	column: (typeof COLUMNS)[number];
+	/** How the date column writes a day (upstream v0.10.1 `dates`): `year-month-day` | `day-month` | `month-day`. */
+	dates: "year-month-day" | "day-month" | "month-day";
+	/** How the date column writes the time (upstream v0.10.1 `clock`): `24h` | `12h`. */
+	clock: "24h" | "12h";
+	/** How the age column writes an age (upstream v0.10.1 `ageStyle`): `short` (12m) | `words` (12 minutes ago). */
+	ageStyle: "short" | "words";
 	/** `on`: show the git hint line outside a repo. */
 	hints: "on" | "off";
 	/** `on`: a Name / Git / value header row above the tree (upstream v0.8.3 `headers`). */
@@ -112,6 +124,9 @@ export const DEFAULT_OPTIONS: Options = {
 	follow: "on",
 	start: "on",
 	column: "age",
+	dates: "year-month-day",
+	clock: "24h",
+	ageStyle: "short",
 	hints: "on",
 	headers: "on",
 	collapse: "off",

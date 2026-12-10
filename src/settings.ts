@@ -6,7 +6,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
-import { DEFAULT_SIZE, SIZE_MAX, SIZE_MIN } from "./constants";
+import { COLUMNS, DEFAULT_SIZE, SIZE_MAX, SIZE_MIN } from "./constants";
 import { DEFAULT_OPTIONS, type Options } from "./host";
 
 export interface Settings extends Omit<Options, "nerdHint"> {
@@ -24,6 +24,9 @@ export const DEFAULT_SETTINGS: Settings = {
 	follow: DEFAULT_OPTIONS.follow,
 	start: DEFAULT_OPTIONS.start,
 	column: DEFAULT_OPTIONS.column,
+	dates: DEFAULT_OPTIONS.dates,
+	clock: DEFAULT_OPTIONS.clock,
+	ageStyle: DEFAULT_OPTIONS.ageStyle,
 	hints: DEFAULT_OPTIONS.hints,
 	headers: DEFAULT_OPTIONS.headers,
 	collapse: DEFAULT_OPTIONS.collapse,
@@ -43,7 +46,10 @@ export const ENUM_VALUES = {
 	glyphs: ["auto", "nerd", "plain"],
 	follow: ["on", "off"],
 	start: ["on", "off"],
-	column: ["date", "age", "size"],
+	column: COLUMNS,
+	dates: ["year-month-day", "day-month", "month-day"],
+	clock: ["24h", "12h"],
+	ageStyle: ["short", "words"],
 	hints: ["on", "off"],
 	headers: ["on", "off"],
 	collapse: ["on", "off"],
@@ -60,6 +66,9 @@ export const SETTING_KEYS: SettingKey[] = [
 	"follow",
 	"start",
 	"column",
+	"dates",
+	"clock",
+	"ageStyle",
 	"hints",
 	"headers",
 	"collapse",
@@ -77,7 +86,11 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	glyphs: "icon set: auto | nerd | plain",
 	follow: "the tree scrolls to what Claude touches: on | off",
 	start: "open the pane when a session starts: on | off",
-	column: "right column: date | age | size",
+	column: "right column (the Σ button cycles it, `e` flips age and date): date | age | size",
+	dates: "how the date column writes a day: year-month-day (2026-11-04 15:40) | day-month (04-11 15:40) | month-day (11-04 15:40)",
+	clock: "how the date column writes the time: 24h (15:40) | 12h (3:40 PM)",
+	ageStyle:
+		"how the age column writes an age: short (now, 12m, 3h, 5d, Oct 9, 2025) | words (just now, 12 minutes ago, yesterday, 2 weeks ago; the date from 90 days on)",
 	hints: "git-init hint line outside a repo: on | off",
 	headers: "Name / Git / Modified header row above the tree: on | off",
 	collapse: "close folders opened for the agent 10 s after its last touch (also `a`): on | off",
@@ -112,6 +125,9 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		follow: isEnum("follow", data.follow) ? data.follow : d.follow,
 		start: isEnum("start", data.start) ? data.start : d.start,
 		column: isEnum("column", data.column) ? data.column : d.column,
+		dates: isEnum("dates", data.dates) ? data.dates : d.dates,
+		clock: isEnum("clock", data.clock) ? data.clock : d.clock,
+		ageStyle: isEnum("ageStyle", data.ageStyle) ? data.ageStyle : d.ageStyle,
 		hints: isEnum("hints", data.hints) ? data.hints : d.hints,
 		headers: isEnum("headers", data.headers) ? data.headers : d.headers,
 		collapse: isEnum("collapse", data.collapse) ? data.collapse : d.collapse,
@@ -170,6 +186,9 @@ export function toOptions(settings: Settings, nerdHint: boolean): Options {
 		follow: settings.follow,
 		start: settings.start,
 		column: settings.column,
+		dates: settings.dates,
+		clock: settings.clock,
+		ageStyle: settings.ageStyle,
 		hints: settings.hints,
 		headers: settings.headers,
 		collapse: settings.collapse,

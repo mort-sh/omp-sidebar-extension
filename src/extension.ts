@@ -261,6 +261,15 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 						}
 					}
 					break;
+				case "column": {
+					// Upstream saves the column its header button stops on, so later sessions start with it.
+					const result = shared.settings && setSetting(shared.settings, "column", m.column);
+					if (result?.ok && result.settings.column !== shared.settings?.column) {
+						shared.settings = result.settings;
+						saveSoon();
+					}
+					break;
+				}
 				case "closed":
 					void dropBridge();
 					break;

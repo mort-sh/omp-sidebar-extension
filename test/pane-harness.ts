@@ -139,6 +139,10 @@ export class PaneTestHost extends TestHost implements PaneHost {
 		await super.focusPane(key);
 		this.hooks.focusPane(key);
 	}
+	override saveColumn(column: Options["column"]): void {
+		super.saveColumn(column);
+		this.hooks.saveColumn(column);
+	}
 }
 
 export type Booted = Awaited<ReturnType<typeof boot>>;

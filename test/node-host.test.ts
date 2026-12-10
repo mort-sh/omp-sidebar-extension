@@ -31,6 +31,7 @@ const hooks = (log: string[] = []): HostHooks => ({
 	closePane: () => log.push("close"),
 	focusPane: k => log.push(`focus:${k}`),
 	writeTerminal: s => log.push(`term:${s}`),
+	saveColumn: c => log.push(`column:${c}`),
 });
 
 describe("tmux sizer", () => {

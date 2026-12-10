@@ -5,7 +5,8 @@
 - Project: claude-code-filetree (data-goblin/claude-code-filetree)
 - URL: https://github.com/data-goblin/claude-code-filetree
 - Version: 0.2.26, plus behaviour from 0.8.3 (column header row and its sort, column grid, folder dates and their
-  `find`/`stat` scan, auto-collapse, split preview, header button order)
+  `find`/`stat` scan, auto-collapse, split preview, header button order) and from 0.10.1 (the `dates`, `clock` and
+  `ageStyle` formats, the right column button's cycle and `e`)
 - Used in: `src/paths.ts`, `src/tree.ts`, `src/icons.ts`, `src/shell.ts`, `src/open.ts` and the matching tests are
   ported from this project; `src/controller.ts`, `src/view.ts` and `src/constants.ts` follow its behaviour.
 

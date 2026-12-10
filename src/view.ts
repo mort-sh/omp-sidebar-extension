@@ -16,7 +16,7 @@ import { CHEVRON_CLOSED, CHEVRON_OPEN, fileIcon, GIT_COLOR, LIGHT_GIT_COLOR } fr
 import { dirname, inside, relative } from "./paths";
 import { type Bar, faint, type RowSpec, type RowsData, type Seg } from "./rows";
 import { BRANCH_ICON, LIGHT_TONES, TONES } from "./shell";
-import { type Activity, age, type FileNode, formatSize, LIGHT_THEME, type PaneTheme, stamp, underAny } from "./tree";
+import { type Activity, type FileNode, formatSize, LIGHT_THEME, type PaneTheme, underAny, whenText } from "./tree";
 
 /** Upstream v0.8.3 grid columns right of a name: git line and file counts, then the date, age or size. */
 const GIT_COLS = ["+", "-", "?", "M", "D"] as const;
@@ -304,7 +304,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	c.viewport = { from, max };
 	const shown = rows.slice(from, from + room - pinned.length);
 	const onScreenDirs = [...pinned, ...shown].filter(r => r.node.kind === "dir").map(r => r.node.id);
-	if (t.showSize) c.wantSizes(onScreenDirs.filter(id => !(id in t.dirSizes)));
+	if (t.column === "size") c.wantSizes(onScreenDirs.filter(id => !(id in t.dirSizes)));
 	else c.wantTimes(onScreenDirs);
 	const totals: [number, number] = t.top ? (t.diff[t.root] ?? [0, 0]) : [0, 0];
 	const countSegs = (n: [number, number, number] | undefined): Seg[] => {
@@ -329,11 +329,12 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 			dim: !t.showHidden,
 			hint: t.showHidden ? "hide hidden files" : "show hidden files",
 		},
+		// Upstream v0.10.1 toolbar `size` (hooks/toolbar.tsx:31): cycles the right column, lit past date and age.
 		{
 			id: "size",
 			label: unicode ? "Σ" : "\u{f02ca}",
-			dim: !t.showSize,
-			hint: t.showSize ? "show dates" : "show sizes",
+			dim: t.column === "date",
+			hint: t.column === "date" ? (c.showAge ? "show sizes" : "show ages") : "show dates",
 		},
 		{ id: "collapse", label: unicode ? "⊟" : "\u{eac5}", dim: true, hint: "collapse all" },
 		{
@@ -366,23 +367,23 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	// Upstream v0.8.3 column grid: git counts and the value each get a right-aligned column as wide as their widest
 	// cell on screen; the value goes first, then the git columns, when names would get narrower than NAME_MIN.
 	const drawnRows = [...pinned, ...shown];
+	const when = c.when;
 	const cellsOf = (n: FileNode): Cells => {
 		const loc = t.diff[n.id];
 		const counts = n.kind === "dir" ? t.counts[n.id] : undefined;
 		const changed = n.kind === "dir" ? c.dirTime(n.id) : n.mtime;
-		const metric = t.showSize
-			? n.kind === "dir"
-				? n.id in t.dirSizes
-					? formatSize(t.dirSizes[n.id] ?? -1)
-					: "…"
-				: n.kind === "file" || (n.kind === "link" && n.size > 0)
-					? formatSize(n.size)
-					: ""
-			: n.kind === "file" || n.kind === "dir"
-				? c.showAge
-					? age(changed, now)
-					: stamp(changed)
-				: "";
+		const metric =
+			t.column === "size"
+				? n.kind === "dir"
+					? n.id in t.dirSizes
+						? formatSize(t.dirSizes[n.id] ?? -1)
+						: "…"
+					: n.kind === "file" || (n.kind === "link" && n.size > 0)
+						? formatSize(n.size)
+						: ""
+				: n.kind === "file" || n.kind === "dir"
+					? whenText(changed, now, when)
+					: "";
 		const cells: Cells = {};
 		if (loc && loc[0] > 0) cells["+"] = { t: `+${loc[0]}`, c: addColor };
 		if (loc && loc[1] > 0) cells["-"] = { t: `-${loc[1]}`, c: delColor };
@@ -449,7 +450,7 @@ export function view(c: FileTreeController, size: { columns: number; rows: numbe
 	const gitSpan = GIT_COLS.reduce((w, col) => w + (widths[col] ? (widths[col] ?? 0) + 1 : 0), 0);
 	const metricSpan = widths.metric ? widths.metric + 1 : 0;
 	const gitLabel = size.columns - Math.max(metricSpan, 11) - 20 >= 12 ? "Git (LOC)" : "Git";
-	const metricLabel = t.showSize ? "Size" : "Modified";
+	const metricLabel = t.column === "size" ? "Size" : "Modified";
 	const headCell = (col: "name" | "git" | "metric", label: string): HeaderCell => {
 		const active = t.sortCol === col;
 		return { key: `button-sort-${col}`, label, mark: active ? (t.sortDir === "desc" ? " ▾" : " ▴") : "", active };

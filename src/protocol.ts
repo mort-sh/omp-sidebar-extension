@@ -58,6 +58,8 @@ export type PaneMessage =
 	 * (tmux), else omp's as last reported by `hello`/`command` (0 when never reported), so the glue can remember a ratio.
 	 */
 	| { t: "width"; columns: number; of: number }
+	/** The right column the user stopped on (header button or `e`): omp saves it as the `column` setting. */
+	| { t: "column"; column: Options["column"] }
 	/** The user closed the pane. */
 	| { t: "closed" };
 

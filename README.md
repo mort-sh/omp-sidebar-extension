@@ -78,7 +78,7 @@ From top to bottom (symbols as in the `glyphs plain` picture):
 - **Header.** `X` closes the pane. Below it, the folder name and the header buttons: `⊘` clear the selection (only while
   a file is selected), `↑` parent folder, `⌂` back to the session's working directory (dim once the tree has moved away
   from it: after `↑`, opening a folder as the root, or `/filetree <path>`), `◉` / `○` show or hide hidden files, `Σ`
-  switch the right-hand column to sizes and back, `⊟` collapse all, `◷` auto-collapse (lit while on), `⊡` the split
+  cycle the right-hand column (date, age, size), `⊟` collapse all, `◷` auto-collapse (lit while on), `⊡` the split
   preview, and `↻` reload tree and git. In a narrow pane `◷`, `Σ`, `⊟` and `↻` give way, in that order.
 - **Git line.** Branch, commits ahead (`↑`) and behind (`↓`) the upstream, the upstream name, lines added and removed
   against `HEAD`, and counts of untracked (`?:`), modified (`M:`) and deleted (`D:`) files. A clean tree says `clean`.
@@ -100,8 +100,9 @@ opened only to show the agent's work closes again 10 seconds after the agent las
 moved into it or toggled it yourself.
 
 The right-hand column shows how long ago each file changed by default (`now`, `12m`, `3h`, `4d`, then `Dec 2` past a
-week and the year past a year); a folder shows its newest file. `column` sets it, and the `Σ` button toggles sizes on
-and off:
+week and the year past a year); a folder shows its newest file. `column` sets it. The `Σ` button cycles date, age and
+size, `e` flips between the age and the exact date and time (from sizes it goes to the age), and the pane saves the
+column it stops on as `column`, so the next session starts with it:
 
 <table>
 <tr>
@@ -113,6 +114,11 @@ and off:
 <td align="center"><code>/filetree-config column size</code></td>
 </tr>
 </table>
+
+`dates` writes the date column's day as `2026-11-04`, `04-11` or `11-04` and `clock` its time as `15:40` or `3:40 PM`.
+`ageStyle words` writes the age as `just now`, `12 minutes ago`, `3 hours ago`, `yesterday`, `2 days ago`,
+`3 weeks ago` or `2 months ago`, and as the exact date and time (in `dates` and `clock`) from 90 days on. Days are
+calendar days, so `yesterday` holds across a daylight saving change.
 
 Click a column header, or press `n` (`Name`), `g` (`Git`) or `m` (`Modified` / `Size`), to sort the tree by that
 column. The first click sorts descending, marked `▾`: Z to A, most lines changed, newest or largest first. The second
@@ -175,6 +181,7 @@ the full preview says `first <n> lines of <m> characters`. A file over 4,000,000
 | `y` / `Y` | Copy the relative / absolute path. |
 | `s` | Search. |
 | `a` | Turn auto-collapse on or off (`collapse`). |
+| `e` | Show the exact date and time instead of the age, or the age instead of the date or sizes. |
 | `n` / `g` / `m` | Sort by name / git changes / the right-hand column: descending, ascending, off. |
 | `p` | Show or hide the split preview of the file under the cursor. |
 | `f` / `b` | Page the split preview down / up while it shows. |
@@ -224,7 +231,10 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set; `auto` follows omp's symbol preset. |
 | `follow` | `on`, `off` | `on` | The tree scrolls to what the agent touches. |
 | `start` | `on`, `off` | `on` | Open the pane when a session starts (only in a wide enough, supported terminal). |
-| `column` | `date`, `age`, `size` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), or its size. A folder shows its newest file. |
+| `column` | `date`, `age`, `size` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), or its size. A folder shows its newest file. `Σ` and `e` change it, and save what they stop on here. |
+| `dates` | `year-month-day`, `day-month`, `month-day` | `year-month-day` | How the date column writes a day: `2026-11-04 15:40`, `04-11 15:40` or `11-04 15:40`. |
+| `clock` | `24h`, `12h` | `24h` | How the date column writes the time: `15:40` or `3:40 PM`. |
+| `ageStyle` | `short`, `words` | `short` | How the age column writes an age: `12m`, or `12 minutes ago` and `yesterday` (the exact date and time from 90 days on). |
 | `hints` | `on`, `off` | `on` | Show the git-init hint outside a repo. |
 | `headers` | `on`, `off` | `on` | Show the `Name` / `Git` / `Modified` column header row. |
 | `collapse` | `on`, `off` | `off` | Close folders that opened for the agent 10 seconds after it last touched them (also `a` and `◷`). |
@@ -285,10 +295,11 @@ shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a cl
 folder, images, video frames and PDF or Office pages are not ported, so on a folder the split stays hidden.
 
 **The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. A
-settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`.
-The column cycles only between that and sizes (no lines-of-code or file-count columns, so the value sort has only
-dates and sizes), and there are no `dates` / `clock` formats or z-jump folder list (upstream's "Last accessed" column
-belongs to that list; no file access times are read).
+settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`
+or `Σ`. The column cycles date, age and size only (no lines-of-code or file-count columns, so the value sort has only
+dates and sizes), and there is no z-jump folder list (upstream's "Last accessed" column belongs to that list; no file
+access times are read). Upstream saves the column through Claude Code's plugin config and keeps the old one with a
+toast when the config refuses; here the pane tells the extension, which saves `sidebar-extension.json` a moment later.
 
 **A sort lasts as long as the pane.** Upstream keeps it in the session's saved tree; here a pane restart (including
 the one after `/filetree-config`) returns to name order, as it closes expanded folders. When the tree is scrolled, a
@@ -380,9 +391,9 @@ facts behind the design, and what is still unverified, are in [docs/omp19-findin
 ## Attribution
 
 Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, with the
-column header row and its sort, folder dates, auto-collapse and the split preview of v0.8.3; MIT licensed, Copyright
-(c) 2026 Kurt Buhler; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is licensed under
-[MIT](LICENSE).
+column header row and its sort, folder dates, auto-collapse and the split preview of v0.8.3, and the date, clock and
+age formats of v0.10.1; MIT licensed, Copyright (c) 2026 Kurt Buhler; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is licensed under [MIT](LICENSE).
 
 <p align="center">
   <a href="https://github.com/mort-sh"><img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Set/0.25x/mort-divider-horizontal-thin@0.25x.png" alt="m0rt.sh" width="150"></a>

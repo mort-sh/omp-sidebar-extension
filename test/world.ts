@@ -106,6 +106,8 @@ export class TestHost implements Host {
 	closes = 0;
 	focuses: FocusKey[] = [];
 	copied: string[] = [];
+	/** Every `saveColumn` call, in order. */
+	savedColumns: Options["column"][] = [];
 	envs: Record<string, string>[] = [];
 	watches: { paths: string[]; onChange: (p: string) => void }[] = [];
 	invalidations = 0;
@@ -282,6 +284,9 @@ export class TestHost implements Host {
 	}
 	async focusPane(key: FocusKey): Promise<void> {
 		this.focuses.push(key);
+	}
+	saveColumn(column: Options["column"]): void {
+		this.savedColumns.push(column);
 	}
 }
 

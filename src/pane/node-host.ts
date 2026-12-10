@@ -2,7 +2,7 @@
 import { watch as fsWatch } from "node:fs";
 import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { FocusKey, Host, HostEntry, HostStat, RunResult, Timer } from "../host";
+import type { FocusKey, Host, HostEntry, HostStat, Options, RunResult, Timer } from "../host";
 
 /** What the pane app provides to the host (pane state, terminal output, IPC toasts). */
 export interface HostHooks {
@@ -17,6 +17,8 @@ export interface HostHooks {
 	focusPane(key: FocusKey): void;
 	/** Write raw bytes to the terminal (OSC 52 clipboard). */
 	writeTerminal(s: string): void;
+	/** The right column the user stopped on: tell omp to keep it (`column` message). */
+	saveColumn(column: Options["column"]): void;
 }
 
 /** A `Host` the app can feed with what it learns over IPC. */
@@ -494,5 +496,8 @@ export class NodeHost implements PaneHost {
 	}
 	async focusPane(key: FocusKey): Promise<void> {
 		this.hooks.focusPane(key);
+	}
+	saveColumn(column: Options["column"]): void {
+		this.hooks.saveColumn(column);
 	}
 }

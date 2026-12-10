@@ -322,6 +322,17 @@ test("the pane's width is remembered as a clamped fraction and saved", async () 
 	expect((await loadSettings(r.settingsFile)).size).toBe(0.5);
 });
 
+test("the right column the pane stops on is saved as the column setting; an unknown value is ignored", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	r.pane({ t: "column", column: "size" });
+	await Bun.sleep(60);
+	expect((await loadSettings(r.settingsFile)).column).toBe("size");
+	r.pane({ t: "column", column: "lines" as never });
+	await Bun.sleep(60);
+	expect((await loadSettings(r.settingsFile)).column).toBe("size");
+});
+
 test("toast notifies; closed lets /filetree reopen; shutdown says bye", async () => {
 	const r = await rig();
 	await r.emit("session_start", {});

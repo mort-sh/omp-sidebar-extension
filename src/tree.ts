@@ -43,7 +43,8 @@ export type FileTree = {
 	sortCol: SortCol;
 	sortDir: SortDir;
 	showHidden: boolean;
-	showSize: boolean;
+	/** What the right-hand column shows (upstream `column`); the age is the date column with the controller's `showAge`. */
+	column: Column;
 	dirSizes: Record<string, number>;
 	git: Record<string, string>;
 	diff: Record<string, [number, number]>;
@@ -66,6 +67,12 @@ export type FileTree = {
 
 export type SortCol = "" | "name" | "git" | "metric";
 export type SortDir = "desc" | "asc";
+/** The right-hand column of a tree (upstream `FileTree['column']`). */
+export type Column = "date" | "size";
+/** Upstream `DateFormat`, `Clock` and `AgeStyle`: how the date and age columns write a time. */
+export type DateFormat = "year-month-day" | "day-month" | "month-day";
+export type Clock = "24h" | "12h";
+export type AgeStyle = "short" | "words";
 
 /** The value column's numbers, which the controller computes in the background (folder dates and sizes). */
 export type MetricSource = {
@@ -120,7 +127,7 @@ export function emptyTree(root: string): FileTree {
 		sortCol: "",
 		sortDir: "desc",
 		showHidden: true,
-		showSize: false,
+		column: "date",
 		dirSizes: {},
 		git: {},
 		diff: {},
@@ -436,11 +443,27 @@ export function visibleRows(t: FileTree, order?: (a: FileNode, b: FileNode) => n
 	return rows;
 }
 
-export function stamp(ms: number): string {
+/**
+ * Upstream v0.10.1 `stamp` (hooks/tree.ts:396-409): the local date and time a file changed. The day is
+ * `2026-11-04`, `04-11` or `11-04` (`format`), the time `15:40` or ` 3:40 PM` (`clock`; the hour space-padded so the
+ * column stays aligned).
+ */
+export function stamp(ms: number, format: DateFormat = "year-month-day", clock: Clock = "24h"): string {
 	if (!ms) return "";
 	const d = new Date(ms);
 	const p = (v: number) => String(v).padStart(2, "0");
-	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+	const day =
+		format === "day-month"
+			? `${p(d.getDate())}-${p(d.getMonth() + 1)}`
+			: format === "month-day"
+				? `${p(d.getMonth() + 1)}-${p(d.getDate())}`
+				: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+	const hours = d.getHours();
+	const time =
+		clock === "12h"
+			? `${String(hours % 12 || 12).padStart(2, " ")}:${p(d.getMinutes())} ${hours < 12 ? "AM" : "PM"}`
+			: `${p(hours)}:${p(d.getMinutes())}`;
+	return `${day} ${time}`;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -454,6 +477,49 @@ export function age(ms: number, now: number): string {
 	if (s > 0 && s < 7 * 86_400) return `${Math.floor(s / 86_400)}d`;
 	const d = new Date(ms);
 	return Math.abs(s) < 365 * 86_400 ? `${MONTHS[d.getMonth()]} ${d.getDate()}` : String(d.getFullYear());
+}
+
+const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+
+/** Local calendar days from `ms` to `now` (midnight to midnight, so a DST day still counts as one). */
+function calendarDays(ms: number, now: number): number {
+	const a = new Date(ms);
+	const b = new Date(now);
+	return Math.round(
+		(Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) /
+			86_400_000,
+	);
+}
+
+/**
+ * Upstream v0.10.1 `ageWords` (hooks/tree.ts:433-446), the `ageStyle words` age: `just now`, `12 minutes ago`,
+ * `3 hours ago` (under 6 hours, or the same day), `yesterday`, `2 days ago`, `3 weeks ago`, `2 months ago`, then
+ * `full()` (the exact date and time) from 90 days on and for a time more than a minute in the future.
+ */
+export function ageWords(ms: number, now: number, full: () => string = () => stamp(ms)): string {
+	if (!ms) return "";
+	const s = Math.floor((now - ms) / 1000);
+	if (s < -60) return full();
+	if (s < 60) return "just now";
+	if (s < 3600) return plural(Math.floor(s / 60), "minute");
+	const days = calendarDays(ms, now);
+	if (s < 6 * 3600 || days === 0) return plural(Math.floor(s / 3600), "hour");
+	if (days === 1) return "yesterday";
+	if (days < 7) return plural(days, "day");
+	if (days < 30) return plural(Math.floor(days / 7), "week");
+	if (days < 90) return plural(Math.floor(days / 30), "month");
+	return full();
+}
+
+/** How the date column writes a time: as an age (`age`, in `ageStyle`) or as a date in `dates` and `clock`. */
+export type WhenStyle = { age: boolean; ageStyle: AgeStyle; dates: DateFormat; clock: Clock };
+
+/** Upstream v0.10.1 `whenText` (hooks/cells.ts:19-24): the date or age column's text for a time; "" for none. */
+export function whenText(ms: number, now: number, style: WhenStyle): string {
+	if (!ms) return "";
+	const exact = () => stamp(ms, style.dates, style.clock);
+	if (!style.age) return exact();
+	return style.ageStyle === "words" ? ageWords(ms, now, exact) : age(ms, now);
 }
 
 export function formatSize(bytes: number): string {

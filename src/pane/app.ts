@@ -149,6 +149,7 @@ export class PaneApp {
 			closePane: () => this.close(true),
 			focusPane: k => this.onFocusPane(k),
 			writeTerminal: s => this.term.write(s),
+			saveColumn: column => this.send({ t: "column", column }),
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
 		const host = this.host;

@@ -1394,7 +1394,7 @@ test("a light theme setting draws every color at AAA contrast, and a dark theme 
 	expect(hasColor(dark, "#1e3a8a")).toBe(false);
 });
 
-test("size column: the toggle swaps dates for sizes, folders are sized with du, an edit re-sizes its folders", async () => {
+test("size column: the header button cycles date, age, size and back, folders are sized with du, an edit re-sizes its folders", async () => {
 	const root = "/home/k/proj";
 	const world = makeWorld(
 		{
@@ -1423,6 +1423,11 @@ test("size column: the toggle swaps dates for sizes, folders are sized with du, 
 	expect(ran.some(a => a[0] === "du")).toBe(false);
 	await ui.press({ key: "size" });
 	await clock.settle();
+	expect(texts(ui)).not.toMatch(STAMP);
+	expect(texts(ui)).toContain(" 2023");
+	expect(ran.some(a => a[0] === "du")).toBe(false);
+	await ui.press({ key: "size" });
+	await clock.settle();
 	const sized = texts(ui);
 	expect(sized).not.toMatch(STAMP);
 	expect(sized).toContain(" 1 B");
@@ -1437,6 +1442,7 @@ test("size column: the toggle swaps dates for sizes, folders are sized with du, 
 	await ui.press({ key: "size" });
 	await clock.settle();
 	expect(texts(ui)).toMatch(STAMP);
+	expect(world.host.savedColumns).toEqual(["age", "size", "date"]);
 });
 
 test("size column on Windows sums file sizes with fs.list instead of du", async () => {
@@ -1529,7 +1535,7 @@ test("on Windows a folder size does not walk into linked folders, like du", asyn
 	expect(shown).not.toContain(" 6 B");
 });
 
-test("age column: files show how long ago they changed, the toggle swaps ages for sizes and back, and the ages move on with the clock", async () => {
+test("age column: files show how long ago they changed, the button moves on to sizes, e comes back to ages, and the ages move on with the clock", async () => {
 	const root = "/home/k/proj";
 	const now = 1_800_000_000_000;
 	const world = makeWorld(
@@ -1563,7 +1569,7 @@ test("age column: files show how long ago they changed, the toggle swaps ages fo
 	shown = texts(ui);
 	expect(shown).toContain(" 1 B");
 	expect(shown).not.toContain(" 12m");
-	await ui.press({ key: "size" });
+	await ui.post({ key: "e" });
 	await clock.settle();
 	expect(texts(ui)).toContain(" 12m");
 	await clock.advance(3 * 60_000);
