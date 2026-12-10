@@ -19,8 +19,8 @@ activity over a local socket and relays its answers.
 
 | Piece | What it does |
 |---|---|
-| **The pane** | A file tree with git status, line counts and a date, age or size column. Folders open to the files the agent touches, and those files shimmer. |
-| **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory). |
+| **The pane** | A file tree with git status, line counts, a date, age or size column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
+| **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory, which the tree then follows). |
 | **`/filetree-config [key] [value]`** | Changes a setting; a running pane restarts so the setting applies. |
 | **Selected file** | The file you select in the tree is added to your next prompt as context. |
 
@@ -30,8 +30,8 @@ activity over a local socket and relays its answers.
 
 ## Install
 
-Requires omp 19 or newer, [Bun](https://bun.sh) on `PATH` (the pane is a Bun program), and a terminal that can place a
-split pane: Windows Terminal, tmux or Zellij, or any other terminal through a `launch` command (see
+Requires omp 19, [Bun](https://bun.sh) 1.3.7 or newer on `PATH` (the pane is a Bun program), and a terminal that can
+place a split pane: Windows Terminal, tmux or Zellij, or any other terminal through a `launch` command (see
 [Settings](#settings)). The omp terminal must be at least 110 columns wide.
 
 ```bash
@@ -42,7 +42,7 @@ bun run install-extension
 ```
 
 `install-extension` adds this checkout to the `extensions:` list in `~/.omp/agent/config.yml`; `--dry-run` previews the
-change. To try the extension once without installing it:
+change, and a second run changes nothing. To try the extension once without installing it:
 
 ```bash
 omp --extension path/to/omp-sidebar-extension/src/extension.ts
@@ -135,9 +135,10 @@ Search narrows the tree to paths that contain what you type, and a file opens in
 </tr>
 </table>
 
-In the search box, Enter jumps to the first match, opens the folders of the first ten matches, clears the query and
-gives the focus back to the tree. Esc leaves the box and keeps the query, and the box's `×` (shown while there is a
-query) clears it. Folders that hold a match open automatically.
+Search narrows the tree to the paths that contain the query, ignoring case, and opens the folders of the first 60
+matches. In a git repository it searches the files git lists (tracked, and untracked ones that are not ignored);
+elsewhere it searches six folder levels deep (three at the root of a disk) and skips `.git`, `node_modules`, `target`,
+`.venv`, `__pycache__`, `dist` and `.next`.
 
 | Input | Effect |
 |---|---|
@@ -158,15 +159,21 @@ query) clears it. Folders that hold a match open automatically.
 | Right-click | Copy the relative path (absolute with Shift). |
 | Wheel, scrollbar drag | Scroll; the wheel over the split preview scrolls the preview. |
 | Header buttons | Act as described above; a column header sorts by its column. |
-
-In the preview, `j` and `k` scroll a line, `f` and `b` a page, `h` goes back to the tree and `e` edits the file (see
-`edit` under [Settings](#settings)).
+| In the search box: Enter | Jump to the first match, open the folders of the first ten matches, clear the query and give the focus back to the tree. |
+| In the search box: Esc, Tab or Down | Give the focus back to the tree and keep the query. Ctrl+U or the box's `×` clears it. |
+| In the preview: `j` `k` or arrow keys | Scroll a line; `f` `b` or PgUp PgDn scroll a page, Home and End go to the start and end. |
+| In the preview: `h` or `← files` | Go back to the tree. |
+| In the preview: `e` | Edit the file (see `edit` under [Settings](#settings)); the `↗` button opens it in the default app. |
 
 `p` (or `⊡`) shows the file under the cursor in a split under the tree (or under the header, with `split top`): its
 lines numbered, `a–b/N` beside the name, and `partial` when the file was too long to read whole. While it shows, `f`
 and `b` (or PgUp and PgDn) page it and the wheel over it scrolls it. It hides on a folder, when the pane is too short
 for it, and on `p` again. The agent's `write`, `edit` and `ast_edit` calls on the file reload it; a change made any
 other way (a bash command, your editor) shows once the cursor moves to another file and back.
+
+Both previews read at most 90,000 characters of a file and cut lines longer than 2,000 characters with `…`; past that
+the full preview says `first <n> lines of <m> characters`. A file over 4,000,000 bytes shows
+`<size>, too large to preview`, and a binary file `binary file, <size>`.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -176,9 +183,10 @@ other way (a bash command, your editor) shows once the cursor moves to another f
 
 | Command | Effect |
 |---|---|
-| `/filetree [path]` | Opens the pane with focus, or focuses it, and shows the tree for `path`. Default: the session's working directory. |
+| `/filetree [path]` | Opens the pane with focus, or focuses it, shows the tree for `path` and replies `File tree on <path>.`. Without `path` it shows the session's working directory and follows it (`File tree on <path> (follows the cwd).`). |
 | `/filetree-config` | Asks for a key, then a value. |
-| `/filetree-config <key> <value>` | Sets the value directly. A running pane restarts so the option applies. |
+| `/filetree-config <key>` | Asks for the value of `key`. |
+| `/filetree-config <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so the option applies. |
 
 Keys and enumerated values complete with Tab. Settings are saved in `sidebar-extension.json` in omp's agent directory.
 
@@ -323,19 +331,25 @@ src/
   controller.ts     all tree state and behaviour, independent of the terminal
   view.ts           what the pane shows, as plain data
   tree.ts, shell.ts git and tree parsing, bash command classifier
+  host.ts           the host contract the controller runs on, and the pane's options
+  constants.ts      timeouts, limits and colours
+  icons.ts, rows.ts icons and git colours, row types
+  open.ts, paths.ts open and edit commands, path helpers
   pane/             the Bun program: input, rendering, the real host, main.ts
-scripts/            installer, smoke checks, screenshot generator
+scripts/            installer, smoke checks, screenshot generator and its SVG writer (term-svg.ts)
 test/               bun:test suites; world.ts is a fake host on a manual clock
 docs/               omp19-findings.md and the generated pictures in images/
 ```
 
 The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
-terminal with a fake host and a manual clock, and converts the terminal's cells to SVG. The script itself draws only the
-window frame, the omp stand-in on the left of the hero, the `/filetree` prompt line and the `Warning:` prefix and colour
-of the extension's own no-host message. Two runs give identical files. Nerd Font icons are drawn as vector outlines
-taken from the pinned Symbols Nerd Font Mono (v3.5.1, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed
-as `scripts/nerd-glyphs.json`, so they look right on GitHub and in viewers without the font; a test fails when `src/`
-uses an icon that file lacks, and `bun run nerd-glyphs` re-extracts it (it downloads the font and checks its sha256).
+terminal with a fake host and a manual clock, and converts the terminal's cells to SVG with `scripts/term-svg.ts`. The
+script itself draws only the window frame, the omp stand-in on the left of the hero, the `/filetree` prompt line and the
+`Warning:` prefix and colour of the extension's own no-host message. Two runs give identical files, and
+`bun scripts/screenshots.ts --check` (run by `bun test`) fails when a picture differs from what the pane draws now.
+Nerd Font icons are drawn as vector outlines taken from the pinned Symbols Nerd Font Mono (v3.5.1, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed as `scripts/nerd-glyphs.json`, so they look right on
+GitHub and in viewers without the font; a test fails when `src/` uses an icon that file lacks, and `bun run nerd-glyphs`
+re-extracts it (it downloads the font and checks its sha256).
 
 Contributor and agent guidelines, including the full source map, are in [AGENTS.md](AGENTS.md); the verified omp 19
 facts behind the design, and what is still unverified, are in [docs/omp19-findings.md](docs/omp19-findings.md).
@@ -346,9 +360,10 @@ facts behind the design, and what is still unverified, are in [docs/omp19-findin
 
 ## Attribution
 
-Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, MIT
-licensed, Copyright (c) 2026 Kurt Buhler; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is
-licensed under [MIT](LICENSE).
+Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, with the
+column header row and its sort, folder dates, auto-collapse and the split preview of v0.8.3; MIT licensed, Copyright
+(c) 2026 Kurt Buhler; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is licensed under
+[MIT](LICENSE).
 
 <p align="center">
   <a href="https://github.com/mort-sh"><img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Set/0.25x/mort-divider-horizontal-thin@0.25x.png" alt="m0rt.sh" width="150"></a>
