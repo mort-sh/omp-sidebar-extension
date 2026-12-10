@@ -108,7 +108,6 @@ describe("hit rectangles", () => {
 		expect(head.indexOf("Modified") + "Modified".length).toBe(date.indexOf("2023") + 4);
 		const git = lines[rowOf(f, "render.ts")] ?? "";
 		expect(head.indexOf("Git")).toBeLessThan(git.indexOf("+10"));
-		expect(targetAt(f, 6, f.rowsTop - 1)).toBeUndefined();
 	});
 
 	test("the clear button, the scrollbar and tab segments", async () => {

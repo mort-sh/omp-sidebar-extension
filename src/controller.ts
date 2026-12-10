@@ -40,14 +40,17 @@ import {
 	type FileNode,
 	type FileTree,
 	formatSize,
+	type MetricSource,
 	mapper,
 	type PaneTheme,
 	parseGit,
 	parseNumstat,
 	parseTheme,
+	type Row,
 	replaceChildren,
 	rollCounts,
 	rollUp,
+	sortOrder,
 	toNodes,
 	underAny,
 	visibleRows,
@@ -253,6 +256,10 @@ export class FileTreeController {
 	private timeActive = 0;
 	private timeFailed = new Set<string>();
 	private timeTries = new Map<string, number>();
+	/** Bumped whenever a folder date or size starts, finishes or is dropped: the value sort depends on that. */
+	private metricEpoch = 0;
+	/** The last {@link rows} result, the tree it came from and the metric epoch it saw. */
+	private rowMemo: { t: FileTree; epoch: number; rows: Row[] } | null = null;
 
 	constructor(
 		readonly host: Host,
@@ -301,7 +308,11 @@ export class FileTreeController {
 
 	/** Queue size jobs for directories (view calls this for visible rows when sizes are shown). */
 	wantSizes(dirs: string[]): void {
-		for (const dir of dirs) if (!this.sizing.has(dir) && !this.sizeQueue.includes(dir)) this.sizeQueue.push(dir);
+		for (const dir of dirs)
+			if (!this.sizing.has(dir) && !this.sizeQueue.includes(dir)) {
+				this.sizeQueue.push(dir);
+				this.metricEpoch += 1;
+			}
 		this.pumpSizes();
 	}
 
@@ -311,6 +322,79 @@ export class FileTreeController {
 			this.hovered = over ? id : "";
 			this.host.invalidate();
 		}
+	}
+
+	/**
+	 * The visible rows in display order (header sort applied). Memoised: the tree is sorted again only when a sort
+	 * input changed (nodes, expanded folders, hidden files, query, the sort itself, and the git data or folder
+	 * values for the column it sorts by), never on a repaint, a hover or a cursor move.
+	 */
+	rows(): Row[] {
+		const t = this.tree;
+		const m = this.rowMemo;
+		if (
+			m &&
+			m.t.nodes === t.nodes &&
+			m.t.expanded === t.expanded &&
+			m.t.showHidden === t.showHidden &&
+			m.t.query === t.query &&
+			m.t.root === t.root &&
+			m.t.sortCol === t.sortCol &&
+			m.t.sortDir === t.sortDir &&
+			(t.sortCol !== "git" || (m.t.git === t.git && m.t.diff === t.diff && m.t.counts === t.counts)) &&
+			(t.sortCol !== "metric" ||
+				(m.t.showSize === t.showSize && m.t.dirSizes === t.dirSizes && m.epoch === this.metricEpoch))
+		)
+			return m.rows;
+		const rows = this.ordered(t);
+		this.rowMemo = { t, epoch: this.metricEpoch, rows };
+		return rows;
+	}
+
+	/** `t`'s visible rows in the header sort's order (for a tree that may not be the current one). */
+	private ordered(t: FileTree): Row[] {
+		return visibleRows(t, sortOrder(t, this.metricOf(t)));
+	}
+
+	/** Upstream `metricOf` / `metricKnown` / `metricWorking` for the date (or age) and size columns. */
+	private metricOf(t: FileTree): MetricSource {
+		return t.showSize
+			? {
+					value: n => (n.kind === "dir" ? (t.dirSizes[n.id] ?? -1) : n.size),
+					known: n => n.kind !== "dir" || n.id in t.dirSizes,
+					working: n => n.kind === "dir" && (this.sizing.has(n.id) || this.sizeQueue.includes(n.id)),
+				}
+			: {
+					value: n => (n.kind === "dir" ? (this.dirTimes.get(n.id) ?? 0) : n.mtime),
+					known: n => n.kind !== "dir" || this.dirTimes.has(n.id),
+					working: n =>
+						n.kind === "dir" &&
+						(this.timing.has(n.id) ||
+							this.timeQueue.includes(n.id) ||
+							[...this.timing].some(w => inside(w, n.id))),
+				};
+	}
+
+	/**
+	 * Upstream `sortBy`: a new column sorts descending, the same column again ascending, a third time unsorted. The
+	 * cursor stays on its node; a scrolled tree moves so that node keeps its screen row.
+	 */
+	private sortBy(col: "name" | "git" | "metric"): void {
+		const { cursor } = this.tree;
+		const { max } = this.viewport;
+		const scroll = this.tree.scroll === null ? null : Math.min(this.tree.scroll, max);
+		const before = scroll === null || !cursor ? -1 : this.rows().findIndex(r => r.node.id === cursor);
+		this.patch(cur =>
+			cur.sortCol !== col
+				? { sortCol: col, sortDir: "desc" }
+				: cur.sortDir === "desc"
+					? { sortDir: "asc" }
+					: { sortCol: "", sortDir: "desc" },
+		);
+		if (before < 0 || scroll === null) return;
+		const after = this.rows().findIndex(r => r.node.id === cursor);
+		if (after >= 0 && after !== before)
+			this.patch(() => ({ scroll: Math.max(0, Math.min(max, scroll + after - before)) }));
 	}
 
 	// ---------------------------------------------------------------- state plumbing
@@ -533,6 +617,7 @@ export class FileTreeController {
 		this.dirTimes.clear();
 		this.timeFailed.clear();
 		this.timeTries.clear();
+		this.metricEpoch += 1;
 		this.tree = {
 			...emptyTree(root),
 			showHidden: prev.showHidden,
@@ -685,6 +770,7 @@ export class FileTreeController {
 			const epoch = this.sizeEpoch;
 			this.sizing.add(dir);
 			this.sizeActive += 1;
+			this.metricEpoch += 1;
 			void this.dirSize(dir)
 				.then(bytes => {
 					if (epoch === this.sizeEpoch)
@@ -699,6 +785,7 @@ export class FileTreeController {
 				.finally(() => {
 					this.sizing.delete(dir);
 					this.sizeActive -= 1;
+					this.metricEpoch += 1;
 					this.pumpSizes();
 				});
 		}
@@ -706,6 +793,7 @@ export class FileTreeController {
 
 	private staleSizes(paths?: string[]): void {
 		this.sizeEpoch += 1;
+		this.metricEpoch += 1;
 		this.sizeQueue = [];
 		this.timeQueue = [];
 		if (!paths) {
@@ -746,6 +834,7 @@ export class FileTreeController {
 			added = true;
 		}
 		if (!added) return;
+		this.metricEpoch += 1;
 		// Shortest paths first: one scan of a folder also dates every folder below it.
 		this.timeQueue.sort((a, b) => a.length - b.length);
 		this.pumpTimes();
@@ -758,12 +847,14 @@ export class FileTreeController {
 			const epoch = this.sizeEpoch;
 			this.timeActive += 1;
 			this.timing.add(dir);
+			this.metricEpoch += 1;
 			void this.newestUnder(dir)
 				.then(
 					found => {
 						if (epoch !== this.sizeEpoch) return;
 						for (const [d, ms] of found) this.dirTimes.set(d, ms);
 						this.timeTries.delete(dir);
+						this.metricEpoch += 1;
 						this.host.invalidate();
 					},
 					() => {
@@ -775,12 +866,16 @@ export class FileTreeController {
 							return;
 						}
 						this.timeFailed.add(dir);
+						this.metricEpoch += 1;
 						this.host.invalidate();
 					},
 				)
 				.finally(() => {
 					this.timeActive -= 1;
 					this.timing.delete(dir);
+					this.metricEpoch += 1;
+					// A failed scan said so while it was still running: settle the value sort now that it is not.
+					if (this.tree.sortCol === "metric" && !this.disposed) this.host.invalidate();
 					if (epoch !== this.sizeEpoch && !this.disposed) {
 						const known = this.dirTimes.has(dir) || this.timeQueue.includes(dir);
 						if (!known && inside(this.tree.root, dir)) this.timeQueue.push(dir);
@@ -853,8 +948,8 @@ export class FileTreeController {
 
 	private keepTop(cur: FileTree, expanded: string[]): Partial<FileTree> {
 		if (this.followClaude) return { scroll: null };
-		const top = visibleRows(cur)[cur.scroll ?? this.viewport.from]?.node.id;
-		const at = top ? visibleRows({ ...cur, expanded }).findIndex(r => r.node.id === top) : -1;
+		const top = this.ordered(cur)[cur.scroll ?? this.viewport.from]?.node.id;
+		const at = top ? this.ordered({ ...cur, expanded }).findIndex(r => r.node.id === top) : -1;
 		return at < 0 ? {} : { scroll: at };
 	}
 
@@ -1583,7 +1678,7 @@ export class FileTreeController {
 
 	private async navigate(key: string, shift = false): Promise<void> {
 		const t = this.tree;
-		const rows = visibleRows(t);
+		const rows = this.rows();
 		const at = rows.findIndex(r => r.node.id === t.cursor);
 		const cur = rows[at]?.node;
 		// Only a cursor move or a folder toggle claims auto-opened folders; `a`, `p`, `f`, `b` and `y` leave them alone.
@@ -1620,6 +1715,9 @@ export class FileTreeController {
 		else if (cur && (key === " " || key === "space"))
 			await (cur.kind !== "dir" && this.host.platform === "darwin" ? this.quickLook(cur.id) : toggle(cur));
 		else if (key === "a") await this.pressHeader("autocollapse");
+		else if (key === "n") this.sortBy("name");
+		else if (key === "g") this.sortBy("git");
+		else if (key === "m") this.sortBy("metric");
 		if (claim && this.autoOpened.size) this.claimMarks(this.tree.cursor);
 	}
 
@@ -1854,7 +1952,7 @@ export class FileTreeController {
 
 	// ---------------------------------------------------------------- public: pane messages
 
-	/** Header button pressed: `up cwd refresh hidden size collapse unselect external`. */
+	/** Header button pressed: `up cwd refresh hidden size collapse unselect external`, the `sort-*` column headers. */
 	async pressHeader(id: string): Promise<void> {
 		const t = this.tree;
 		if (id === "up") {
@@ -1898,6 +1996,9 @@ export class FileTreeController {
 			}
 			this.host.invalidate();
 		} else if (id === "external" && t.preview) await this.openFile(t.preview, { mode: "" });
+		else if (id === "sort-name") this.sortBy("name");
+		else if (id === "sort-git") this.sortBy("git");
+		else if (id === "sort-metric") this.sortBy("metric");
 	}
 
 	/** Rows message `{press: id, ctrl, shift}` (click on a row). */

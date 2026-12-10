@@ -1762,7 +1762,7 @@ for (const headers of ["on", "off"] as const) {
 			expect(shown.headerRow).toBeNull();
 			return;
 		}
-		expect(shown.headerRow).toMatchObject({ name: "Name", git: null, metric: { label: "Modified" } });
+		expect(shown.headerRow).toMatchObject({ name: { label: "Name" }, git: null, metric: { label: "Modified" } });
 		await ui.press({ key: "size" });
 		expect(ui.tree().headerRow?.metric?.label).toBe("Size");
 		world.w.status = "## main\0 M f0.txt\0";

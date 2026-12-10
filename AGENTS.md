@@ -49,7 +49,7 @@ scripts/nerd-glyphs.ts  pure lookup of the committed icon outlines (scripts/nerd
 scripts/extract-nerd-glyphs.ts `bun run nerd-glyphs`: re-extracts nerd-glyphs.json from the pinned, sha256-checked Symbols Nerd Font
 scripts/opentype.d.ts minimal types for opentype.js (extraction only)
 docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
-docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, search, preview, no-host): never hand-edit
+docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, search, preview, no-host): never hand-edit
 test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
 ```
 

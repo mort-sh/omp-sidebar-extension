@@ -39,6 +39,9 @@ export type FileTree = {
 	cursor: string;
 	selected: string;
 	query: string;
+	/** Column the header sort orders by (upstream v0.8.3 `sortCol`); "" keeps the listing order. */
+	sortCol: SortCol;
+	sortDir: SortDir;
 	showHidden: boolean;
 	showSize: boolean;
 	dirSizes: Record<string, number>;
@@ -59,6 +62,19 @@ export type FileTree = {
 	previewTop: number;
 	/** The split preview of the file under the cursor is shown (upstream v0.8.3 `split`). */
 	split: boolean;
+};
+
+export type SortCol = "" | "name" | "git" | "metric";
+export type SortDir = "desc" | "asc";
+
+/** The value column's numbers, which the controller computes in the background (folder dates and sizes). */
+export type MetricSource = {
+	/** The value a row sorts by: the file's or the newest file's time, or the size in bytes. */
+	value(n: FileNode): number;
+	/** The value is there (files always; folders once their scan finished). */
+	known(n: FileNode): boolean;
+	/** A scan that will give the folder its value is queued or running. */
+	working(n: FileNode): boolean;
 };
 
 export type PaneTheme = {
@@ -101,6 +117,8 @@ export function emptyTree(root: string): FileTree {
 		cursor: "",
 		selected: "",
 		query: "",
+		sortCol: "",
+		sortDir: "desc",
 		showHidden: true,
 		showSize: false,
 		dirSizes: {},
@@ -339,7 +357,51 @@ export function ancestorsOf(id: string, root: string): string[] {
 	return out;
 }
 
-export function visibleRows(t: FileTree): Row[] {
+/** Upstream `GIT_RANK`: how much a file's git status weighs when the Git column sorts (deleted heaviest). */
+const GIT_RANK: Record<string, number> = { D: 5, M: 4, T: 4, R: 3, C: 3, A: 2, "?": 1 };
+
+/** Upstream `gitOf`: lines changed, then the status rank (a folder: how many files below it changed). */
+function gitOf(t: FileTree, n: FileNode): [number, number] {
+	const d = t.diff[n.id];
+	const c = t.counts[n.id];
+	const rank = n.kind === "dir" ? (c ? c[0] + c[1] + c[2] : 0) : (GIT_RANK[t.git[n.id] ?? ""] ?? 0);
+	return [d ? d[0] + d[1] : 0, rank];
+}
+
+/**
+ * The sibling order of the header sort (upstream v0.8.3 `rowsOf`, hooks/register.tsx:1969-1993); undefined while
+ * unsorted. `visibleRows` puts folders before files in either direction and sorts every level; ties keep the listing
+ * order (stable sort: folders, then files, by name ascending).
+ * - `name`: natural, case-insensitive name order (Intl.Collator numeric, base sensitivity).
+ * - `git`: lines added + removed, then the status rank: a file by `GIT_RANK`, a folder by its changed-file count.
+ * - `metric`: the value column: date or age by time (a folder: its newest file), size by bytes. A level that still
+ *   has a value on the way sorts by name until it arrives, so rows do not jump about; known values come first,
+ *   folders whose value is unknown (failed or not yet asked for) after them by name, in either direction.
+ * `desc` (the first click) puts the largest value, the newest time, or Z first.
+ */
+export function sortOrder(t: FileTree, metric: MetricSource): ((a: FileNode, b: FileNode) => number) | undefined {
+	if (!t.sortCol) return undefined;
+	const sign = t.sortDir === "asc" ? 1 : -1;
+	if (t.sortCol === "name") return (a, b) => sign * collator.compare(a.name, b.name);
+	if (t.sortCol === "git")
+		return (a, b) => {
+			const x = gitOf(t, a);
+			const y = gitOf(t, b);
+			return sign * (x[0] - y[0] || x[1] - y[1]);
+		};
+	const pending = new Set<string>();
+	for (const r of visibleRows(t))
+		if (!pending.has(r.node.parent) && !metric.known(r.node) && metric.working(r.node)) pending.add(r.node.parent);
+	return (a, b) => {
+		if (pending.has(a.parent)) return collator.compare(a.name, b.name);
+		const ka = metric.known(a);
+		const kb = metric.known(b);
+		if (ka !== kb) return ka ? -1 : 1;
+		return (ka ? sign * (metric.value(a) - metric.value(b)) : 0) || collator.compare(a.name, b.name);
+	};
+}
+
+export function visibleRows(t: FileTree, order?: (a: FileNode, b: FileNode) => number): Row[] {
 	const kids = new Map<string, FileNode[]>();
 	for (const n of t.nodes) {
 		if (!t.showHidden && n.hidden) continue;
@@ -347,6 +409,9 @@ export function visibleRows(t: FileTree): Row[] {
 		if (list) list.push(n);
 		else kids.set(n.parent, [n]);
 	}
+	if (order)
+		for (const list of kids.values())
+			list.sort((a, b) => Number(b.kind === "dir") - Number(a.kind === "dir") || order(a, b));
 	const q = t.query.trim().toLowerCase();
 	let keep: Set<string> | null = null;
 	if (q) {

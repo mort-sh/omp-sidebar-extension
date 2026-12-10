@@ -534,6 +534,22 @@ async function columnSize(): Promise<Grid> {
 	return grid;
 }
 
+/** A click on the `Modified` header sorts newest first at every level: the mark shows which way. */
+async function sort(): Promise<Grid> {
+	const shot = await bootShot(PROJECT, { columns: 56, rows: 18 });
+	await clickRow(shot, "src");
+	await clickRow(shot, "routes");
+	const header = once(await capture(shot), "Modified");
+	await click(shot, header.x, header.y);
+	const grid = await capture(shot);
+	once(grid, "Modified ▾");
+	const y = (name: string) => once(grid, name).y;
+	check(y("src") < y("test") && y("test") < y("node_modules"), "folders are not newest first");
+	check(y("server.ts") < y("config.ts") && y("config.ts") < y("cli.ts"), "src is not newest first");
+	check(y("package.json") < y("README.md") && y("README.md") < y(".gitignore"), "files are not newest first");
+	return grid;
+}
+
 async function search(): Promise<Grid> {
 	const shot = await bootShot(PROJECT, { columns: 46, rows: 16 });
 	shot.term.send("s");
@@ -578,6 +594,7 @@ const SCENES: { name: string; title: string; build: () => Promise<Grid> | Grid }
 	{ name: "tree-activity-plain", title: "File Tree", build: treeActivityPlain },
 	{ name: "column-date", title: "File Tree", build: columnDate },
 	{ name: "column-size", title: "File Tree", build: columnSize },
+	{ name: "sort", title: "File Tree", build: sort },
 	{ name: "search", title: "File Tree", build: search },
 	{ name: "preview", title: "File Tree", build: preview },
 	{ name: "no-host", title: "omp — /filetree", build: noHost },

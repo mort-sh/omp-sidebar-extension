@@ -1,7 +1,17 @@
 // Pane renderer: PaneView (pure data from the controller) + pane-local UI state → terminal lines and hit rectangles.
 // Replaces what Claude Code's host drew for upstream's hooks/register.tsx and rows.tsx (Box/Text/Button/Input).
 import { cutRows, FRAMES, moreRowsText, type RowSpec, type RowsData, type Seg, shimmer } from "../rows";
-import type { BranchRow, Chip, HeaderButton, PaneButton, PaneView, PreviewView, SplitView, TreeView } from "../view";
+import type {
+	BranchRow,
+	Chip,
+	HeaderButton,
+	HeaderCell,
+	PaneButton,
+	PaneView,
+	PreviewView,
+	SplitView,
+	TreeView,
+} from "../view";
 
 /** A clickable rectangle: columns `x0` (inclusive) to `x1` (exclusive) on row `y`. First match wins. */
 export type Hit = { x0: number; x1: number; y: number; target: string };
@@ -413,18 +423,39 @@ export function renderPane(
 		const rd = v.rows;
 		const hasBar = Boolean(rd.bar);
 		const contentW = columns - (hasBar ? 1 : 0);
-		// Column headers: "    Name", then the git and value labels right-aligned over their columns.
+		// Column headers: "    Name", then the git and value labels right-aligned in their boxes over their columns.
+		// Each label (with its sort mark) is a button; the blanks between them are not.
 		if (v.headerRow) {
 			const h = v.headerRow;
-			const st = { fg: h.color, dim: true };
-			const right = [
-				...(h.git ? cellsOf(h.git.label.padStart(h.git.width), st) : []),
-				...(h.metric ? cellsOf(h.metric.label.padStart(h.metric.width), st) : []),
-				...spaces(h.badge),
-			];
-			const rightW = Math.min(width(right), contentW);
-			const left = cellsOf(`    ${h.name}`, st);
-			push([...pad(clip(left, contentW - rightW, "none"), contentW - rightW), ...clip(right, rightW, "start")]);
+			const y = lines.length;
+			const label = (cell: HeaderCell): Cell[] => {
+				const over = hovered(cell.key);
+				return [
+					...cellsOf(
+						cell.label,
+						cell.active ? { fg: h.accent, bold: over } : { fg: h.color, ...btnStyle(true, over) },
+					),
+					...cellsOf(cell.mark, { dim: true }),
+				];
+			};
+			const boxes = [h.git, h.metric].flatMap(b => (b ? [{ cell: b, cells: label(b), width: b.width }] : []));
+			const rightW = boxes.reduce((n, b) => n + b.width, 0) + h.badge;
+			const name = label(h.name);
+			// Upstream indents `Name` over the names (4 columns). A narrow pane gives up indent before anything else,
+			// keeping room for a mark whether or not `Name` has one, so sorting never moves a label.
+			const indent = Math.max(0, Math.min(4, contentW - rightW - h.name.label.length - 2));
+			const leftW = Math.max(0, contentW - rightW);
+			const shownName = clip(name, Math.max(0, leftW - indent), "none");
+			if (shownName.length) hit(indent, indent + width(shownName), y, h.name.key);
+			let x = leftW;
+			const right: Cell[] = [];
+			for (const b of boxes) {
+				const blank = b.width - width(b.cells);
+				hit(x + blank, x + b.width, y, b.cell.key);
+				right.push(...spaces(blank), ...b.cells);
+				x += b.width;
+			}
+			push([...spaces(indent), ...pad(shownName, leftW - indent), ...right, ...spaces(h.badge)]);
 		}
 		rowsTop = lines.length;
 		const kept = cutRows(rd.rows, costOf);
