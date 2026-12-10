@@ -3,7 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Bridge, BridgeEvents } from "../src/bridge";
-import { createExtension, type Deps, NARROW_TEXT, NO_HOST_TEXT, selectionSentence } from "../src/extension";
+import { NARROW_TEXT } from "../src/constants";
+import { createExtension, type Deps, NO_HOST_TEXT, selectionSentence } from "../src/extension";
 import type { OmpMessage, PaneMessage } from "../src/protocol";
 import { loadSettings } from "../src/settings";
 

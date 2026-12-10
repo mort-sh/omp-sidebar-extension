@@ -46,12 +46,13 @@ scripts/host-smoke.ts manual, spends one model turn: real omp in a PTY, one prom
 scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real glue, pane in a logged PTY)
 scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
 scripts/zellij-smoke.ts manual: real Zellij in a PTY (temp config/data/sockets), sidebar `--demo` beside a shell pane, auto-sizing widths per phase; `--during`/`--during-with`: a resize against/along its first fit
-scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, cells drawn as SVG, Nerd Font icons as outlines
+scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, assertions per scene; `--check` fails on stale pictures
+scripts/term-svg.ts   cells to framed SVG, Nerd Font icons as outlines, scene assertions (vendored from the make-readme skill)
 scripts/nerd-glyphs.ts  pure lookup of the committed icon outlines (scripts/nerd-glyphs.json) for the pictures
 scripts/extract-nerd-glyphs.ts `bun run nerd-glyphs`: re-extracts nerd-glyphs.json from the pinned, sha256-checked Symbols Nerd Font
 scripts/opentype.d.ts minimal types for opentype.js (extraction only)
 docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
-docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, search, preview, no-host): never hand-edit
+docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, split, search, preview, no-host): never hand-edit
 test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
 ```
 

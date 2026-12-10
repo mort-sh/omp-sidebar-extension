@@ -4,8 +4,8 @@
 
 - Project: claude-code-filetree (data-goblin/claude-code-filetree)
 - URL: https://github.com/data-goblin/claude-code-filetree
-- Version: 0.2.26, plus behaviour from 0.8.3 (column header row, column grid, folder dates and their `find`/`stat` scan,
-  auto-collapse, split preview, header button order)
+- Version: 0.2.26, plus behaviour from 0.8.3 (column header row and its sort, column grid, folder dates and their
+  `find`/`stat` scan, auto-collapse, split preview, header button order)
 - Used in: `src/paths.ts`, `src/tree.ts`, `src/icons.ts`, `src/shell.ts`, `src/open.ts` and the matching tests are
   ported from this project; `src/controller.ts`, `src/view.ts` and `src/constants.ts` follow its behaviour.
 
@@ -40,8 +40,9 @@ SOFTWARE.
 - Version: v3.5.1, release asset `NerdFontsSymbolsOnly.tar.xz`, file `SymbolsNerdFontMono-Regular.ttf`
   (sha256 `fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749`)
 - Used in: `scripts/nerd-glyphs.json` holds the outlines of the icons `src/` uses, extracted from that font by
-  `scripts/extract-nerd-glyphs.ts`; `scripts/screenshots.ts` draws them as SVG paths in `docs/images/*.svg`. The font
-  itself is not included. The pane prints the codepoints only; the user's terminal font draws them.
+  `scripts/extract-nerd-glyphs.ts`; `scripts/term-svg.ts` draws them as SVG paths in `docs/images/*.svg` for
+  `scripts/screenshots.ts`. The font itself is not included. The pane prints the codepoints only; the user's terminal
+  font draws them.
 
 Nerd Fonts patches icons from several projects into the font. The extracted outlines come from these sets, under their
 own licences. Licences are from Nerd Fonts' [`license-audit.md`](https://github.com/ryanoasis/nerd-fonts/blob/v3.5.1/license-audit.md)

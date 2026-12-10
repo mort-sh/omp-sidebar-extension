@@ -19,8 +19,8 @@ activity over a local socket and relays its answers.
 
 | Piece | What it does |
 |---|---|
-| **The pane** | A file tree with git status, line counts and a date, age or size column. Folders open to the files the agent touches, and those files shimmer. |
-| **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory). |
+| **The pane** | A file tree with git status, line counts, a date, age or size column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
+| **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory, which the tree then follows). |
 | **`/filetree-config [key] [value]`** | Changes a setting; a running pane restarts so the setting applies. |
 | **Selected file** | The file you select in the tree is added to your next prompt as context. |
 
@@ -30,9 +30,10 @@ activity over a local socket and relays its answers.
 
 ## Install
 
-Requires omp 19 or newer, [Bun](https://bun.sh) on `PATH` (the pane is a Bun program), and a terminal that can place a
-split pane: Windows Terminal, tmux or Zellij, or any other terminal through a `launch` command (see
-[Settings](#settings)). The omp terminal must be at least 110 columns wide.
+Requires omp 19, [Bun](https://bun.sh) 1.3.7 or newer on `PATH` (the pane is a Bun program), and a terminal that can
+place a split pane: [Windows Terminal](https://github.com/microsoft/terminal), [tmux](https://github.com/tmux/tmux) or
+[Zellij](https://zellij.dev), or any other terminal through a `launch` command (see [Settings](#settings)). The omp
+terminal must be at least 110 columns wide.
 
 ```bash
 git clone https://github.com/mort-sh/omp-sidebar-extension
@@ -42,7 +43,7 @@ bun run install-extension
 ```
 
 `install-extension` adds this checkout to the `extensions:` list in `~/.omp/agent/config.yml`; `--dry-run` previews the
-change. To try the extension once without installing it:
+change, and a second run changes nothing. To try the extension once without installing it:
 
 ```bash
 omp --extension path/to/omp-sidebar-extension/src/extension.ts
@@ -85,9 +86,10 @@ From top to bottom (symbols as in the `glyphs plain` picture):
 - **Column headers.** `Name`, then `Git` over the line and file counts (once there are any) and `Modified` (or `Size`)
   over the right-hand column. Click one to sort by it (see below). `headers off` hides the row.
 - **Rows.** A caret and icon per folder or file, the name, then on the right, in aligned columns, the line counts
-  (`+14 -3`), the folder's change counts (`?:1 M:2`), the date, age or size, and the git mark (`M`, `?`, `D`, ...).
-  Ignored paths are grey with `⊘`. A folder row rolls up the counts of everything below it. When names would get
-  narrower than 10 columns, the right-hand column and then the counts make room.
+  (`+14 -3`), the folder's change counts (`?:1 M:2`), the date, age or size, and the git mark (`M`, `?`, `D` and the
+  other letters of `git status --short`). Ignored paths are grey with `⊘`. A folder row rolls up the counts of
+  everything below it. When names would get narrower than 10 columns, the right-hand column and then the counts make
+  room.
 - **Footer.** `selected: <file>` on the left. On the right, the latest git or `gh` command the agent ran, such as
   `committed a41be09`, for 45 seconds after it finishes.
 
@@ -114,13 +116,32 @@ and off:
 
 Click a column header, or press `n` (`Name`), `g` (`Git`) or `m` (`Modified` / `Size`), to sort the tree by that
 column. The first click sorts descending, marked `▾`: Z to A, most lines changed, newest or largest first. The second
-click sorts ascending (`▴`), and the third returns to name order. Folders stay above files, and every open folder is
-sorted the same way, search results included. `Git` counts the lines added and removed, then the kind of change
-(deleted, modified, renamed, added, untracked). A folder sorts by its newest file or its total size; until those
-values arrive, its level keeps name order. The cursor stays on its file. A new root, or a pane restart, clears the
-sort.
+click sorts ascending (`▴`), and the third returns to name order.
 
-<p align="center"><img src="docs/images/sort.svg" width="50%" alt="The pane sorted by Modified, newest first: the header reads Modified ▾, src leads with its routes folder (users.ts 8m, health.ts 2d), then server.ts (now), config.ts (40m) and cli.ts (1d); test, then node_modules; package.json (5h) before README.md (3d)"></p>
+`Git` counts the lines added and removed, then the kind of change (deleted, modified, renamed, added, untracked). A
+folder sorts by its newest file or its total size; until those values arrive, its level keeps name order.
+
+Folders stay above files, and every open folder is sorted the same way, search results included. The cursor stays on
+its file. A new root, or a pane restart, clears the sort.
+
+The pictures show the tree sorted newest first, and the split preview of the file under the cursor:
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/sort.svg" alt="The pane sorted by Modified, newest first: the header reads Modified ▾, src leads with its routes folder (users.ts 8m, health.ts 2d), then server.ts (now), config.ts (40m) and cli.ts (1d); test, then node_modules; package.json (5h) before README.md (3d)"></td>
+<td width="50%"><img src="docs/images/split.svg" alt="The split preview under the tree: users.ts under the cursor, and below a rule src/routes/users.ts with 1–4/15 beside it and lines 1 to 4 of the file, numbered"></td>
+</tr>
+<tr>
+<td align="center">click <code>Modified</code> (or <code>m</code>)</td>
+<td align="center"><code>p</code> on <code>users.ts</code></td>
+</tr>
+</table>
+
+`p` (or `⊡`) shows the file under the cursor in a split under the tree (or under the header, with `split top`): its
+lines numbered, `a–b/N` beside the name, and `partial` when the file was too long to read whole. While it shows, `f`
+and `b` (or PgUp and PgDn) page it and the wheel over it scrolls it. It hides on a folder, when the pane is too short
+for it, and on `p` again. The agent's `write`, `edit` and `ast_edit` calls on the file reload it; a change made any
+other way (a bash command, your editor) shows once the cursor moves to another file and back.
 
 Search narrows the tree to paths that contain what you type, and a file opens in the pane's own preview:
 
@@ -135,9 +156,14 @@ Search narrows the tree to paths that contain what you type, and a file opens in
 </tr>
 </table>
 
-In the search box, Enter jumps to the first match, opens the folders of the first ten matches, clears the query and
-gives the focus back to the tree. Esc leaves the box and keeps the query, and the box's `×` (shown while there is a
-query) clears it. Folders that hold a match open automatically.
+Search ignores case and opens the folders of the first 60 matches. In a git repository it searches the files git lists
+(tracked, and untracked ones that are not ignored); elsewhere it searches six folder levels deep (three at the root of a
+disk) and skips `.git`, `node_modules`, `target`, `.venv`, `__pycache__`, `dist` and `.next`, plus `Library`, `AppData`
+and `.Trash` when the tree's root is your home folder or a disk root.
+
+Both previews read at most 90,000 characters of a file and cut lines longer than 2,000 characters with `…`; past that
+the full preview says `first <n> lines of <m> characters`. A file over 4,000,000 bytes shows
+`<size>, too large to preview`, and a binary file `binary file, <size>`.
 
 | Input | Effect |
 |---|---|
@@ -158,15 +184,11 @@ query) clears it. Folders that hold a match open automatically.
 | Right-click | Copy the relative path (absolute with Shift). |
 | Wheel, scrollbar drag | Scroll; the wheel over the split preview scrolls the preview. |
 | Header buttons | Act as described above; a column header sorts by its column. |
-
-In the preview, `j` and `k` scroll a line, `f` and `b` a page, `h` goes back to the tree and `e` edits the file (see
-`edit` under [Settings](#settings)).
-
-`p` (or `⊡`) shows the file under the cursor in a split under the tree (or under the header, with `split top`): its
-lines numbered, `a–b/N` beside the name, and `partial` when the file was too long to read whole. While it shows, `f`
-and `b` (or PgUp and PgDn) page it and the wheel over it scrolls it. It hides on a folder, when the pane is too short
-for it, and on `p` again. The agent's `write`, `edit` and `ast_edit` calls on the file reload it; a change made any
-other way (a bash command, your editor) shows once the cursor moves to another file and back.
+| In the search box: Enter | Jump to the first match, open the folders of the first ten matches, clear the query and give the focus back to the tree. |
+| In the search box: Esc, Tab or Down | Give the focus back to the tree and keep the query. Ctrl+U or the box's `×` clears it. |
+| In the preview: `j` `k` or arrow keys | Scroll a line; `f` `b` or PgUp PgDn scroll a page, Home and End go to the start and end. |
+| In the preview: `h` or `← files` | Go back to the tree. |
+| In the preview: `e` | Edit the file (see `edit` under [Settings](#settings)); the `↗` button opens it in the default app. |
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -176,9 +198,10 @@ other way (a bash command, your editor) shows once the cursor moves to another f
 
 | Command | Effect |
 |---|---|
-| `/filetree [path]` | Opens the pane with focus, or focuses it, and shows the tree for `path`. Default: the session's working directory. |
+| `/filetree [path]` | Opens the pane with focus, or focuses it, shows the tree for `path` and replies `File tree on <path>.`. Without `path` it shows the session's working directory and follows it (`File tree on <path> (follows the cwd).`). |
 | `/filetree-config` | Asks for a key, then a value. |
-| `/filetree-config <key> <value>` | Sets the value directly. A running pane restarts so the option applies. |
+| `/filetree-config <key>` | Asks for the value of `key`. |
+| `/filetree-config <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so the option applies. |
 
 Keys and enumerated values complete with Tab. Settings are saved in `sidebar-extension.json` in omp's agent directory.
 
@@ -209,16 +232,19 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
-| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Zellij resizes in steps of 5% of the window, so there the pane grows by whole steps until the tree fits (never past `size`, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
+| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Zellij resizes in steps of 5% of the tab's pane area, so there the pane grows by whole steps until the tree fits (never past `size`, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
 | `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
 the pane's argv words and `{cwd}` to the session's working directory; without `{command}` the pane words are appended.
-For example, in WezTerm:
+For example, in [WezTerm](https://wezterm.org):
 
 ```text
 /filetree-config launch wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}
 ```
+
+`/filetree-config launch ""` (or `''`, or an empty answer when `/filetree-config launch` asks) sets `launch` back to
+`""`; the same works for `open` and `edit`.
 
 On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
 omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher. In Zellij that
@@ -226,18 +252,15 @@ launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.
 starts (and the reopen after `/filetree-config`) fails with omp's message that `--no-focus` needs 0.45.0, while
 `/filetree`, which focuses the pane, opens it, and it auto-sizes there.
 
-A resize you make while the pane is in the middle of its own resize (about a quarter of a second on Zellij 0.46, up to
-a second on 0.44, about 30 ms in tmux) is undone once if it goes the same way as the pane's: the pane sees that someone
-else moved it and stops its steps, but while one of its own steps may still be landing it cannot know the final width,
-so it saves nothing and fits again from where it lands. One against its resize is yours: it is kept, and auto-sizing
-stops. A resize while the pane is idle always sticks and stops auto-sizing. In Zellij the pane estimates where a step
-lands from the width it sees, which can be half a column off Zellij's own. It does not ask for a grow whose estimate
-passes `size`, even where Zellij would have landed within it, and a pane wider than `size` (as Zellij opens it) can land
-a step under the tree's width and grow back one
-step. With Zellij inside tmux, or tmux inside Zellij, the pane resizes the inner pane, the one exactly as wide as its
-terminal. A Zellij pane alone in its tab without a pane frame is as wide as the tmux pane around it, and then that tmux
-pane is resized instead. Only a pane you start yourself (`bun src/pane/main.ts --demo`) can be alone there: the glue
-opens it beside omp.
+In tmux and Zellij alike, a resize you make while the pane is in the middle of its own resize (in Zellij a six-step fit
+takes about 0.25 seconds on 0.46.1 and 0.5 to 0.8 seconds on 0.44.0) is undone once if it goes the same way as the
+pane's. The pane sees that someone else moved it and stops its steps, but while one of its own steps may still be
+landing it cannot know the final width, so it saves nothing and fits again from where it lands. A resize against the
+pane's own is kept, and auto-sizing stops; so does a resize while the pane is idle.
+
+In Zellij the pane estimates where a step lands from the width it sees, and does not ask for a grow whose estimate
+passes `size`, even where Zellij would have landed within it. With Zellij inside tmux, or tmux inside Zellij, the pane
+resizes the inner pane, the one exactly as wide as its terminal.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -250,8 +273,8 @@ is a second program in a terminal pane. It needs a terminal that can split, or a
 
 **The pane width is the terminal's, and in tmux and Zellij the pane sizes itself.** The terminal, not omp, owns the
 layout, so the width is stored as `size`, a fraction of the window. With `autosize` on (tmux, or Zellij 0.44.0 and
-newer), the pane fits itself to the tree up to `size` until you resize it by hand. It never takes the focus to do it.
-Upstream has no auto-sizing: Claude Code keeps the width you drag.
+newer), the pane fits itself to the tree up to `size` until you resize it by hand, without taking the focus. Upstream
+has no auto-sizing: Claude Code keeps the width you drag. `/filetree-config autosize off` keeps the width you set.
 
 **Resize, close and focus belong to the terminal.** You drag the divider, close the pane with `X` or the terminal's own
 shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a closed pane.
@@ -284,7 +307,7 @@ find). Subagent activity is forwarded into the same tree. A denied or failed cal
 `tool_execution_end`.
 
 **Settings are omp's.** They live in `sidebar-extension.json` and are changed with `/filetree-config`, which adds the
-`size` and `launch` keys.
+`size`, `autosize` and `launch` keys.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -293,15 +316,17 @@ find). Subagent activity is forwarded into the same tree. A denied or failed cal
 ## Development
 
 ```bash
-bun run verify                   # tsc --noEmit, biome check, bun test
-bun run fix                      # biome check --write
-bun run screenshots              # regenerate docs/images/*.svg
-bun run nerd-glyphs              # re-extract icon outlines after changing a Nerd Font icon in src/
-bun src/pane/main.ts --demo .    # try the pane on a directory
+bun run verify                       # tsc --noEmit, biome check, bun test
+bun run fix                          # biome check --write
+bun run screenshots                  # regenerate docs/images/*.svg
+bun scripts/screenshots.ts --check   # fail when a picture differs from what the pane draws now
+bun run nerd-glyphs                  # re-extract icon outlines after changing a Nerd Font icon in src/
+bun src/pane/main.ts --demo .        # try the pane on a directory
 ```
 
-Manual checks that run the real pieces. `wt-smoke` and `wt-omp-smoke` open real Windows Terminal panes, and
-`host-smoke` spends a model turn:
+Manual checks that run the real pieces. `wt-smoke` and `wt-omp-smoke` open real Windows Terminal panes, `host-smoke`
+spends a model turn, and `zellij-smoke` needs Zellij 0.44.0 or newer (macOS only; its session and temp dir are removed
+at the end):
 
 ```bash
 bun scripts/pane-smoke.ts        # the pane in a PTY at 48x30 through @xterm/headless
@@ -310,6 +335,7 @@ bun scripts/omp-smoke.ts         # the installed omp with this extension
 bun scripts/wt-smoke.ts          # opens a real pane in Windows Terminal for a few seconds
 bun scripts/host-smoke.ts        # real omp, one prompt: spends one model turn
 bun scripts/wt-omp-smoke.ts      # real omp and a real Windows Terminal pane
+bun scripts/zellij-smoke.ts      # real Zellij in a PTY: the pane's auto-sized widths beside a shell pane
 ```
 
 ```text
@@ -323,19 +349,26 @@ src/
   controller.ts     all tree state and behaviour, independent of the terminal
   view.ts           what the pane shows, as plain data
   tree.ts, shell.ts git and tree parsing, bash command classifier
-  pane/             the Bun program: input, rendering, the real host, main.ts
-scripts/            installer, smoke checks, screenshot generator
+  host.ts           the host contract the controller runs on, and the pane's options
+  constants.ts      timeouts, limits and colours
+  icons.ts, rows.ts icons and git colours, row types
+  open.ts, paths.ts open and edit commands, path helpers
+  pane/             the Bun program: input, rendering, the real host, the auto-sizing fit, main.ts
+scripts/            installer, smoke checks, screenshot generator and its SVG writer (term-svg.ts)
 test/               bun:test suites; world.ts is a fake host on a manual clock
 docs/               omp19-findings.md and the generated pictures in images/
 ```
 
 The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
-terminal with a fake host and a manual clock, and converts the terminal's cells to SVG. The script itself draws only the
-window frame, the omp stand-in on the left of the hero, the `/filetree` prompt line and the `Warning:` prefix and colour
-of the extension's own no-host message. Two runs give identical files. Nerd Font icons are drawn as vector outlines
-taken from the pinned Symbols Nerd Font Mono (v3.5.1, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed
-as `scripts/nerd-glyphs.json`, so they look right on GitHub and in viewers without the font; a test fails when `src/`
-uses an icon that file lacks, and `bun run nerd-glyphs` re-extracts it (it downloads the font and checks its sha256).
+terminal with a fake host and a manual clock, and converts the terminal's cells to SVG with `scripts/term-svg.ts`. The
+script itself draws only the window frame, the omp stand-in on the left of the hero and the one-column divider between
+it and the pane, the `/filetree` prompt line and the `Warning:` prefix and colour of the extension's own no-host
+message. Two runs give identical files, and `bun scripts/screenshots.ts --check` (run by `bun test`) fails when a
+picture differs from what the pane draws now.
+Nerd Font icons are drawn as vector outlines taken from the pinned Symbols Nerd Font Mono (v3.5.1, see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed as `scripts/nerd-glyphs.json`, so they look right on
+GitHub and in viewers without the font; a test fails when `src/` uses an icon that file lacks, and `bun run nerd-glyphs`
+re-extracts it (it downloads the font and checks its sha256).
 
 Contributor and agent guidelines, including the full source map, are in [AGENTS.md](AGENTS.md); the verified omp 19
 facts behind the design, and what is still unverified, are in [docs/omp19-findings.md](docs/omp19-findings.md).
@@ -346,9 +379,10 @@ facts behind the design, and what is still unverified, are in [docs/omp19-findin
 
 ## Attribution
 
-Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, MIT
-licensed, Copyright (c) 2026 Kurt Buhler; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is
-licensed under [MIT](LICENSE).
+Ported from [data-goblin/claude-code-filetree](https://github.com/data-goblin/claude-code-filetree) v0.2.26, with the
+column header row and its sort, folder dates, auto-collapse and the split preview of v0.8.3; MIT licensed, Copyright
+(c) 2026 Kurt Buhler; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). This extension is licensed under
+[MIT](LICENSE).
 
 <p align="center">
   <a href="https://github.com/mort-sh"><img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Set/0.25x/mort-divider-horizontal-thin@0.25x.png" alt="m0rt.sh" width="150"></a>

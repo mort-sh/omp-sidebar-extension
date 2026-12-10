@@ -83,6 +83,25 @@ test("setSetting validates keys and values", () => {
 	expect(ok.ok && ok.settings.open).toBe("editor");
 });
 
+test("a value of \"\" or '' clears open, edit and launch, and the cleared value is saved empty", async () => {
+	const file = await tmp();
+	let s = { ...DEFAULT_SETTINGS, open: "code {path}", edit: "vim {path}", launch: "wezterm -- {command}" };
+	for (const [key, raw] of [
+		["launch", '""'],
+		["open", "''"],
+		["edit", '""'],
+	] as const) {
+		const r = setSetting(s, key, raw);
+		if (!r.ok) throw new Error(r.error);
+		s = r.settings;
+	}
+	await saveSettings(s, file);
+	const saved = await loadSettings(file);
+	expect([saved.launch, saved.open, saved.edit]).toEqual(["", "", ""]);
+	const quoted = setSetting(DEFAULT_SETTINGS, "open", '"my editor" {path}');
+	expect(quoted.ok && quoted.settings.open).toBe('"my editor" {path}');
+});
+
 test("pane options carry the host's nerd hint", () => {
 	expect(toOptions(DEFAULT_SETTINGS, true).nerdHint).toBe(true);
 	expect("size" in toOptions(DEFAULT_SETTINGS, false)).toBe(false);

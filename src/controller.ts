@@ -11,6 +11,7 @@ import {
 	FONT_SCRIPT,
 	HOME_PRUNE,
 	MIN_COLUMNS,
+	NARROW_TEXT,
 	NEWEST_SH,
 	NO_REPO_DEPTH,
 	PREVIEW_CHARS,
@@ -1812,8 +1813,7 @@ export class FileTreeController {
 	 * fullscreen layout, which this host does not have).
 	 */
 	async command(args: string, columns: number): Promise<string> {
-		if (columns < MIN_COLUMNS)
-			return "filetree shows in the sidebar, which needs a terminal at least 110 columns wide. Widen it, then run /filetree.";
+		if (columns < MIN_COLUMNS) return NARROW_TEXT;
 		this.noDock = false;
 		const arg = (args ?? "").trim();
 		const cwd = this.cwdOf();
