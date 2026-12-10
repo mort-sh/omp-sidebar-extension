@@ -98,8 +98,8 @@ export class PaneApp {
 	private sizer: PaneSizer | null = null;
 	/** Auto-sizing is on for this pane: the `size` limit from `hello`. Null when off, stopped or impossible. */
 	private fit: { size: number } | null = null;
-	/** Auto-sizing asked for (`hello`) whose start found no window: tried once more on the next settle (`startFit`). */
-	private unstarted: { size: number } | null = null;
+	/** Auto-sizing (`hello`) whose start found no window: tried once more on a settle before `until` (`startFit`). */
+	private unstarted: { size: number; until: number } | null = null;
 	private windowColumns = 0;
 	/** Columns one resize request moves the pane by: 1 in tmux, 5% of the window in Zellij. */
 	private step = 1;
@@ -413,8 +413,9 @@ export class PaneApp {
 	 *   cannot be told from the pane's own steps. The pane fits again from where it is (in the new window, if any).
 	 * - Within a second of a request that ended without a landing after it may have moved the pane (a timed-out step, a
 	 *   failed read-back; fitting stopped quietly then, `ownMove`): that move, not the user's.
-	 * - Auto-sizing whose start found no window (`unstarted`): this may be the resize that start caught, so the start is
-	 *   tried once more with this settle's window read, and when it starts the settle is not the user's.
+	 * - Auto-sizing whose start found no window (`unstarted`), settling within a second of that start: this may be the
+	 *   resize that start caught, so the start is tried once more with this settle's window read, and when it starts the
+	 *   settle is not the user's. A later settle drops `unstarted` and is judged by the rules below.
 	 * - While fitting, a new window width refits and forgets any clamp (the pane's own width follows the window).
 	 * - While fitting, a settle within a second of a request the sizer did not read back that lands strictly between the
 	 *   width at request time (`from`) and the asked width is tmux falling short (a clamp): remembered, so that way is
@@ -485,7 +486,9 @@ export class PaneApp {
 		const window = await this.readWindow();
 		const unstarted = this.unstarted;
 		this.unstarted = null;
-		if (unstarted && window !== null) return this.beginFit(unstarted.size, window);
+		if (unstarted && window !== null && this.host.now() <= unstarted.until) {
+			return this.beginFit(unstarted.size, window);
+		}
 		if (this.fit) {
 			if (window !== null && window.columns !== this.windowColumns) {
 				this.useWindow(window);
@@ -553,13 +556,15 @@ export class PaneApp {
 	/**
 	 * Start auto-sizing from a window read. A multiplexer reports a resize before the program in the pane has seen it, so
 	 * a read that finds no pane as wide as the terminal may have caught the pane being resized as it starts: the start is
-	 * tried once more with the read that the next settle of a new width makes anyway (`judge`), and that settle is not
-	 * the user's. Likewise a resize still settling when fitting starts at the width it brought is not the user's.
+	 * tried once more with the read that the next settle of a new width makes anyway (`judge`) when that settle comes
+	 * within a second of the start, and then that settle is not the user's. A later one is judged as any other. Likewise
+	 * a resize still settling when fitting starts at the width it brought is not the user's.
 	 */
 	private async startFit(size: number): Promise<void> {
+		const until = this.host.now() + 1_000;
 		const window = await this.readWindow();
 		if (this.closed) return;
-		if (window === null) this.unstarted = { size };
+		if (window === null) this.unstarted = { size, until };
 		else this.beginFit(size, window);
 	}
 

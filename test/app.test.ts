@@ -589,6 +589,18 @@ describe("auto-sizing (tmux)", () => {
 		expect(b.term.columns).toBe(30);
 		expect(widths(b)).toEqual([]);
 	});
+
+	test("a resize by hand long after a start that found no window is the user's: reported once, no fit starts", async () => {
+		const b = await boot(deep(), { columns: 80, autosize: { size: 0.3, window: 200, pane: 40 } });
+		const sizer = b.sizer as FakeSizer;
+		await b.clock.advance(2_000);
+		sizer.opts.pane = undefined;
+		b.term.resize(50, 30);
+		await b.clock.advance(3_000);
+		expect(sizer.resizes).toEqual([]);
+		expect(widths(b)).toEqual([50]);
+		expect(b.term.columns).toBe(50);
+	});
 });
 
 describe("auto-sizing (Zellij)", () => {
