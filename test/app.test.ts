@@ -577,16 +577,18 @@ describe("auto-sizing (Zellij)", () => {
 		expect(z.requests).toEqual([31]);
 		expect(z.steps).toBe(6);
 		expect(b.term.columns).toBe(32);
+		// The tree wants more than the cap (47): two steps would show 48, so one is asked; it lands on 39, under its
+		// estimate, and from there one more step to 47 still fits.
+		await clickRow(b, "sub");
+		await b.clock.advance(1_500);
+		expect(z.requests).toEqual([31, 40, 47]);
+		expect(b.term.columns).toBe(47);
 		await clickRow(b, "sub");
 		await b.clock.advance(600);
-		expect(z.requests).toEqual([31, 40]);
-		expect(b.term.columns).toBe(39);
-		await clickRow(b, "sub");
-		await b.clock.advance(600);
-		expect(z.requests).toEqual([31, 40, 31]);
+		expect(z.requests).toEqual([31, 40, 47, 31]);
 		expect(b.term.columns).toBe(32);
 		await b.clock.advance(5_000);
-		expect(z.steps).toBe(8);
+		expect(z.steps).toBe(10);
 		expect(widths(b)).toEqual([]);
 	});
 
@@ -616,8 +618,8 @@ describe("auto-sizing (Zellij)", () => {
 		await b.clock.advance(1_000);
 		expect(b.zellij?.requests).toEqual([31]);
 		await b.clock.advance(3_000);
-		expect(b.zellij?.requests).toEqual([31, 40]);
-		expect(b.term.columns).toBe(39);
+		expect(b.zellij?.requests).toEqual([31, 40, 47]);
+		expect(b.term.columns).toBe(47);
 		expect(widths(b)).toEqual([]);
 	});
 
@@ -657,6 +659,35 @@ describe("auto-sizing (Zellij)", () => {
 		await b.clock.advance(2_000);
 		expect(z.requests).toEqual([31]);
 		expect(b.term.columns).toBe(40);
+	});
+
+	test("a grow cut short by the cap that lands under its estimate takes the step that still fits, then stays", async () => {
+		// A 202-column tab, at most 91 wide (size 0.45), the pane at 31 and a tree that wants 93: six steps would show 92,
+		// so five are asked (82), and Zellij, 0.42 under what it shows, lands them on 81. One more step shows 91.
+		const wide = `${"n".repeat(76)}.txt`;
+		const b = await boot(
+			small({
+				dirs: {
+					[root]: [
+						[wide, "file"],
+						["a.txt", "file"],
+					],
+				},
+			}),
+			{
+				columns: 31,
+				autosize: { size: 0.45, window: 202, zellij: { skew: -0.42 } },
+			},
+		);
+		await b.clock.advance(3_000);
+		expect(b.zellij?.requests).toEqual([82, 91]);
+		expect(b.term.columns).toBe(91);
+		for (let i = 0; i < 4; i++) {
+			await b.app.ctl?.pressHeader("size");
+			await b.clock.advance(1_000);
+		}
+		expect(b.zellij?.requests).toEqual([82, 91]);
+		expect(widths(b)).toEqual([]);
 	});
 
 	test("a request that moves nothing (the neighbour at its minimum) is not repeated until the window changes", async () => {

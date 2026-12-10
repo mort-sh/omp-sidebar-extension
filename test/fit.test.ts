@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { FIT_MIN_COLUMNS, FIT_SHRINK_COLUMNS } from "../src/constants";
-import { type Fitted, fitGoal, fittedAfter } from "../src/pane/fit";
+import { type Fitted, fitGoal, fittedAfter, fittedLanding } from "../src/pane/fit";
 
-// Tab widths with whole (6, 8, 10) and fractional (7.85) Zellij steps.
-const WINDOWS = [120, 157, 160, 200];
-const SIZES = [0.25, 0.3];
+// Tab widths from 80 to 240 columns: Zellij steps of 4 to 12 columns, whole (4, 6, 8, 10) and fractional.
+const WINDOWS = [80, 99, 120, 141, 157, 160, 171, 199, 202, 223, 240];
+const SIZES = [0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5];
+/** Most requests one want change takes: its decision, and the steps still under the cap from where that landed. */
+const MOST_REQUESTS = 2;
 
 const bounds = (window: number, size: number) => {
 	const high = Math.max(1, Math.round(window * size));
@@ -18,6 +20,15 @@ const bounds = (window: number, size: number) => {
 class Pane {
 	fitted: Fitted | null = null;
 	requests = 0;
+	/** The widest landing of a request so far. */
+	highest = 0;
+	/**
+	 * Want changes whose requests went one way, then back: from more than a column past the cap (`pastCap`; a shrink
+	 * that no estimated landing between the target and the cap brings under it lands under the target, then grows a
+	 * step), or from anywhere else (`turns`).
+	 */
+	pastCap = 0;
+	turns = 0;
 	constructor(
 		readonly window: number,
 		public exact: number,
@@ -29,36 +40,55 @@ class Pane {
 	get columns(): number {
 		return Math.round(this.exact);
 	}
-	/** One fit for `want`: decide (a decision to stay is recorded too), step from the width it sees, read back. */
-	fit(want: number): void {
+	/**
+	 * One want change, to the end: decide (a decision to stay is recorded too); a request steps from the width the pane
+	 * sees and the landing is read back and recorded; one that records nothing is decided again once it settled.
+	 * Returns the requests it took.
+	 */
+	fit(want: number): number {
 		const { low, high } = bounds(this.window, this.size);
-		const { target, goal } = fitGoal({
-			columns: this.columns,
-			want,
-			step: this.step,
-			low,
-			high,
-			fitted: this.fitted,
-		});
-		if (goal !== this.columns) {
+		const past = this.columns > high + 1;
+		let way = 0;
+		for (let sent = 0; ; ) {
+			const columns = this.columns;
+			const { target, goal } = fitGoal({ columns, want, step: this.step, low, high, fitted: this.fitted });
+			if (goal === columns) {
+				this.fitted = fittedAfter(this.fitted, target, columns);
+				return sent;
+			}
+			if (++sent > 20) throw new Error(`${this.window}/${this.size} want ${want}: no end`);
+			if (way === -Math.sign(goal - columns)) {
+				if (past) this.pastCap++;
+				else this.turns++;
+			}
+			way = Math.sign(goal - columns);
 			this.requests++;
-			this.exact += Math.round((goal - this.columns) / this.step) * this.step;
+			this.exact += Math.round((goal - columns) / this.step) * this.step;
+			this.highest = Math.max(this.highest, this.columns);
+			this.fitted = fittedLanding(this.fitted, target, this.columns);
+			if (this.fitted) return sent;
 		}
-		this.fitted = fittedAfter(this.fitted, target, this.columns);
 	}
 }
 
-/** Starting widths: half the tab (where Zellij opens the pane), off by fractions, and around the minimum. */
+/**
+ * Zellij's unrounded starting widths: half the tab (where Zellij opens the pane) and around the minimum, whole and off
+ * by fractions either way (30.58 is the 31 of a pane that Zellij keeps 0.42 under what it shows).
+ */
 const starts = (window: number) => [
 	window / 2,
 	window / 2 + 0.3,
 	window / 2 - 0.45,
 	window / 2 + 0.49,
+	window / 2 - 0.21,
 	41.3,
 	33.6,
-	24.6,
-	27.2,
+	31,
+	30.58,
 	29.51,
+	27.2,
+	24.6,
+	22.4,
 ];
 
 const cases = function* () {
@@ -67,6 +97,15 @@ const cases = function* () {
 			const { low, high } = bounds(window, size);
 			for (const exact of starts(window)) yield { window, size, exact, low, high };
 		}
+};
+
+/** The same pseudo-random wants from 10 to `high + 8` on every run (MINSTD). */
+const walk = (n: number, high: number, seed: number) => {
+	let s = seed;
+	return Array.from({ length: n }, () => {
+		s = (s * 48_271) % 2_147_483_647;
+		return 10 + (s % (high - 1));
+	});
 };
 
 describe("fitting in Zellij's steps", () => {
@@ -108,28 +147,30 @@ describe("fitting in Zellij's steps", () => {
 		expect(bad).toEqual([]);
 	});
 
-	test("P3: the pane lands at least on what the tree wants when Zellij can land there within the cap", () => {
+	test("P3: a grow ends on what the tree wants (Zellij's rounding may take a column) or where one more step passes the cap", () => {
 		const bad: string[] = [];
-		for (const window of WINDOWS)
-			for (const size of SIZES) {
-				const { low, high } = bounds(window, size);
-				const step = window * 0.05;
-				for (let columns = 5; columns < high; columns++)
-					for (let want = columns + 1; want <= high + 8; want++) {
-						const target = Math.max(low, Math.min(high, want));
-						// P4's case: a tree that fits the minimum and a pane less than half a step under it.
-						if (target <= columns || (want <= low && low - columns < step / 2)) continue;
-						const p = new Pane(window, columns, size);
-						p.fit(want);
-						const landable: number[] = [];
-						for (let n = -40; n <= 40; n++) landable.push(Math.round(columns + n * step));
-						const room = landable.some(x => x >= target && x <= high);
-						const best = Math.max(...landable.filter(x => x <= high));
-						if (room ? p.columns < target : p.columns !== best)
-							bad.push(`${window}/${size} ${columns} want ${want}: landed ${p.columns}`);
-					}
-			}
+		for (const { window, size, exact, low, high } of cases()) {
+			const step = window * 0.05;
+			// From the start, and after a first fit to the minimum or to the middle of the range (a grow after a grow).
+			for (const first of [null, low, Math.round((low + high) / 2)])
+				for (let want = 10; want <= high + 8; want++) {
+					const p = new Pane(window, exact, size);
+					if (first !== null) p.fit(first);
+					const from = p.columns;
+					const target = Math.max(low, Math.min(high, want));
+					// P4's case: a tree that fits the minimum and a pane less than half a step under it.
+					if (target <= from || (want <= low && low - from < step / 2)) continue;
+					p.fit(want);
+					if (p.columns < target - 1 && Math.round(p.columns + step) <= high)
+						bad.push(`${window}/${size} from ${exact} (${from}) want ${want}: ended ${p.columns}`);
+				}
+		}
 		expect(bad).toEqual([]);
+		// The reviewer's case: a 202-column tab at most 91 wide, from 31 (30.58 in Zellij) for 93: five steps land on
+		// 81 (82 estimated), and the sixth, to 91, still fits.
+		const p = new Pane(202, 30.58, 0.45);
+		p.fit(93);
+		expect([p.requests, p.columns]).toEqual([2, 91]);
 	});
 
 	test("P3: a shrink never lands under what the tree wants", () => {
@@ -145,6 +186,28 @@ describe("fitting in Zellij's steps", () => {
 					bad.push(`${window}/${size} ${before} want ${want}: ${p.columns}`);
 			}
 		expect(bad).toEqual([]);
+	});
+
+	test("any want changes: each ends within MOST_REQUESTS requests one way, never past the cap + 1, then sends nothing", () => {
+		const bad: string[] = [];
+		let most = 0;
+		for (const { window, size, exact, high } of cases())
+			for (const seed of [7, 99, 2_024]) {
+				const p = new Pane(window, exact, size);
+				const wants = walk(40, high, seed);
+				for (const want of wants) {
+					const sent = p.fit(want);
+					most = Math.max(most, sent);
+					if (sent > MOST_REQUESTS) bad.push(`${window}/${size} from ${exact} want ${want}: ${sent} requests`);
+				}
+				const at = `${window}/${size} from ${exact} (seed ${seed})`;
+				if (p.turns) bad.push(`${at}: turned back ${p.turns} times within a want change`);
+				if (p.highest > high + 1) bad.push(`${at}: landed on ${p.highest}`);
+				const last = wants.at(-1) ?? 0;
+				if (p.fit(last) || p.fit(last)) bad.push(`${at}: want ${last} again sent more`);
+			}
+		expect(bad).toEqual([]);
+		expect(most).toBe(MOST_REQUESTS);
 	});
 
 	test("P4: a pane less than half a step under the minimum stays put when the tree wants no more", () => {

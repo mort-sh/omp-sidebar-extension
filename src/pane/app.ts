@@ -5,7 +5,7 @@ import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
 import type { OmpMessage, PaneMessage } from "../protocol";
 import { TICK_MS } from "../rows";
 import { view as makeView, type PaneView } from "../view";
-import { type Fitted, fitGoal, fittedAfter } from "./fit";
+import { type Fitted, fitGoal, fittedAfter, fittedLanding } from "./fit";
 import { type InputEvent, InputParser, type KeyEvent, type MouseEvent } from "./input";
 import { type HostHooks, NodeHost, type PaneHost, type PaneSizer, type PaneWindow, paneSizers } from "./node-host";
 import { defaultUi, detectColor, type Frame, hasShimmer, type PaneUi, renderPane } from "./render";
@@ -109,7 +109,8 @@ export class PaneApp {
 	 * The pane's own resize request until its resize settles: where it lands (asked, or once known the width the sizer
 	 * read back, `readBack`), the width when asked, and when; while the sizer carries it out, the last width seen, how far
 	 * its steps so far reach (`onStep`), and whether a move by someone else stopped it (also through `abort`): a move
-	 * against it (`withdrawn`) or further its own way than its steps reach (`overrun`).
+	 * against it (`withdrawn`) or further its own way than its steps reach (`overrun`). `again`: it landed well under its
+	 * target, so the pane decides again from there once the landing settles (`fittedLanding`).
 	 */
 	private pending: {
 		columns: number;
@@ -120,6 +121,7 @@ export class PaneApp {
 		reach: number;
 		withdrawn: boolean;
 		overrun: boolean;
+		again: boolean;
 		abort: AbortController;
 	} | null = null;
 	/** The sizer is still carrying out the pending request (Zellij steps, then reads the landing back). */
@@ -456,7 +458,7 @@ export class PaneApp {
 		if (asked && !asked.withdrawn && !asked.overrun && asked.columns === columns) {
 			if (this.clamped?.got !== columns) this.clamped = null;
 			// One window read per own resize: a window change landing in the same settle must still refit.
-			if (this.fit) await this.refitOnWindowChange();
+			if (this.fit) await this.refitOnWindowChange(asked.again);
 			return;
 		}
 		if (asked?.overrun) {
@@ -599,6 +601,7 @@ export class PaneApp {
 			reach: columns,
 			withdrawn: false,
 			overrun: false,
+			again: false,
 			abort: new AbortController(),
 		};
 		this.pending = pending;
@@ -614,12 +617,16 @@ export class PaneApp {
 				if (landed === null) return this.stopFit();
 				pending.columns = landed.columns;
 				pending.readBack = landed.readBack;
-				this.fitted = fittedAfter(this.fitted, target, landed.columns);
 				if (landed.columns === columns) {
 					// Nothing moved, so no resize will settle: the pane is at a limit that way.
+					this.fitted = fittedAfter(this.fitted, target, columns);
 					this.pending = null;
 					this.clamped = { asked: goal, got: columns };
-				} else if (
+					return;
+				}
+				this.fitted = fittedLanding(this.fitted, target, landed.columns);
+				pending.again = this.fitted === null;
+				if (
 					Math.abs(goal - landed.columns) >= this.step / 2 &&
 					Math.sign(goal - landed.columns) === Math.sign(goal - columns)
 				)
