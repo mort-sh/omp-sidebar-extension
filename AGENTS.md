@@ -28,7 +28,7 @@ src/view.ts           view(controller, size) -> PaneView: pure data of what the 
 src/protocol.ts       JSON-lines IPC between the omp glue and the pane (message unions, encode, LineDecoder)
 src/pane/input.ts     terminal input parser (keys, paste, SGR mouse, focus)
 src/pane/render.ts    PaneView -> terminal lines + hit rectangles (colour modes, wide chars, scrollbar)
-src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch) and the tmux PaneSizer
+src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch), the tmux and Zellij PaneSizers, pure Zellij argv/JSON helpers
 src/pane/app.ts       pane program logic over injectable Terminal/Transport/PaneSizer (input, painting, resize, auto-sizing)
 src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t]` or `--demo [dir]`
 src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /filetree-config
@@ -44,6 +44,7 @@ scripts/wt-smoke.ts   manual: opens the real pane in Windows Terminal through wt
 scripts/host-smoke.ts manual, spends one model turn: real omp in a PTY, one prompt (read + git branch), pane grid + read colours + git footer
 scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real glue, pane in a logged PTY)
 scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
+scripts/zellij-smoke.ts manual: real Zellij in a PTY (temp config/data/sockets), sidebar `--demo` beside a shell pane, auto-sizing widths per phase
 scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, cells drawn as SVG, Nerd Font icons as outlines
 scripts/nerd-glyphs.ts  pure lookup of the committed icon outlines (scripts/nerd-glyphs.json) for the pictures
 scripts/extract-nerd-glyphs.ts `bun run nerd-glyphs`: re-extracts nerd-glyphs.json from the pinned, sha256-checked Symbols Nerd Font
