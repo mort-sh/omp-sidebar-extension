@@ -57,6 +57,10 @@ scripts/opentype.d.ts minimal types for opentype.js (extraction only)
 docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
 docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, split, search, preview, no-host): never hand-edit
 test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
+scripts/release.ts    release gate and releases: check | prepare | publish | notes (shared, with release.test.ts; CONTRIBUTING.md)
+.config/release.json  release settings: catalog name, package dir, version files, gate checks
+.github/              CI (gate, Conventional Commits, release), issue and pull request templates (shared)
+CHANGELOG.md          `## Unreleased`, then one section per release; the release notes
 ```
 
 ## Commands
@@ -72,6 +76,8 @@ test/                 bun:test suites; world.ts = fake Host + manual clock, pane
 | `bun run install-extension` | Register this checkout in `~/.omp/agent/config.yml` (edits the user config; `--dry-run` previews) |
 | `bun run screenshots` | Regenerate `docs/images/*.svg` from the real pane program (deterministic; commit the result) |
 |`bun run nerd-glyphs`|Re-extract `scripts/nerd-glyphs.json` after adding or changing a Nerd Font icon in `src/` (downloads the pinned font; `--font <ttf>` uses a local copy)|
+| `bun scripts/release.ts check` | The release gate CI runs: the checks in `.config/release.json` (verify + picture check) |
+| `bun scripts/release.ts prepare <patch\|minor\|major\|x.y.z>` | Open the release pull request (`--dry-run` previews); see CONTRIBUTING.md |
 
 ## Conventions
 
@@ -97,8 +103,17 @@ test/                 bun:test suites; world.ts = fake Host + manual clock, pane
   move; `validate.ts` is deep-imported in a test only). Never import `@oh-my-pi/pi-tui`. Pane code imports nothing from `@oh-my-pi/*`.
 - Extension API reference: `../docs/omp-extension-kb/` when this repo sits inside the `omp-extensions`
   meta-repo (optional; index in its `README.md`).
-- Commits: descriptive imperative subjects (`Add ...`, `Fix ...`). Commit when a task is done;
-  never `--no-verify`.
+- Commits, pull requests, the changelog and releases follow `CONTRIBUTING.md`, shared by the four mort-sh omp
+  extensions: one-line Conventional Commits with no trailers, squash-merged pull requests with Conventional titles, a
+  `## Unreleased` changelog line for every user-visible change. Commit when a task is done; never `--no-verify`.
+
+## Release
+
+[mort-market](https://github.com/mort-sh/mort-market) is the omp catalog users install this extension from
+(`omp plugin install omp-sidebar-extension@mort-market`); it pins each release's commit. Releasing follows
+`CONTRIBUTING.md`: `bun scripts/release.ts prepare <patch|minor|major|x.y.z>` opens the release pull request (changelog,
+version, gate); merging it makes CI tag `vX.Y.Z`, publish the GitHub release and start mort-market's sync, which pins the
+release in the catalog (it also runs hourly). Never tag, bump the version or move mort-market's pin by hand.
 
 ## Worktrees (worktrunk)
 
