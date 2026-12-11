@@ -1,0 +1,19 @@
+# Changelog
+
+## Unreleased
+
+- The right-hand column shows dates and ages in upstream's formats, and `e` flips between the age and the exact date and time.
+- New `loc` and `files` right-hand columns: non-blank lines per file and file counts per folder, with folder sums; `long` marks files over a line count in red.
+- `z` opens a folder jump list: type fragments zoxide style to rank folders from zoxide and your visits, Enter jumps.
+- Auto-sizing works in Zellij, in Zellij's own resize steps, and leaves the pane alone when you resize it yourself; with tmux and Zellij nested, only the pane that holds the sidebar is resized.
+- Folder scans for search and the new columns skip what search skips and refresh only what changed.
+- `/filetree-config` answers apply to the running sidebar at once.
+- Commands the pane runs are stopped with their whole process group on timeout and when the pane closes.
+
+## 0.1.0 - 2026-12-10
+
+Initial release.
+
+- A file-tree sidebar for omp in a terminal split pane (Windows Terminal, tmux or Zellij, or your own `launch` command) that follows what the agent reads and writes, with git status and activity marks.
+- Human-readable dates, split preview, auto-collapse, column-header sorting and tmux auto-sizing.
+- `/filetree` opens the pane; `/filetree-config` changes its settings.
