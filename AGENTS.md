@@ -58,8 +58,10 @@ docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED
 docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, split, search, preview, no-host): never hand-edit
 test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
 scripts/release.ts    release gate and releases: check | prepare | publish | notes (shared, with release.test.ts; CONTRIBUTING.md)
+scripts/omp-integration.ts real omp sessions with the installed extension, locally or --docker (shared, with its test; CONTRIBUTING.md)
 .config/release.json  release settings: catalog name, package dir, version files, gate checks
-.github/              CI (gate, Conventional Commits, release), issue and pull request templates (shared)
+.config/omp-integration.json what the omp integration checks: commands, TUI steps, a tool call
+.github/              CI (gate, Conventional Commits, release, omp integration + its Dockerfile), issue and pull request templates (shared)
 CHANGELOG.md          `## Unreleased`, then one section per release; the release notes
 ```
 
@@ -77,6 +79,7 @@ CHANGELOG.md          `## Unreleased`, then one section per release; the release
 | `bun run screenshots` | Regenerate `docs/images/*.svg` from the real pane program (deterministic; commit the result) |
 |`bun run nerd-glyphs`|Re-extract `scripts/nerd-glyphs.json` after adding or changing a Nerd Font icon in `src/` (downloads the pinned font; `--font <ttf>` uses a local copy)|
 | `bun scripts/release.ts check` | The release gate CI runs: the checks in `.config/release.json` (verify + picture check) |
+| `bun scripts/omp-integration.ts [--docker]` | Real omp sessions with the installed extension (`--docker`: newest omp in a container, as CI runs it daily) |
 | `bun scripts/release.ts prepare <patch\|minor\|major\|x.y.z>` | Open the release pull request (`--dry-run` previews); see CONTRIBUTING.md |
 
 ## Conventions

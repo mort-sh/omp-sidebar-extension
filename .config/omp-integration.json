@@ -1,0 +1,9 @@
+{
+	"$comment": "What bun scripts/omp-integration.ts checks in a real omp session (see that script).",
+	"commands": ["filetree", "filetree-config"],
+	"steps": [
+		{ "tui": "/filetree", "expect": "needs Windows Terminal, tmux or Zellij" },
+		{ "tui": "/filetree-config autosize off", "expect": "filetree autosize = " },
+		{ "call": "read", "arguments": { "path": "README.md" }, "expect": "# omp-integration" }
+	]
+}
