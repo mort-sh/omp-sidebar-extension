@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-12
+
 - The sidebar starts hidden by default. Use `Ctrl+B` from omp to open or close it; a tip below the composer shows the shortcut.
 
 ## 0.2.0 - 2026-12-12
