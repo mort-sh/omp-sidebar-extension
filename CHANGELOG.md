@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-12
+
 - The right-hand column shows dates and ages in upstream's formats, and `e` flips between the age and the exact date and time.
 - New `loc` and `files` right-hand columns: non-blank lines per file and file counts per folder, with folder sums; `long` marks files over a line count in red.
 - `z` opens a folder jump list: type fragments zoxide style to rank folders from zoxide and your visits, Enter jumps.
