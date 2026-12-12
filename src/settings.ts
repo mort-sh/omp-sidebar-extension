@@ -1,7 +1,7 @@
 /**
- * Persisted settings: the upstream options this port carries (same allowed values and defaults, except `column`), the
- * pane `size`, `autosize` and the `launch` command template. Stored as tab-indented JSON in omp's agent dir; a missing,
- * unreadable or malformed file falls back to defaults field by field.
+ * Persisted settings: the upstream options this port carries (same allowed values, with our own `start` and `column`
+ * defaults), plus `size`, `autosize` and the `launch` command template. Stored as tab-indented JSON in omp's agent dir;
+ * a missing, unreadable or malformed file falls back to defaults field by field.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	activity: DEFAULT_OPTIONS.activity,
 	glyphs: DEFAULT_OPTIONS.glyphs,
 	follow: DEFAULT_OPTIONS.follow,
-	start: DEFAULT_OPTIONS.start,
+	start: "off",
 	column: DEFAULT_OPTIONS.column,
 	dates: DEFAULT_OPTIONS.dates,
 	clock: DEFAULT_OPTIONS.clock,
@@ -196,7 +196,8 @@ export function toOptions(settings: Settings, nerdHint: boolean): Options {
 		activity: settings.activity,
 		glyphs: settings.glyphs,
 		follow: settings.follow,
-		start: settings.start,
+		// `start` controls whether omp launches the pane; once launched, the pane always starts its tree.
+		start: "on",
 		column: settings.column,
 		dates: settings.dates,
 		clock: settings.clock,

@@ -13,12 +13,15 @@ type Handler = (event: any, ctx: any) => unknown;
 interface Rig {
 	handlers: Map<string, Handler>;
 	commands: Map<string, any>;
+	shortcuts: Map<string, { handler(ctx: unknown): Promise<void> }>;
+	widgets: Map<string, { placement: string; render(width: number): readonly string[] }>;
 	sent: OmpMessage[];
 	notes: string[];
 	spawned: string[][];
 	opened: any[];
 	events: BridgeEvents[];
 	closed: number;
+	terminalColumns?: number;
 	deps: Deps;
 	settingsFile: string;
 	ctx(kind?: "main" | "sub"): any;
@@ -33,12 +36,14 @@ afterEach(async () => {
 	for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true });
 });
 
-async function rig(over: Partial<Deps> = {}): Promise<Rig> {
+async function rig(over: Partial<Deps> = {}, start: "on" | "default" = "on"): Promise<Rig> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ft-ext-"));
 	dirs.push(dir);
 	const r = {
 		handlers: new Map<string, Handler>(),
 		commands: new Map<string, any>(),
+		shortcuts: new Map(),
+		widgets: new Map(),
 		sent: [] as OmpMessage[],
 		notes: [] as string[],
 		spawned: [] as string[][],
@@ -49,6 +54,7 @@ async function rig(over: Partial<Deps> = {}): Promise<Rig> {
 		inputAnswers: [] as string[],
 		settingsFile: path.join(dir, "sidebar-extension.json"),
 	} as unknown as Rig;
+	if (start === "on") await fs.writeFile(r.settingsFile, JSON.stringify({ start }));
 	const deps: Deps = {
 		env: { WT_SESSION: "x", LOCALAPPDATA: "C:\\L" },
 		platform: "win32",
@@ -102,6 +108,8 @@ async function rig(over: Partial<Deps> = {}): Promise<Rig> {
 	)({
 		on: (name: string, h: Handler) => void r.handlers.set(name, h),
 		registerCommand: (name: string, c: unknown) => void r.commands.set(name, c),
+		registerShortcut: (key: string, shortcut: { handler(ctx: unknown): Promise<void> }) =>
+			void r.shortcuts.set(key, shortcut),
 	} as never);
 	r.ctx = (kind = "main") => ({
 		// Subagent sessions are initialised without a mode, so omp reports "print" (runtime-init.ts:62-67).
@@ -113,7 +121,16 @@ async function rig(over: Partial<Deps> = {}): Promise<Rig> {
 		clearTimer: (t: any) => clearTimeout(t),
 		ui: {
 			notify: (t: string) => void r.notes.push(t),
-			theme: { dark: true, symbols: { preset: "nerd" } },
+			theme: { dark: true, symbols: { preset: "nerd" }, fg: (_color: string, text: string) => text },
+			setWidget: (
+				key: string,
+				factory: (ui: { size(): { columns: number } }) => { render(width: number): readonly string[] },
+				{ placement }: { placement: string },
+			) =>
+				void r.widgets.set(key, {
+					placement,
+					...factory({ size: () => ({ columns: r.terminalColumns ?? deps.columns() }) }),
+				}),
 			select: async () => r.selectAnswers.shift(),
 			input: async () => r.inputAnswers.shift(),
 			openTerminal: async (req: unknown) => {
@@ -127,7 +144,43 @@ async function rig(over: Partial<Deps> = {}): Promise<Rig> {
 	return r;
 }
 
-test("session_start launches the pane without focus and sends hello", async () => {
+test("by default a session shows the bottom-right tip but opens no pane until Ctrl+B", async () => {
+	const r = await rig({ env: { TMUX: "1" }, platform: "linux" }, "default");
+	await r.emit("session_start", {});
+	expect(r.opened).toHaveLength(0);
+	const [tip] = r.widgets.values();
+	expect(tip?.placement).toBe("belowEditor");
+	expect(tip?.render(40)).toEqual(["                 Ctrl+B  Toggle sidebar"]);
+	expect(tip?.render(8)).toEqual([" Ctrl+B"]);
+
+	const shortcut = r.shortcuts.get("ctrl+b")!;
+	await shortcut.handler(r.ctx());
+	expect(r.opened).toEqual([expect.objectContaining({ multiplexer: "tmux", focus: false })]);
+	expect(r.sent[0]).toMatchObject({ t: "hello", options: { start: "on" } });
+	await shortcut.handler(r.ctx());
+	expect(r.closed).toBe(1);
+	r.terminalColumns = 40;
+	await shortcut.handler(r.ctx());
+	expect(r.opened).toHaveLength(1);
+	expect(r.notes).toEqual([NARROW_TEXT]);
+	r.terminalColumns = 140;
+	await shortcut.handler(r.ctx());
+	r.events[0]?.onDisconnect?.();
+	expect(r.opened).toHaveLength(2);
+	expect(r.closed).toBe(1);
+	await r.emit("session_shutdown", {});
+});
+
+test("a second Ctrl+B while opening closes the new pane", async () => {
+	const r = await rig({}, "default");
+	await r.emit("session_start", {});
+	const shortcut = r.shortcuts.get("ctrl+b")!;
+	await Promise.all([shortcut.handler(r.ctx()), shortcut.handler(r.ctx())]);
+	expect(r.spawned).toHaveLength(1);
+	expect(r.closed).toBe(1);
+});
+
+test("session_start launches the pane without focus when start is on", async () => {
 	const r = await rig();
 	await r.emit("session_start", {});
 	expect(r.spawned).toHaveLength(1);
@@ -251,7 +304,7 @@ test("tmux uses omp's openTerminal; the pane sizes itself unless autosize is off
 	expect(r.spawned).toEqual([]);
 	expect(r.sent.find(m => m.t === "hello")).toMatchObject({ autosize: { size: 0.25 } });
 	const off = await rig({ env: { TMUX: "1" }, platform: "linux" });
-	await fs.writeFile(off.settingsFile, JSON.stringify({ autosize: "off", size: 0.3 }));
+	await fs.writeFile(off.settingsFile, JSON.stringify({ start: "on", autosize: "off", size: 0.3 }));
 	await off.emit("session_start", {});
 	expect(off.spawned[0]?.slice(0, 3)).toEqual(["tmux", "resize-pane", "-t"]);
 	expect(off.sent.find(m => m.t === "hello")).not.toHaveProperty("autosize");
@@ -264,7 +317,7 @@ test("Zellij uses omp's openTerminal; the pane it opens sizes itself unless auto
 	expect(r.spawned).toEqual([]);
 	expect(r.sent.find(m => m.t === "hello")).toMatchObject({ autosize: { size: 0.25 } });
 	const off = await rig({ env: { ZELLIJ: "0", ZELLIJ_PANE_ID: "0" }, platform: "darwin" });
-	await fs.writeFile(off.settingsFile, JSON.stringify({ autosize: "off", size: 0.3 }));
+	await fs.writeFile(off.settingsFile, JSON.stringify({ start: "on", autosize: "off", size: 0.3 }));
 	await off.emit("session_start", {});
 	expect(off.opened[0]).toMatchObject({ multiplexer: "zellij" });
 	expect(off.sent.find(m => m.t === "hello")).not.toHaveProperty("autosize");
@@ -280,7 +333,10 @@ test("only a pane the glue splits off with tmux or Zellij auto-sizes: not wt, or
 		{ ZELLIJ: "0", ZELLIJ_PANE_ID: "0" },
 	]) {
 		const custom = await rig({ env, platform: "linux" });
-		await fs.writeFile(custom.settingsFile, JSON.stringify({ launch: "wezterm cli split-pane -- {command}" }));
+		await fs.writeFile(
+			custom.settingsFile,
+			JSON.stringify({ start: "on", launch: "wezterm cli split-pane -- {command}" }),
+		);
 		await custom.emit("session_start", {});
 		expect(custom.spawned).toHaveLength(1);
 		expect(custom.spawned[0]?.[0]).toBe("wezterm");
