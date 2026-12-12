@@ -20,6 +20,7 @@ activity over a local socket and relays its answers.
 | Piece | What it does |
 |---|---|
 | **The pane** | A file tree with git status, line counts, a date, age, size, lines-of-code or file-count column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
+| **`Ctrl+B`** | Opens or closes the sidebar from omp without moving focus. |
 | **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory, which the tree then follows). |
 | **`/filetree-config [key] [value]`** | Changes a setting; a running pane restarts so the setting applies. |
 | **Selected file** | The file you select in the tree is added to your next prompt as context. |
@@ -50,8 +51,9 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 ```
 
 > [!NOTE]
-> Once the extension is registered, a pane opens at every omp start. `/filetree-config start off` stops that; you can
-> still open the pane with `/filetree`.
+> The sidebar starts hidden by default. The tip below the composer shows `Ctrl+B` to open or close it. If tmux uses
+> `Ctrl+B` as its prefix, press `Ctrl+B` twice to forward it to omp. `/filetree` also opens the pane, and
+> `/filetree-config start on` opens it at startup. Existing `start` settings are kept.
 
 > [!NOTE]
 > On Windows, Windows Terminal's `wt.exe` is located by its full path, because `wt` on `PATH` may be worktrunk's.
@@ -269,7 +271,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `activity` | `reads and writes`, `writes`, `reads`, `none` | `reads and writes` | Which agent activity shimmers. |
 | `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set; `auto` follows omp's symbol preset. |
 | `follow` | `on`, `off` | `on` | The tree scrolls to what the agent touches. |
-| `start` | `on`, `off` | `on` | Open the pane when a session starts (only in a wide enough, supported terminal). |
+| `start` | `on`, `off` | `off` | Open the pane when a session starts (only in a wide enough, supported terminal). |
 | `column` | `date`, `age`, `size`, `loc`, `files` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), its size, its non-blank lines, or a folder's file count. A folder shows its newest file, total size, total lines or files below it. `Σ` and `e` change it, and save what they stop on here. |
 | `dates` | `year-month-day`, `day-month`, `month-day` | `year-month-day` | How the date column writes a day: `2026-11-04 15:40`, `04-11 15:40` or `11-04 15:40`. |
 | `clock` | `24h`, `12h` | `24h` | How the date column writes the time: `15:40` or `3:40 PM`. |
@@ -298,8 +300,8 @@ For example, in [WezTerm](https://wezterm.org):
 
 On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
 omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher. In Zellij that
-launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.44.x the automatic open when a session
-starts (and the reopen after `/filetree-config`) fails with omp's message that `--no-focus` needs 0.45.0, while
+launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.44.x the `Ctrl+B` open, automatic open at
+startup, and reopen after `/filetree-config` fail with omp's message that `--no-focus` needs 0.45.0, while
 `/filetree`, which focuses the pane, opens it, and it auto-sizes there.
 
 In tmux and Zellij alike, a resize you make while the pane is in the middle of its own resize (in Zellij a six-step fit

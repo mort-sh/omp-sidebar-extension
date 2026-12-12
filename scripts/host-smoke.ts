@@ -29,7 +29,7 @@ await git("add", ".");
 await git("commit", "-q", "-m", "fixture");
 await fs.writeFile(path.join(root, "zeta.txt"), "zeta changed\n");
 const settings = path.join(root, "..", `ft-host-settings-${path.basename(root)}.json`);
-await fs.writeFile(settings, `${JSON.stringify({ launch: "{command}", glyphs: "plain" }, null, "\t")}\n`);
+await fs.writeFile(settings, `${JSON.stringify({ launch: "{command}", glyphs: "plain", start: "on" }, null, "\t")}\n`);
 const log = path.join(root, "..", `ft-host-pane-${path.basename(root)}.log`);
 await fs.writeFile(log, "");
 

@@ -166,8 +166,13 @@ function safe<A extends unknown[]>(fn: (...args: A) => unknown): (...args: A) =>
 }
 
 const RESTART_SOURCE = { new: "clear", resume: "resume", fork: "fork" } as const;
+const TIP_KEY = "filetree:toggle-tip";
+const TOGGLE_TIP = "Ctrl+B  Toggle sidebar";
 
 export function createExtension(deps: Deps = defaultDeps(), shared: Shared = globalShared()) {
+	// omp's own TUI tracks resizes even when Bun's process.stdout.columns is stale.
+	let terminalUi: { size(): { columns: number } } | undefined;
+	const columns = () => terminalUi?.size().columns ?? deps.columns();
 	const mapOpts = (): MapOptions => ({ win: deps.platform === "win32", unwrap: unwrapHashlineHeaderPath });
 
 	const notify = (text: string, level: Level = "info") => {
@@ -208,6 +213,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	const dropBridge = async () => {
 		const bridge = shared.bridge;
 		shared.bridge = null;
+		++shared.generation;
 		shared.selected = null;
 		shared.inflight.clear();
 		for (const resolve of shared.replies.values()) resolve("");
@@ -475,11 +481,43 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	return function sidebarExtension(pi: ExtensionAPI): void {
 		const isMain = (ctx: ExtensionContext) => ctx.agent?.kind !== "sub";
 		const active = (ctx: ExtensionContext) => ctx.mode === "tui";
+		const showToggleTip = (ctx: ExtensionContext) => {
+			ctx.ui.setWidget(
+				TIP_KEY,
+				ui => {
+					terminalUi = ui;
+					return {
+						render(width) {
+							const text = width >= TOGGLE_TIP.length ? TOGGLE_TIP : "Ctrl+B";
+							if (width < text.length) return [];
+							return [" ".repeat(Math.max(0, width - text.length - 1)) + ctx.ui.theme.fg("muted", text)];
+						},
+					};
+				},
+				{ placement: "belowEditor" },
+			);
+		};
+
+		pi.registerShortcut("ctrl+b", {
+			description: "Toggle the file tree sidebar",
+			handler: async ctx => {
+				if (!active(ctx) || !isMain(ctx)) return;
+				shared.ctx = ctx;
+				const settings = await settingsOf();
+				if (shared.opening) await shared.opening;
+				if (shared.bridge) return dropBridge();
+				if (!hasHost(settings)) return notify(NO_HOST_TEXT, "warning");
+				if (columns() < MIN_COLUMNS) return notify(NARROW_TEXT, "warning");
+				const err = await openPane(ctx, false);
+				if (err) notify(err, "warning");
+			},
+		});
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (!active(ctx) || !isMain(ctx)) return;
 			shared.ctx = ctx;
 			const settings = await settingsOf();
+			showToggleTip(ctx);
 			shared.unsubTheme?.();
 			shared.unsubTheme = deps.onThemeChange(
 				safe(() => {
@@ -487,7 +525,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					if (c && shared.bridge) send({ t: "light", light: !c.ui.theme.dark });
 				}),
 			);
-			if (settings.start !== "on" || deps.columns() < MIN_COLUMNS || !hasHost(settings) || shared.bridge) return;
+			if (settings.start !== "on" || columns() < MIN_COLUMNS || !hasHost(settings) || shared.bridge) return;
 			const err = await openPane(ctx, false);
 			if (err && !(err === NO_BUN_TEXT && shared.bunWarned)) {
 				shared.bunWarned ||= err === NO_BUN_TEXT;
@@ -540,6 +578,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		pi.on("session_switch", (event, ctx) => {
 			if (!active(ctx) || !isMain(ctx)) return;
 			shared.ctx = ctx;
+			showToggleTip(ctx);
 			send({ t: "restart", source: RESTART_SOURCE[event.reason], cwd: ctx.cwd });
 		});
 		pi.on("session_clear", (_event, ctx) => {
