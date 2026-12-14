@@ -168,3 +168,29 @@ test("garbage is tolerated", () => {
 	expect(parse(`\x1b[${"9".repeat(80)}j`).at(-1)).toEqual(k("j"));
 	expect(parse("a\x1b[Zb")).toEqual([k("a"), k("tab", { shift: true }), k("b")]);
 });
+
+test("kitty CSI-u and modifyOtherKeys keys equal their legacy bytes", () => {
+	const legacy = (s: string) => {
+		const p = new InputParser();
+		return [...p.feed(s), ...p.flush()];
+	};
+	const cases: [string, string[]][] = [
+		["\x1b", ["\x1b[27u", "\x1b[27;1u", "\x1b[27;1:1u", "\x1b[27;1;27~"]],
+		["\x03", ["\x1b[99;5u", "\x1b[27;5;99~"]],
+		["\x02", ["\x1b[98;5u", "\x1b[98;5:1u", "\x1b[27;5;98~"]],
+		["\x15", ["\x1b[117;5u", "\x1b[27;5;117~"]],
+		["A", ["\x1b[97;2u", "\x1b[97:65;2u", "\x1b[27;2;65~"]],
+		["\r", ["\x1b[13u"]],
+		["\x1b[Z", ["\x1b[9;2u"]],
+	];
+	for (const [bytes, forms] of cases) {
+		for (const form of forms) expect([form, parse(form)]).toEqual([form, legacy(bytes)]);
+	}
+	// Key releases (event type 3) and kitty's private-use function keys give nothing.
+	expect(parse("\x1b[98;5:3u")).toEqual([]);
+	expect(parse("\x1b[57441;2u")).toEqual([]);
+});
+
+test("a bracketed paste as omp hands it to the view is one paste event", () => {
+	expect(new InputParser().feed("\x1b[200~src/a b.ts\x1b[201~")).toEqual([{ type: "paste", text: "src/a b.ts" }]);
+});

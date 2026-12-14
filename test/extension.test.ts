@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Bridge, BridgeEvents } from "../src/bridge";
 import { NARROW_TEXT } from "../src/constants";
-import { createExtension, type Deps, NO_HOST_TEXT, selectionSentence } from "../src/extension";
+import { createExtension, type Deps, NO_BUN_TEXT, selectionSentence } from "../src/extension";
+import { INLINE_HINT, INLINE_NARROW_TEXT } from "../src/inline";
 import type { OmpMessage, PaneMessage } from "../src/protocol";
 import { loadSettings } from "../src/settings";
 
@@ -29,6 +30,17 @@ interface Rig {
 	pane(m: PaneMessage): void;
 	selectAnswers: string[];
 	inputAnswers: string[];
+	/** Views opened with `ctx.ui.custom`, newest last. */
+	views: View[];
+	/** Terminal size `ui.size()` reports to views. */
+	screen: { columns: number; rows: number };
+}
+
+interface View {
+	options: unknown;
+	rows: { render(width: number): readonly string[]; handleInput(data: string): void };
+	closed: boolean;
+	repaints: number;
 }
 
 const dirs: string[] = [];
@@ -52,6 +64,8 @@ async function rig(over: Partial<Deps> = {}, start: "on" | "default" = "on"): Pr
 		closed: 0,
 		selectAnswers: [] as string[],
 		inputAnswers: [] as string[],
+		views: [] as View[],
+		screen: { columns: 140, rows: 40 },
 		settingsFile: path.join(dir, "sidebar-extension.json"),
 	} as unknown as Rig;
 	if (start === "on") await fs.writeFile(r.settingsFile, JSON.stringify({ start }));
@@ -137,6 +151,18 @@ async function rig(over: Partial<Deps> = {}, start: "on" | "default" = "on"): Pr
 				r.opened.push(req);
 				return { id: "%1" };
 			},
+			custom: (factory: any, options: unknown) => {
+				const { promise, resolve } = Promise.withResolvers<unknown>();
+				const view = { options, closed: false, repaints: 0 } as View;
+				const ui = { requestRender: () => void view.repaints++, size: () => r.screen, suspend: async () => {} };
+				const theme = { fg: (_c: string, t: string) => t };
+				view.rows = factory(ui, theme, {}, (v: unknown) => {
+					view.closed = true;
+					resolve(v);
+				});
+				r.views.push(view);
+				return promise;
+			},
 		},
 	});
 	r.emit = async (name, event, ctx = r.ctx()) => r.handlers.get(name)?.(event, ctx);
@@ -190,7 +216,7 @@ test("session_start launches the pane without focus when start is on", async () 
 });
 
 test("start off, narrow terminals and unsupported terminals stay silent", async () => {
-	for (const over of [{ columns: () => 100 }, { env: {} }] as Partial<Deps>[]) {
+	for (const over of [{ columns: () => 100 }] as Partial<Deps>[]) {
 		const r = await rig(over);
 		await r.emit("session_start", {});
 		expect(r.spawned).toHaveLength(0);
@@ -276,10 +302,7 @@ test("session lifecycle events become restart messages", async () => {
 	expect(r.sent.map(m => (m.t === "restart" ? m.source : m.t))).toEqual(["clear", "resume", "clear", "fork"]);
 });
 
-test("/filetree refuses without a pane host and on narrow terminals", async () => {
-	const none = await rig({ env: {} });
-	await none.commands.get("filetree").handler("", none.ctx());
-	expect(none.notes).toEqual([NO_HOST_TEXT]);
+test("/filetree refuses on terminals too narrow for a split pane", async () => {
 	const narrow = await rig({ columns: () => 109 });
 	await narrow.commands.get("filetree").handler("", narrow.ctx());
 	expect(narrow.notes).toEqual([NARROW_TEXT]);
@@ -501,4 +524,161 @@ test("/filetree-config applies its answer to the settings as they are after the 
 	};
 	await r.commands.get("filetree-config").handler("ageStyle", ctx);
 	expect(await loadSettings(r.settingsFile)).toMatchObject({ column: "files", ageStyle: "words" });
+});
+
+// ---------------------------------------------------------------- inline view (no split-pane host)
+
+const inlineRig = (over: Partial<Deps> = {}, start: "on" | "default" = "default") =>
+	rig({ env: {}, platform: "darwin", ...over }, start);
+const toggle = (r: Rig) => r.shortcuts.get("ctrl+b")!.handler(r.ctx());
+const shownMessages = (r: Rig) => r.sent.filter(m => m.t === "shown").map(m => (m as { shown: boolean }).shown);
+
+test("without a pane host Ctrl+B starts the headless pane and shows it; Ctrl+B in the view hides it", async () => {
+	const r = await inlineRig();
+	await r.emit("session_start", {});
+	await toggle(r);
+	expect(r.spawned).toEqual([["bun", "/ext/main.ts", "--connect", "pipe", "--token", "tok", "--inline"]]);
+	expect(r.opened).toEqual([]);
+	expect(r.views).toHaveLength(1);
+	expect(r.views[0]?.options).toBeUndefined();
+	// The size goes out before `shown`, so the first frame already has the view's size.
+	const kinds = r.sent.map(m => m.t);
+	expect(kinds.indexOf("size")).toBeLessThan(kinds.indexOf("shown"));
+	expect(r.sent.find(m => m.t === "size")).toEqual({ t: "size", columns: 140, rows: 23 });
+	const view = r.views[0]!;
+	expect(view.rows.render(140)[0]).toContain("starting the file tree");
+	expect(view.rows.render(140).at(-1)).toBe(` ${INLINE_HINT}`);
+	r.pane({ t: "frame", lines: ["tree", "row"], cursor: null });
+	expect(view.repaints).toBe(1);
+	expect(view.rows.render(140).slice(0, 3)).toEqual(["tree", "row", ""]);
+	view.rows.handleInput("j");
+	expect(r.sent.at(-1)).toEqual({ t: "input", data: "j" });
+	for (const key of ["\x02", "\x1b[98;5u", "\x1b[27;5;98~"]) {
+		const count = r.sent.length;
+		view.rows.handleInput(key);
+		expect(r.sent.slice(count).filter(m => m.t === "input")).toEqual([]);
+	}
+	expect(view.closed).toBe(true);
+	expect(shownMessages(r)).toEqual([true, false]);
+	await toggle(r);
+	expect(r.views).toHaveLength(2);
+	expect(r.spawned).toHaveLength(1);
+	expect(r.closed).toBe(0);
+	expect(shownMessages(r)).toEqual([true, false, true]);
+});
+
+test("a hidden inline view keeps the selection for the next prompt", async () => {
+	const r = await inlineRig();
+	await toggle(r);
+	r.pane({ t: "selected", path: "/w/exists.ts" });
+	r.views[0]!.rows.handleInput("\x02");
+	const result = await r.emit("before_agent_start", { reason: "prompt", prompt: "explain it" });
+	expect(result.message.content).toBe(selectionSentence("/w/exists.ts"));
+});
+
+test("the inline view closes and gives focus back when the pane closes, disconnects or never connects", async () => {
+	const closed = await inlineRig();
+	await toggle(closed);
+	closed.pane({ t: "closed" });
+	expect(closed.views[0]?.closed).toBe(true);
+
+	const gone = await inlineRig();
+	await toggle(gone);
+	gone.events[0]?.onDisconnect?.();
+	expect(gone.views[0]?.closed).toBe(true);
+
+	const never = await inlineRig({
+		connectTimeout: 20,
+		async startBridge(events) {
+			never.events.push(events);
+			return {
+				address: "pipe",
+				token: "tok",
+				ready: false,
+				connected: false,
+				send: () => {},
+				close: async () => {},
+			};
+		},
+	});
+	await toggle(never);
+	expect(never.views[0]?.closed).toBe(false);
+	await Bun.sleep(60);
+	expect(never.views[0]?.closed).toBe(true);
+	expect(never.notes.at(-1)).toContain("did not start");
+});
+
+test("start on starts the inline pane hidden; shutdown closes an open view", async () => {
+	const r = await inlineRig({}, "on");
+	await r.emit("session_start", {});
+	expect(r.spawned).toHaveLength(1);
+	expect(r.views).toEqual([]);
+	await toggle(r);
+	expect(r.spawned).toHaveLength(1);
+	await r.emit("session_shutdown", {});
+	expect(r.views[0]?.closed).toBe(true);
+	expect(r.closed).toBe(1);
+});
+
+test("/filetree shows the inline view and reports the reply", async () => {
+	const r = await inlineRig();
+	const done = r.commands.get("filetree").handler("src", r.ctx());
+	await Bun.sleep(20);
+	expect(r.views).toHaveLength(1);
+	const cmd = r.sent.find(m => m.t === "command") as { id: number };
+	r.pane({ t: "reply", id: cmd.id, text: "File tree on ~/src." });
+	await done;
+	expect(r.notes).toEqual(["File tree on ~/src."]);
+});
+
+test("an inline pane's width message leaves the size setting alone", async () => {
+	const r = await inlineRig();
+	await toggle(r);
+	r.pane({ t: "width", columns: 140, of: 140 });
+	await Bun.sleep(20);
+	expect((await loadSettings(r.settingsFile)).size).toBe(0.25);
+});
+
+test("the inline view opens under 110 columns, refuses under 40, and needs bun", async () => {
+	const narrow = await inlineRig({ columns: () => 80 });
+	await toggle(narrow);
+	expect(narrow.views).toHaveLength(1);
+	expect(narrow.notes).toEqual([]);
+	const tiny = await inlineRig({ columns: () => 39 });
+	await toggle(tiny);
+	expect(tiny.views).toEqual([]);
+	expect(tiny.notes).toEqual([INLINE_NARROW_TEXT]);
+	const noBun = await inlineRig({ bun: () => null });
+	await toggle(noBun);
+	expect(noBun.views).toEqual([]);
+	expect(noBun.notes).toEqual([NO_BUN_TEXT]);
+});
+
+test("a launch command and tmux each still beat the inline view", async () => {
+	const tmux = await inlineRig({ env: { TMUX: "1" } });
+	await toggle(tmux);
+	expect(tmux.opened).toHaveLength(1);
+	expect(tmux.views).toEqual([]);
+	const custom = await inlineRig();
+	await fs.writeFile(custom.settingsFile, JSON.stringify({ launch: "wezterm cli split-pane -- {command}" }));
+	await toggle(custom);
+	expect(custom.spawned[0]?.[0]).toBe("wezterm");
+	expect(custom.spawned[0]).not.toContain("--inline");
+	expect(custom.views).toEqual([]);
+});
+
+test("/filetree-config restarts the inline pane and keeps the view as it was", async () => {
+	const r = await inlineRig();
+	await toggle(r);
+	r.views[0]!.rows.handleInput("\x02");
+	await r.commands.get("filetree-config").handler("hints off", r.ctx());
+	expect(r.spawned).toHaveLength(2);
+	expect(r.views).toHaveLength(1);
+	await toggle(r);
+	const cmd = r.commands.get("filetree-config").handler("hints on", r.ctx());
+	await cmd;
+	expect(r.spawned).toHaveLength(3);
+	expect(r.views).toHaveLength(3);
+	expect(r.views[1]?.closed).toBe(true);
+	expect(r.views[2]?.closed).toBe(false);
 });

@@ -9,8 +9,9 @@ v0.2.26, with the column headers, folder dates, auto-collapse and split preview 
 loc/files columns and z folder jump list of v0.10.1 (MIT, see
 `THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
 **standalone TUI program** (`src/pane/main.ts`) that runs under plain `bun` in a terminal split pane next to omp (Windows
-Terminal, tmux, Zellij or a user `launch` command); a thin omp extension (`src/extension.ts`) launches it and feeds it over
-local IPC (`src/protocol.ts`). One bridge + pane per omp process; subagent sessions only forward tool events.
+Terminal, tmux, Zellij or a user `launch` command), or, where none exists, headless (`--inline`) with its finished
+frames drawn by the glue in an omp `ctx.ui.custom()` view; a thin omp extension (`src/extension.ts`) launches it and
+feeds it over local IPC (`src/protocol.ts`). Pane code never runs inside omp's process. One bridge + pane per omp process; subagent sessions only forward tool events.
 `README.md` has setup and usage; `docs/omp19-findings.md` logs the verified omp 19 facts (with `path:line`) and what is still UNVERIFIED.
 
 ## Layout
@@ -34,7 +35,8 @@ src/pane/render.ts    PaneView -> terminal lines + hit rectangles (colour modes,
 src/pane/node-host.ts the real Host on Bun/Node (fs, Bun.spawn, OSC 52 + clipboard tool, fs.watch), the tmux and Zellij PaneSizers, pure Zellij argv/JSON helpers
 src/pane/app.ts       pane program logic over injectable Terminal/Transport/PaneSizer (input, painting, resize, auto-sizing)
 src/pane/fit.ts       pure: where auto-sizing asks the pane to go (tmux: the width; Zellij: whole steps, shrink hysteresis)
-src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t]` or `--demo [dir]`
+src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t] [--inline]` or `--demo [dir]`; FrameTerminal/InlineTransport for `--inline`
+src/inline.ts         pure glue helpers of the inline view: hide-key bytes, view rows/columns, caret cell, hint row
 src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /filetree-config
 src/settings.ts       settings persisted as JSON in omp's agent dir (the upstream options + size + autosize + launch)
 src/launch.ts         pure: pane host detection (wt/tmux/zellij), wt argv, custom launch template, openTerminal requests
@@ -43,7 +45,7 @@ src/tool-map.ts       pure: omp tool_call/tool_result events -> the pane's ToolC
 scripts/install.ts    `bun run install-extension`: idempotently adds this checkout to ~/.omp/agent/config.yml
 scripts/pane-smoke.ts manual PTY check of the pane at 48x30 through @xterm/headless (not in `bun test`)
 scripts/e2e-smoke.ts  manual: real bridge + real pane in a PTY over a real pipe
-scripts/omp-smoke.ts  manual: the installed omp in a PTY with this extension, `/filetree` without a pane host
+scripts/omp-smoke.ts  manual: the installed omp in a PTY without a pane host: the inline view (Ctrl+B, keys, hide, /filetree, Ctrl+C); `--cols`/`--rows`
 scripts/wt-smoke.ts   manual: opens the real pane in Windows Terminal through wtArgv for a few seconds
 scripts/host-smoke.ts manual, spends one model turn: real omp in a PTY, one prompt (read + git branch), pane grid + read colours + git footer
 scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real glue, pane in a logged PTY)
@@ -55,7 +57,7 @@ scripts/nerd-glyphs.ts  pure lookup of the committed icon outlines (scripts/nerd
 scripts/extract-nerd-glyphs.ts `bun run nerd-glyphs`: re-extracts nerd-glyphs.json from the pinned, sha256-checked Symbols Nerd Font
 scripts/opentype.d.ts minimal types for opentype.js (extraction only)
 docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
-docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, split, search, preview, no-host): never hand-edit
+docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, split, search, preview, inline): never hand-edit
 test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
 scripts/release.ts    release gate and releases: check | prepare | publish | notes (shared, with release.test.ts; CONTRIBUTING.md)
 scripts/omp-integration.ts real omp sessions with the installed extension, locally or --docker (shared, with its test; CONTRIBUTING.md)

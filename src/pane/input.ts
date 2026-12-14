@@ -89,6 +89,29 @@ function charKey(ch: string, alt: boolean): KeyEvent {
 	return key(ch, { shift: ch !== lower && ch === ch.toUpperCase() && lower !== ch.toUpperCase(), alt });
 }
 
+/**
+ * A key reported by code point: kitty's `CSI cp[:shifted[:base]] ; mods[:event] u` or xterm modifyOtherKeys'
+ * `CSI 27 ; mods ; cp ~` (omp turns one of them on). Gives the event the legacy bytes of the same key give, or null
+ * for a release or a key the legacy encoding has no name for (kitty's private-use function keys).
+ */
+function codeKey(code: number, shifted: number | undefined, param: number, event = 1): KeyEvent | null {
+	if (event === 3 || !Number.isFinite(code)) return null;
+	const mods = modsOf(param);
+	const named: Record<number, string> = { 27: "escape", 13: "return", 9: "tab", 127: "backspace", 32: "space" };
+	if (code === 9 && mods.shift) return key("tab", { shift: true, alt: mods.alt, ctrl: mods.ctrl });
+	if (named[code]) return key(named[code] as string, { ctrl: mods.ctrl, alt: mods.alt });
+	if (code === 8) return key("backspace", { ctrl: true, alt: mods.alt });
+	// Kitty reports keys without a legacy byte (keypad, media, lone modifiers) in the private-use area.
+	if (code < 32 || code > 0x10ffff || /\p{Co}/u.test(String.fromCodePoint(code))) return null;
+	const ch = String.fromCodePoint(code);
+	const lower = ch.toLowerCase();
+	const letter = lower !== ch.toUpperCase();
+	if (mods.ctrl) return key(lower, { ctrl: true, alt: mods.alt });
+	if (letter) return key(mods.shift ? ch.toUpperCase() : lower, { shift: mods.shift, alt: mods.alt });
+	const text = mods.shift && shifted !== undefined ? String.fromCodePoint(shifted) : ch;
+	return key(text, { alt: mods.alt });
+}
+
 /** Incremental parser. Feed chunks; call `flush()` when a lone ESC has waited long enough (about 50 ms). */
 export class InputParser {
 	private buf = "";
@@ -197,7 +220,16 @@ export class InputParser {
 			return end;
 		}
 		const nums = body.split(";").map(p => Number.parseInt(p, 10));
-		if (final === "Z") {
+		if (final === "u" && /^[0-9:;]+$/.test(body)) {
+			const [cps = "", modsPart = "1"] = body.split(";");
+			const [code, shifted] = cps.split(":").map(p => (p === "" ? undefined : Number.parseInt(p, 10)));
+			const [param, event] = modsPart.split(":").map(p => Number.parseInt(p, 10));
+			const ev = codeKey(code ?? Number.NaN, shifted, param || 1, event || 1);
+			if (ev) out.push(ev);
+		} else if (final === "~" && nums[0] === 27 && nums.length === 3) {
+			const ev = codeKey(nums[2] ?? Number.NaN, undefined, nums[1] ?? 1);
+			if (ev) out.push(ev);
+		} else if (final === "Z") {
 			out.push(key("tab", { shift: true }));
 		} else if (final === "~") {
 			const name = TILDE_KEYS[nums[0] ?? -1];

@@ -1,7 +1,9 @@
 /**
  * File Tree Sidebar: omp 19 extensions cannot draw a sidebar, so the file tree runs as a separate pane program
- * (`src/pane/main.ts`) in a terminal split pane (Windows Terminal, tmux, Zellij or a user `launch` command). This
- * module launches it, feeds it omp's tool activity over a local socket (`bridge.ts`) and relays its answers.
+ * (`src/pane/main.ts`) in a terminal split pane (Windows Terminal, tmux, Zellij or a user `launch` command). Where none
+ * of those exists the same program runs headless (`--inline`) and sends its finished frames, which this module draws
+ * in an omp view (`ctx.ui.custom`) that Ctrl+B shows and hides. This module launches it, feeds it omp's tool activity
+ * over a local socket (`bridge.ts`) and relays its answers.
  *
  * One bridge + pane per omp process, owned by the main agent's session. Subagent sessions (same process) load this
  * extension too; they only forward their tool events. All state therefore lives in one object on `globalThis`.
@@ -20,6 +22,15 @@ import {
 import { type Bridge, startBridge } from "./bridge";
 import { MIN_COLUMNS, NARROW_TEXT } from "./constants";
 import type { ToolCall } from "./controller";
+import {
+	frameRows,
+	INLINE_HINT,
+	INLINE_MIN_COLUMNS,
+	INLINE_NARROW_TEXT,
+	inlineColumns,
+	inlineRows,
+	isToggleKey,
+} from "./inline";
 import {
 	customArgv,
 	detectPaneHost,
@@ -47,8 +58,7 @@ import {
 } from "./settings";
 import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
-export const NO_HOST_TEXT =
-	'filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij (or a "launch" command in /filetree-config).';
+export const NO_VIEW_TEXT = "filetree needs a split pane (Windows Terminal, tmux or Zellij) or omp's interactive view.";
 export const NO_BUN_TEXT = "filetree needs bun on PATH to run its pane; it was not found.";
 export const SELECTION_TYPE = "com.mort-sh.filetree.selection";
 
@@ -125,6 +135,14 @@ interface Shared {
 	saveTimer: unknown;
 	connectTimer: unknown;
 	generation: number;
+	/** The running pane is the headless `--inline` one, drawn in an omp view. */
+	inline: boolean;
+	/** The inline pane's last frame. */
+	frame: { lines: string[]; cursor: { x: number; y: number } | null } | null;
+	/** The open inline view (null while hidden). */
+	view: { close(): void; repaint(): void } | null;
+	/** The frame size last sent to the inline pane. */
+	viewSize: { columns: number; rows: number } | null;
 }
 
 const newShared = (): Shared => ({
@@ -142,6 +160,10 @@ const newShared = (): Shared => ({
 	saveTimer: null,
 	connectTimer: null,
 	generation: 0,
+	inline: false,
+	frame: null,
+	view: null,
+	viewSize: null,
 });
 
 const SHARED_KEY = Symbol.for("com.mort-sh.filetree.shared");
@@ -210,10 +232,23 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		}
 	};
 
+	/** Close the inline view (if open) without telling the pane: it is going away or was told already. */
+	const closeView = () => {
+		const view = shared.view;
+		shared.view = null;
+		try {
+			view?.close();
+		} catch {}
+	};
+
 	const dropBridge = async () => {
 		const bridge = shared.bridge;
 		shared.bridge = null;
 		++shared.generation;
+		closeView();
+		shared.inline = false;
+		shared.frame = null;
+		shared.viewSize = null;
 		shared.selected = null;
 		shared.inflight.clear();
 		for (const resolve of shared.replies.values()) resolve("");
@@ -258,8 +293,13 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					} else notify(m.text);
 					break;
 				}
+				case "frame":
+					shared.frame = { lines: m.lines, cursor: m.cursor };
+					shared.view?.repaint();
+					break;
 				case "width":
-					if (m.of > 0 && m.columns > 0 && shared.settings) {
+					// The inline view's size is omp's, not a width the user gave the pane.
+					if (!shared.inline && m.of > 0 && m.columns > 0 && shared.settings) {
 						const size = clampSize(m.columns / m.of);
 						if (Math.abs(size - shared.settings.size) >= 0.005) {
 							shared.settings = { ...shared.settings, size };
@@ -282,6 +322,71 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			}
 		});
 
+	/** No `launch` command and no split-pane host: the pane runs headless and omp draws it. */
+	const inlineMode = (settings: Settings) =>
+		!settings.launch.trim() && detectPaneHost(deps.env, deps.platform) === null;
+
+	/** Tell the inline pane its frame size when it changed. */
+	const sendSize = (columns: number, rows: number) => {
+		const last = shared.viewSize;
+		if (last && last.columns === columns && last.rows === rows) return;
+		shared.viewSize = { columns, rows };
+		send({ t: "size", columns, rows });
+	};
+
+	/** Show the inline view (no-op when shown or when the pane is a split pane). Never awaited: it holds focus. */
+	const showView = (ctx: ExtensionContext) => {
+		if (!shared.inline || !shared.bridge || shared.view) return;
+		const generation = shared.generation;
+		let mine: Shared["view"] = null;
+		// The view went away without `hideView` (omp dropped it): the pane stops painting too.
+		const settle = () => {
+			if (shared.view !== mine || !mine) return;
+			shared.view = null;
+			if (generation === shared.generation) send({ t: "shown", shown: false });
+		};
+		try {
+			const opened = ctx.ui.custom<void>((ui, theme, _keys, done) => {
+				let closed = false;
+				mine = {
+					close: () => {
+						if (closed) return;
+						closed = true;
+						done(undefined);
+					},
+					repaint: () => ui.requestRender(),
+				};
+				shared.view = mine;
+				const size = ui.size();
+				sendSize(inlineColumns(size.columns), inlineRows(size.rows));
+				send({ t: "shown", shown: true });
+				return {
+					render(width: number): readonly string[] {
+						const rows = inlineRows(ui.size().rows);
+						if (generation === shared.generation) sendSize(inlineColumns(width), rows);
+						const hint = width >= INLINE_HINT.length + 1 ? INLINE_HINT : "Ctrl+B prompt · Ctrl+C close";
+						return [...frameRows(shared.frame, rows), theme.fg("muted", ` ${hint}`)];
+					},
+					handleInput(data: string): void {
+						// Handled here, before anything reaches the pane: a hung or dead pane cannot keep the focus.
+						if (isToggleKey(data)) hideView();
+						else if (generation === shared.generation) send({ t: "input", data });
+					},
+				};
+			});
+			Promise.resolve(opened).then(settle, settle);
+		} catch {
+			settle();
+		}
+	};
+
+	/** Hide the inline view; the pane keeps running (and keeps its selection for the next prompt). */
+	const hideView = () => {
+		if (!shared.view) return;
+		closeView();
+		send({ t: "shown", shown: false });
+	};
+
 	type Launched = { ok: true } | { ok: false; error: string };
 
 	/** Start the pane process next to omp. `bridge` is already listening. */
@@ -295,6 +400,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		if (!bun) return { ok: false, error: NO_BUN_TEXT };
 		const command = paneCommand({ bun, mainTs: deps.mainTs, address: bridge.address, token: bridge.token });
 		const cwd = path.resolve(ctx.cwd);
+		if (shared.inline) return deps.spawn([...command, "--inline"], cwd);
 		if (settings.launch.trim()) {
 			const argv = customArgv(settings.launch, command, cwd);
 			if (!argv) return { ok: false, error: "the launch command is empty" };
@@ -322,12 +428,15 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				return { ok: false, error: e instanceof Error ? e.message : String(e) };
 			}
 		}
-		return { ok: false, error: NO_HOST_TEXT };
+		return { ok: false, error: NO_VIEW_TEXT };
 	};
 
-	/** True when a pane could be started here at all. */
-	const hasHost = (settings: Settings) =>
-		settings.launch.trim() !== "" || detectPaneHost(deps.env, deps.platform) !== null;
+	/** Why the tree cannot open here now (no host at all, or a terminal too narrow), or null. */
+	const refusal = (ctx: ExtensionContext, settings: Settings): string | null => {
+		if (!inlineMode(settings)) return columns() < MIN_COLUMNS ? NARROW_TEXT : null;
+		if (typeof ctx.ui.custom !== "function") return NO_VIEW_TEXT;
+		return columns() < INLINE_MIN_COLUMNS ? INLINE_NARROW_TEXT : null;
+	};
 
 	const startPane = async (ctx: ExtensionContext, focus: boolean): Promise<string | null> => {
 		const settings = await settingsOf();
@@ -355,6 +464,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			return `filetree could not open its socket: ${e instanceof Error ? e.message : String(e)}`;
 		}
 		shared.bridge = bridge;
+		shared.inline = inlineMode(settings);
 		shared.lastCwd = ctx.cwd;
 		// Auto-sizing only where this glue itself splits the pane off with tmux or Zellij: the new pane then gets its own
 		// `TMUX_PANE` / `ZELLIJ_PANE_ID`. A custom `launch` (another terminal, another pane) would leave it holding omp's.
@@ -408,22 +518,25 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 
 	const restartPane = async (ctx: ExtensionContext) => {
 		if (!shared.bridge) return;
+		const shown = shared.view !== null;
 		await dropBridge();
 		const err = await openPane(ctx, false);
 		if (err) notify(err, "warning");
+		else if (shown) showView(ctx);
 	};
 
 	const filetreeCommand = async (args: string, ctx: ExtensionCommandContext) => {
 		shared.ctx = ctx;
 		const settings = await settingsOf();
-		if (!hasHost(settings)) return notify(NO_HOST_TEXT, "warning");
-		if (deps.columns() < MIN_COLUMNS) return notify(NARROW_TEXT, "warning");
+		const refused = refusal(ctx, settings);
+		if (refused) return notify(refused, "warning");
 		const fresh = !shared.bridge && !shared.opening;
 		const err = await openPane(ctx, true);
 		if (err) return notify(err, "error");
 		const bridge = shared.bridge as Bridge | null;
 		if (!bridge) return;
-		if (!fresh) send({ t: "focus" });
+		if (shared.inline) showView(ctx);
+		else if (!fresh) send({ t: "focus" });
 		const id = shared.nextReply++;
 		const { promise: text, resolve } = Promise.withResolvers<string>();
 		shared.replies.set(id, resolve);
@@ -505,11 +618,12 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				shared.ctx = ctx;
 				const settings = await settingsOf();
 				if (shared.opening) await shared.opening;
-				if (shared.bridge) return dropBridge();
-				if (!hasHost(settings)) return notify(NO_HOST_TEXT, "warning");
-				if (columns() < MIN_COLUMNS) return notify(NARROW_TEXT, "warning");
+				if (shared.bridge) return shared.inline ? showView(ctx) : dropBridge();
+				const refused = refusal(ctx, settings);
+				if (refused) return notify(refused, "warning");
 				const err = await openPane(ctx, false);
 				if (err) notify(err, "warning");
+				else showView(ctx);
 			},
 		});
 
@@ -525,7 +639,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					if (c && shared.bridge) send({ t: "light", light: !c.ui.theme.dark });
 				}),
 			);
-			if (settings.start !== "on" || columns() < MIN_COLUMNS || !hasHost(settings) || shared.bridge) return;
+			if (settings.start !== "on" || refusal(ctx, settings) || shared.bridge) return;
 			const err = await openPane(ctx, false);
 			if (err && !(err === NO_BUN_TEXT && shared.bunWarned)) {
 				shared.bunWarned ||= err === NO_BUN_TEXT;

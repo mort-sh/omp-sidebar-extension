@@ -1,5 +1,5 @@
 // The pane program's logic, written against small injectable interfaces so it runs without a real TTY or socket.
-import { FIT_MIN_COLUMNS, FIT_MS, JUMP_BLUR_MS } from "../constants";
+import { FIT_MIN_COLUMNS, FIT_MS, JUMP_BLUR_MS, MIN_COLUMNS } from "../constants";
 import { FileTreeController } from "../controller";
 import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
 import type { OmpMessage, PaneMessage } from "../protocol";
@@ -21,6 +21,13 @@ export interface Terminal {
 	onInput(cb: (data: string | Uint8Array) => void): () => void;
 	/** Called once on exit, after the leave sequence was written (restore raw mode, stop reading). */
 	dispose?(): void;
+	/**
+	 * Inline (`--inline`): takes each finished frame that changed instead of escape sequences; `write` then only gets the
+	 * enter/leave, title and OSC 52 sequences, which go nowhere.
+	 */
+	present?(lines: string[], cursor: { x: number; y: number } | null): void;
+	/** Inline: the view is hidden, so the app neither paints nor ticks. */
+	readonly hidden?: boolean;
 }
 
 /** One connection to the omp extension. */
@@ -48,6 +55,11 @@ export interface AppOptions {
 	env?: Record<string, string | undefined>;
 	/** Build the pane resizers that may be this pane's; default: from the tmux and Zellij variables in `env`. */
 	makeSizers?: (host: PaneHost) => PaneSizer[];
+	/**
+	 * Drawn by omp inside its own screen (`--inline`): no pane to resize, no `width` reports (omp's view size is not
+	 * the user's `size`), and `/filetree` is never refused as narrow (nothing is split off).
+	 */
+	inline?: boolean;
 }
 
 /** Alternate screen, hidden cursor, SGR mouse with any-motion, bracketed paste, focus reporting. */
@@ -155,9 +167,17 @@ export class PaneApp {
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
 		const host = this.host;
-		this.sizers = opts.makeSizers
-			? opts.makeSizers(host)
-			: paneSizers(opts.env ?? process.env, (argv, init) => host.run(argv, init));
+		this.sizers = opts.inline
+			? []
+			: opts.makeSizers
+				? opts.makeSizers(host)
+				: paneSizers(opts.env ?? process.env, (argv, init) => host.run(argv, init));
+	}
+
+	/** Paint the whole frame again (inline: the view was shown, so the next frame goes out even if unchanged). */
+	refresh(): void {
+		this.prevLines = null;
+		this.host.invalidate();
 	}
 
 	/** Enter the alternate screen, start listening and (demo) load the directory. */
@@ -268,7 +288,7 @@ export class PaneApp {
 				return ctl.sessionRestart(m.source, m.cwd);
 			case "command": {
 				this.ompColumns = m.columns;
-				const text = await ctl.command(m.args, m.columns);
+				const text = await ctl.command(m.args, this.opts.inline ? Math.max(m.columns, MIN_COLUMNS) : m.columns);
 				this.send({ t: "reply", id: m.id, text });
 				return;
 			}
@@ -324,6 +344,10 @@ export class PaneApp {
 	private paint(cached = false): void {
 		const ctl = this.ctl;
 		if (!ctl || this.closed || this.painting) return;
+		if (this.term.hidden) {
+			this.updateTick(false);
+			return;
+		}
 		this.painting = true;
 		try {
 			this.checkSelected();
@@ -353,6 +377,14 @@ export class PaneApp {
 
 	private write(frame: Frame, size: { columns: number; rows: number }): void {
 		const full = !this.prevLines || this.prevLines.length !== size.rows;
+		if (this.term.present) {
+			const cursor = frame.cursor ? `${frame.cursor.x},${frame.cursor.y}` : "";
+			if (full || cursor !== this.prevCursor || frame.lines.some((line, y) => this.prevLines?.[y] !== line))
+				this.term.present(frame.lines, frame.cursor ?? null);
+			this.prevCursor = cursor;
+			this.prevLines = frame.lines;
+			return;
+		}
 		let out = "";
 		frame.lines.forEach((line, y) => {
 			if (full || this.prevLines?.[y] !== line) out += `\x1b[${y + 1};1H${line}`;
@@ -527,7 +559,7 @@ export class PaneApp {
 		// A sizer that reads no window here (a floating pane, one alone in its tab, variables that name another pane)
 		// leaves no width worth a fraction: omp's window is not the pane's. Without a sizer (Windows Terminal, a `launch`
 		// command) omp's window is the best there is.
-		if (window === null && this.sizers.length > 0) return;
+		if (this.opts.inline || (window === null && this.sizers.length > 0)) return;
 		this.send({ t: "width", columns, of: window?.columns ?? this.ompColumns });
 	}
 

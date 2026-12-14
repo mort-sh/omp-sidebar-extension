@@ -15,12 +15,14 @@
 
 This is a terminal split pane, not an in-app sidebar. omp 19 extensions cannot draw a non-modal side panel, so the tree
 runs as its own Bun program in a pane to the right of omp. A thin extension launches that pane, feeds it omp's tool
-activity over a local socket and relays its answers.
+activity over a local socket and relays its answers. Where no split pane can be opened, the same program runs without
+a terminal of its own and omp shows its frames in a view under the transcript (see
+[Without a split pane](#without-a-split-pane)).
 
 | Piece | What it does |
 |---|---|
 | **The pane** | A file tree with git status, line counts, a date, age, size, lines-of-code or file-count column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
-| **`Ctrl+B`** | Opens or closes the sidebar from omp without moving focus. |
+| **`Ctrl+B`** | Opens or closes the sidebar from omp without moving focus; without a split pane, shows or hides the tree inside omp. |
 | **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory, which the tree then follows). |
 | **`/filetree-config [key] [value]`** | Changes a setting; a running pane restarts so the setting applies. |
 | **Selected file** | The file you select in the tree is added to your next prompt as context. |
@@ -31,10 +33,11 @@ activity over a local socket and relays its answers.
 
 ## Install
 
-Requires omp 19, [Bun](https://bun.sh) 1.3.7 or newer on `PATH` (the pane is a Bun program), and a terminal that can
-place a split pane: [Windows Terminal](https://github.com/microsoft/terminal), [tmux](https://github.com/tmux/tmux) or
-[Zellij](https://zellij.dev), or any other terminal through a `launch` command (see [Settings](#settings)). The omp
-terminal must be at least 110 columns wide.
+Requires omp 19 and [Bun](https://bun.sh) 1.3.7 or newer on `PATH` (the pane is a Bun program). The tree shows in a
+split pane in [Windows Terminal](https://github.com/microsoft/terminal), [tmux](https://github.com/tmux/tmux) or
+[Zellij](https://zellij.dev), or in any other terminal through a `launch` command (see [Settings](#settings)); a split
+pane needs an omp terminal at least 110 columns wide. In any other terminal it shows inside omp
+([Without a split pane](#without-a-split-pane)), from 40 columns.
 
 ```bash
 git clone https://github.com/mort-sh/omp-sidebar-extension
@@ -61,6 +64,25 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
 </p>
+
+## Without a split pane
+
+Outside tmux, Zellij and Windows Terminal, and without a `launch` command (iTerm2, Ghostty, Terminal.app, kitty, the
+VS Code terminal, ...), `Ctrl+B` starts the pane program in the background and shows its tree in omp's own view, in the
+composer's place, about 60% of the screen high (at most 140 columns wide), with omp's transcript still updating above it.
+
+<p align="center">
+  <img src="docs/images/inline.svg" alt="omp's transcript with a user message and a Read tool block, and under it the file tree drawn inside omp, followed by the hint row: Ctrl+B back to the prompt, Ctrl+C close the tree" width="809">
+</p>
+
+What differs from a split pane:
+
+- **The view holds the keyboard while it is shown.** `Ctrl+B` hides it and gives the prompt back; the tree keeps running
+  hidden, so the file you selected still goes with your next prompt, and `Ctrl+B` shows it again as you left it.
+- **There is no mouse.** omp hands the view keys and pastes only, so use the keys (`j`/`k`/`h`/`l`, `o`, `s`, `e`, ...).
+- **`Ctrl+C` closes the tree** (the header's `X` needs a mouse); `/filetree` and `Ctrl+B` start it again.
+- **`start on`** starts the tree hidden when a session starts, so it follows the agent from the beginning without
+  taking the prompt. The pane is never resized, so `size` and `autosize` do not apply.
 
 ## The pane
 
@@ -253,12 +275,9 @@ Keys and enumerated values complete with Tab. Settings are saved in `sidebar-ext
 Beside it, `sidebar-extension-state.json` lists the folders the tree was rooted at, for the `z` list; it is readable by
 you only (mode 600), and panes of several sessions add to it without losing each other's visits.
 
-Without a pane host, `/filetree` says so instead of opening anything. In a terminal narrower than 110 columns it asks
-you to widen it first, and without Bun on `PATH` it says that the pane needs Bun.
-
-<p align="center">
-  <img src="docs/images/no-host.svg" alt="The /filetree command followed by omp's warning that filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij, or a launch command" width="809">
-</p>
+Without a pane host, `/filetree` shows the tree inside omp ([Without a split pane](#without-a-split-pane)). For a split
+pane in a terminal narrower than 110 columns (inside omp: 40 columns) it asks you to widen it first, and without Bun on
+`PATH` it says that the pane needs Bun.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
@@ -271,7 +290,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `activity` | `reads and writes`, `writes`, `reads`, `none` | `reads and writes` | Which agent activity shimmers. |
 | `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set; `auto` follows omp's symbol preset. |
 | `follow` | `on`, `off` | `on` | The tree scrolls to what the agent touches. |
-| `start` | `on`, `off` | `off` | Open the pane when a session starts (only in a wide enough, supported terminal). |
+| `start` | `on`, `off` | `off` | Open the pane when a session starts (only in a wide enough terminal); without a split pane, start the tree hidden. |
 | `column` | `date`, `age`, `size`, `loc`, `files` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), its size, its non-blank lines, or a folder's file count. A folder shows its newest file, total size, total lines or files below it. `Σ` and `e` change it, and save what they stop on here. |
 | `dates` | `year-month-day`, `day-month`, `month-day` | `year-month-day` | How the date column writes a day: `2026-11-04 15:40`, `04-11 15:40` or `11-04 15:40`. |
 | `clock` | `24h`, `12h` | `24h` | How the date column writes the time: `15:40` or `3:40 PM`. |
@@ -285,7 +304,7 @@ you to widen it first, and without Bun on `PATH` it says that the pane needs Bun
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
 | `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Zellij resizes in steps of 5% of the tab's pane area, so there the pane grows by whole steps until the tree fits (never past `size`, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
-| `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij. |
+| `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij, and otherwise shows the tree inside omp. |
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
 the pane's argv words and `{cwd}` to the session's working directory; without `{command}` the pane words are appended.
@@ -428,8 +447,7 @@ docs/               omp19-findings.md and the generated pictures in images/
 The pictures in this README are not hand-drawn: `scripts/screenshots.ts` runs the real pane program on a headless
 terminal with a fake host and a manual clock, and converts the terminal's cells to SVG with `scripts/term-svg.ts`. The
 script itself draws only the window frame, the omp stand-in on the left of the hero and the one-column divider between
-it and the pane, the `/filetree` prompt line and the `Warning:` prefix and colour of the extension's own no-host
-message. Two runs give identical files, and `bun scripts/screenshots.ts --check` (run by `bun test`) fails when a
+it and the pane, the omp transcript above the inline view and that view's hint row. Two runs give identical files, and `bun scripts/screenshots.ts --check` (run by `bun test`) fails when a
 picture differs from what the pane draws now.
 Nerd Font icons are drawn as vector outlines taken from the pinned Symbols Nerd Font Mono (v3.5.1, see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) and committed as `scripts/nerd-glyphs.json`, so they look right on

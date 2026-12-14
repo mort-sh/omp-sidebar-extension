@@ -211,6 +211,53 @@ with its release (0.46.1: `b1a5f508d9876e28bb24ae095ddea3168a74522b8ddb6b1b9f556
   `test/fit.test.ts` runs the rule as a closed loop against a model of Zellij's unrounded width. Verified by: the
   review's runs (not repeated here) and the unit tests.
 
+## The inline view (`ctx.ui.custom` with a rows object)
+
+Without a split-pane host the pane program runs headless (`--inline`) and the glue draws its `frame` messages in a
+`custom()` view. Facts it rests on (read in 19.4.9; "probe" = a probe extension in the omp 19.6.1 binary on PATH, run
+in a 100x30 PTY through `@xterm/headless`, no prompt sent, 2026-12-14):
+
+- A rows object is `{ render(width), handleInput?, dispose? }` (`SRC/extensibility/extensions/render-types.ts:18-27`);
+  the factory gets `ui` with `requestRender`, `size`, `suspend` (`:48-61`) and `done`
+  (`SRC/extensibility/extensions/types.ts:327-332`); options `{ overlay, fullscreen, mouse, onHandle, signal }` (`:313-324`).
+- Without `overlay` the view goes in the composer's place (`SRC/modes/controllers/extension-ui-controller.ts:1672-1675`);
+  `onHandle` is called only for overlays (`:1676-1693`, `types.ts:320`; probe: not called). An overlay off Tern is full
+  width at the bottom edge (`modes/controllers/extension-ui-blocks.tsx:13-24`) and covers the transcript.
+- Rows are cut to `width` (`SRC/ui/extensions/render-output.tsx:103-106`; probe: yes). Taller than the screen: the
+  composer-place view keeps its last rows (pi-tui `term/backend.ts:1497-1503`; probe: rows 30-59 of 60), an overlay or
+  fullscreen view its first (`backend.ts:1106-1112, 1140-1142`; probe: rows 0-29). The glue therefore asks for fewer rows
+  than the screen has.
+- `handleInput` gets each key's raw bytes (releases dropped) and each paste as `\x1b[200~…\x1b[201~`
+  (`render-output.tsx:137-153`; probe: `j`, `\x02`, `\x1b[98;5u`, `\x1b`, `\x1b[A` and a paste arrived byte for byte).
+- No mouse reaches a rows object: its canvas has no `onMouse` (`render-output.tsx:137-153`) and `onTerminalInput`
+  forwards keys and pastes only (`extension-ui-controller.ts:1706-1716`). Probe: an SGR click reached neither.
+- Extension shortcuts are looked up only by the composer's key handler (`SRC/modes/controllers/input-controller.ts:745`,
+  `:836-868`), so while the view has focus Ctrl+B reaches `handleInput`, not the shortcut (probe: yes; after closing,
+  the shortcut fired). The glue handles Ctrl+B there itself.
+- omp turns on kitty keyboard flags 1|4 (disambiguate, alternate keys) where the terminal supports them, else xterm
+  modifyOtherKeys (pi-tui `driver/process/terminal-input.ts:1073-1077`), so Esc, Ctrl+letters and Alt chords arrive as
+  `CSI … u` or `CSI 27;m;cp ~`; `src/pane/input.ts` decodes both to the legacy events.
+- `custom()` only mounts UI (`extension-ui-controller.ts:1630-1700`); a handler that does not await it returns at once.
+  Real omp run (`scripts/omp-smoke.ts`, no prompt) at 80x30, 140x40 and 200x50: Ctrl+B shows the tree under the
+  transcript, keys reach it, Ctrl+B hides it and the composer takes text, `/filetree src` shows it and replies, Ctrl+C
+  closes it.
+- `setWidget` rows factories have no row cap (the 10-line cap is for string arrays, `SRC/ui/dock/widgets.tsx:32-33`;
+  probe: 15 rows) and repaint through `ui.requestRender()` (probe: yes); `/new` and `/resume` clear widgets
+  (`extension-ui-controller.ts:428-432`, `:470`).
+- An unhandled rejection or uncaught exception in omp's process ends the session (`pi-utils/src/postmortem.ts:844-884`):
+  why the tree stays a separate process here too.
+
+## Other `openTerminal` providers (not used)
+
+- Herdr (`SRC/subprocess/terminal-launch/herdr.ts:16-32`): pane placement types `/bin/sh <script>` into the new pane's
+  shell (`:43-60`, `:99-131`), so the shell outlives the program; no split ratio in the request; `result.id` is the pane id.
+  Session: `HERDR_ENV=1` or `HERDR_{PANE,TAB,WORKSPACE}_ID` (pi-tui `driver/mux/detect.ts:19`); the desktop app
+  (`HC_TERMINAL_ID`, `detect.ts:95-97`) rejects direction, focus and label (`herdr.ts:193-198`). Rejected on Windows.
+- cmux (`cmux.ts:5-24`, `:41-67`) and Orca (`orca.ts:13-32`, `:72-209`) type shell text and need
+  `shellGrammar: "posix"` (`validate.ts:118-127`), which nothing proves for the user's shell; Orca pane splits have no
+  focus option and its `id` is the terminal handle. omp's detection order is herdr, tmux, screen, zellij, cmux, wmux,
+  then Orca (`detect.ts:32`, `:54-60`); none of these helpers is exported from the package root. Verified by: read.
+
 ## IPC and PTY on Windows
 
 - Named pipes `\\.\pipe\<name>` work with `node:net` under Bun 1.4.1 (listen and connect), with token-first-line
@@ -235,3 +282,7 @@ with its release (0.46.1: `b1a5f508d9876e28bb24ae095ddea3168a74522b8ddb6b1b9f556
 | What tmux does with a `resize-pane -x` below its minimum pane width (the pane treats any resize within 1 s of its own request at the same window width as that request) | resize-pane to 1 column and read `#{pane_width}` |
 | Spike claims about the TUI render path (lines quoted from the earlier spike) | re-read those lines after an upgrade |
 | Behaviour with several omp processes sharing one terminal window | open two omp sessions and `/filetree` in both |
+| The inline view while the agent runs a turn: activity shows in the tree and the transcript keeps updating above it (only code reading and runs without a prompt) | open the inline view, send a prompt from another omp session's view or before opening, watch |
+| The inline view in real kitty-protocol terminals (Ghostty, kitty, WezTerm): the decoding is unit-tested and the PTY runs used xterm.js, which speaks no kitty protocol | open it there and press Esc, Ctrl+C, Ctrl+B |
+| Inline view cost on large trees (frames go over the socket as whole lines at up to 11 per second while the tree shimmers) | time a repo with thousands of open rows |
+| Herdr, cmux and Orca as pane hosts (researched, not built) | a real session of each |

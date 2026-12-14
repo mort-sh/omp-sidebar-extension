@@ -5,16 +5,16 @@
 // Every pane row comes from the real pane program: a `PaneApp` runs on an @xterm/headless terminal
 // (test/pane-harness.ts) with a fake host on a manual clock, and scripts/term-svg.ts converts the xterm buffer cells
 // to SVG. The script itself draws only the window frame, the omp stand-in on the left of the hero and the one-column
-// divider between it and the pane, the `/filetree` prompt line and the `Warning:` prefix and colour of the extension's
-// own no-host message. Nothing reads the wall clock, so two runs give identical files.
+// divider between it and the pane, the omp transcript above the inline view and that view's hint row (drawn by the
+// extension itself, from the same text). Nothing reads the wall clock, so two runs give identical files.
 // The pane runs with `glyphs: "nerd"`; its Nerd Font icons are drawn as vector outlines from scripts/nerd-glyphs.json
 // (GitHub shows README SVGs without web fonts, so icon characters in <text> would be tofu).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { IBufferCell } from "@xterm/headless";
 import { ADD_COLOR, DEL_COLOR, FLASH_MS } from "../src/constants";
-import { NO_HOST_TEXT } from "../src/extension";
 import { DEFAULT_OPTIONS, type HostEntry, type HostStat, type Options } from "../src/host";
+import { INLINE_HINT } from "../src/inline";
 import { formatLoc } from "../src/loc";
 import { PaneApp } from "../src/pane/app";
 import { TONES } from "../src/shell";
@@ -41,6 +41,7 @@ import {
 	rgb,
 	rowText,
 	type Style,
+	stack,
 	wrap,
 } from "./term-svg";
 
@@ -549,14 +550,33 @@ async function preview(): Promise<Grid> {
 	return grid;
 }
 
-/** omp prints the notice as a warning line under the command. omp draws that, so the script does. */
-function noHost(): Grid {
-	const lines = wrap(`Warning: ${NO_HOST_TEXT}`, 88);
-	const g = emptyGrid(92, lines.length + 3);
-	put(g, 2, 1, "›", { fg: FRAME.accent });
-	put(g, 4, 1, "/filetree", { fg: FRAME.text });
-	for (const [i, line] of lines.entries()) put(g, 2, 3 + i, line, { fg: FRAME.accent });
-	return g;
+/**
+ * Without a split pane: omp's transcript (drawn by the script) above the inline view, whose rows are the real pane
+ * program's frame at the view's width, then the extension's hint row.
+ */
+async function inline(): Promise<Grid> {
+	const shot = await bootShot(PROJECT, { columns: 92, rows: 20 });
+	await withActivity(shot);
+	const tree = await capture(shot);
+	expectActivity(tree);
+
+	const top = emptyGrid(92, 8);
+	put(top, 1, 1, " ".repeat(90), { bg: FRAME.userMessage });
+	put(top, 3, 1, "add a /users route and commit it", { fg: FRAME.text, bg: FRAME.userMessage });
+	const usersLines = USERS_TS.split("\n");
+	toolBlock(
+		top,
+		1,
+		3,
+		90,
+		"Read src/routes/users.ts",
+		usersLines.slice(0, 2).map((l, i) => [`${String(i + 1).padStart(3)} `, l, {}]),
+	);
+	const hint = emptyGrid(92, 1);
+	put(hint, 1, 0, INLINE_HINT, { fg: FRAME.dim });
+	const grid = stack(stack(top, tree), hint);
+	once(grid, INLINE_HINT);
+	return grid;
 }
 
 const SCENES: { name: string; title: string; build: () => Promise<Grid> | Grid }[] = [
@@ -571,7 +591,7 @@ const SCENES: { name: string; title: string; build: () => Promise<Grid> | Grid }
 	{ name: "split", title: "File Tree", build: split },
 	{ name: "search", title: "File Tree", build: search },
 	{ name: "preview", title: "File Tree", build: preview },
-	{ name: "no-host", title: "omp — /filetree", build: noHost },
+	{ name: "inline", title: "omp — acme", build: inline },
 ];
 
 // ---------------------------------------------------------------------------------------------- write or check
