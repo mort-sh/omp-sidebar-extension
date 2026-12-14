@@ -37,8 +37,9 @@ src/pane/app.ts       pane program logic over injectable Terminal/Transport/Pane
 src/pane/fit.ts       pure: where auto-sizing asks the pane to go (tmux: the width; Zellij: whole steps, shrink hysteresis)
 src/pane/main.ts      entry: `bun src/pane/main.ts --connect <address> [--token t] [--inline]` or `--demo [dir]`; FrameTerminal/InlineTransport for `--inline`
 src/inline.ts         pure glue helpers of the inline view: hide-key bytes, view rows/columns, caret cell, hint row
-src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /filetree-config
-src/settings.ts       settings persisted as JSON in omp's agent dir (the upstream options + size + autosize + launch)
+src/keys.ts           pure: shortcut chords (parse omp key ids, labels, their legacy/kitty/modifyOtherKeys bytes)
+src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /sidebar (alias /filetree-config), the toggle and focus shortcuts
+src/settings.ts       settings persisted as JSON in omp's agent dir (the upstream options + size, autosize, maxWidth, minWidth, launch, toggleKey, focusKey, viewHeight)
 src/launch.ts         pure: pane host detection (wt/tmux/zellij), wt argv, custom launch template, openTerminal requests
 src/bridge.ts         IPC server for one pane (named pipe / 0700 unix socket, token first line, queue until ready)
 src/tool-map.ts       pure: omp tool_call/tool_result events -> the pane's ToolCall/ToolResult (path normalisation)

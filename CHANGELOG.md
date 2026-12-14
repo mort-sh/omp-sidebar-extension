@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Without tmux, Zellij, Windows Terminal or a `launch` command, `Ctrl+B` and `/filetree` show the tree inside omp under the transcript; `Ctrl+B` hides it again and the selected file still reaches your next prompt.
+- `/sidebar` opens a settings menu and sets keys directly (`/filetree-config` still works); new settings `toggleKey` (the shortcut, or `off`), `focusKey`, `maxWidth` and `minWidth` for auto-sizing, and `viewHeight` for the tree inside omp.
 
 ## 0.3.0 - 2026-12-12
 

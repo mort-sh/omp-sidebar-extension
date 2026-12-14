@@ -106,3 +106,52 @@ test("pane options carry the host's nerd hint", () => {
 	expect(toOptions(DEFAULT_SETTINGS, true).nerdHint).toBe(true);
 	expect("size" in toOptions(DEFAULT_SETTINGS, false)).toBe(false);
 });
+
+test("an old settings file without the new keys loads unchanged, the new keys at their defaults; bad values fall back", async () => {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ft-set-new-"));
+	const file = path.join(dir, "sidebar-extension.json");
+	try {
+		await fs.writeFile(file, JSON.stringify({ start: "on", size: 0.3, column: "date", launch: "x {command}" }));
+		const loaded = await loadSettings(file);
+		expect(loaded).toEqual({ ...DEFAULT_SETTINGS, start: "on", size: 0.3, column: "date", launch: "x {command}" });
+		expect(loaded).toMatchObject({
+			toggleKey: "ctrl+b",
+			focusKey: "off",
+			maxWidth: "off",
+			minWidth: "30",
+			viewHeight: 0.6,
+		});
+		await fs.writeFile(
+			file,
+			JSON.stringify({ toggleKey: "b", focusKey: "Alt+F", maxWidth: "wide", minWidth: "0", viewHeight: 5 }),
+		);
+		expect(await loadSettings(file)).toMatchObject({
+			toggleKey: "ctrl+b",
+			focusKey: "alt+f",
+			maxWidth: "off",
+			minWidth: "30",
+			viewHeight: 0.9,
+		});
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("setSetting validates the width limits, shortcuts and view height", () => {
+	const s = DEFAULT_SETTINGS;
+	const ok = (key: string, raw: string) => {
+		const r = setSetting(s, key, raw);
+		if (!r.ok) throw new Error(r.error);
+		return r.settings;
+	};
+	expect(ok("maxWidth", "60").maxWidth).toBe("60");
+	expect(ok("maxWidth", "off").maxWidth).toBe("off");
+	expect(setSetting(s, "maxWidth", "0").ok).toBe(false);
+	expect(ok("minWidth", "20").minWidth).toBe("20");
+	expect(setSetting(s, "minWidth", "off").ok).toBe(false);
+	expect(ok("toggleKey", "Shift+Ctrl+T").toggleKey).toBe("ctrl+shift+t");
+	expect(ok("focusKey", "off").focusKey).toBe("off");
+	expect(setSetting(s, "toggleKey", "q").ok).toBe(false);
+	expect(ok("viewHeight", "0.1").viewHeight).toBe(0.2);
+	expect(setSetting(s, "viewHeight", "tall").ok).toBe(false);
+});

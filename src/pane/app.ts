@@ -39,6 +39,9 @@ export interface Transport {
 	close(): void;
 }
 
+/** `hello.autosize`: the fraction of the window and the optional column limits. */
+export type AutosizeLimits = { size: number; min?: number; max?: number };
+
 export interface AppOptions {
 	terminal: Terminal;
 	/** `null`/absent = demo mode (no IPC). */
@@ -47,7 +50,7 @@ export interface AppOptions {
 	makeHost?: (hooks: HostHooks) => PaneHost;
 	onExit?: (code: number) => void;
 	/** Demo mode: show this directory with default options (and auto-sizing at `autosize.size`, where possible). */
-	demo?: { dir: string; options?: Partial<Options>; autosize?: { size: number } };
+	demo?: { dir: string; options?: Partial<Options>; autosize?: AutosizeLimits };
 	/** Wait for the rest of an escape sequence before reporting a lone ESC (ms). */
 	escMs?: number;
 	/** Quiet time after the last resize before `{t:"width"}` is sent (ms). */
@@ -111,9 +114,9 @@ export class PaneApp {
 	private readonly sizers: PaneSizer[];
 	private sizer: PaneSizer | null = null;
 	/** Auto-sizing is on for this pane: the `size` limit from `hello`. Null when off, stopped or impossible. */
-	private fit: { size: number } | null = null;
+	private fit: AutosizeLimits | null = null;
 	/** Auto-sizing (`hello`) whose start found no window: tried once more on a settle before `until` (`startFit`). */
-	private unstarted: { size: number; until: number } | null = null;
+	private unstarted: { limits: AutosizeLimits; until: number } | null = null;
 	private windowColumns = 0;
 	/** Columns one resize request moves the pane by: 1 in tmux, 5% of the window in Zellij. */
 	private step = 1;
@@ -258,7 +261,7 @@ export class PaneApp {
 		await ctl.sessionRestart("startup", m.cwd);
 		this.send({ t: "ready" });
 		this.host.invalidate();
-		if (m.autosize) await this.startFit(m.autosize.size);
+		if (m.autosize) await this.startFit(m.autosize);
 	}
 
 	private async onMessage(m: OmpMessage): Promise<void> {
@@ -535,7 +538,7 @@ export class PaneApp {
 		const unstarted = this.unstarted;
 		this.unstarted = null;
 		if (unstarted && window !== null && this.host.now() <= unstarted.until) {
-			return this.beginFit(unstarted.size, window);
+			return this.beginFit(unstarted.limits, window);
 		}
 		if (this.fit) {
 			if (window !== null && window.columns !== this.windowColumns) {
@@ -608,16 +611,16 @@ export class PaneApp {
 	 * within a second of the start, and then that settle is not the user's. A later one is judged as any other. Likewise
 	 * a resize still settling when fitting starts at the width it brought is not the user's.
 	 */
-	private async startFit(size: number): Promise<void> {
+	private async startFit(limits: AutosizeLimits): Promise<void> {
 		const until = this.host.now() + 1_000;
 		const window = await this.readWindow();
 		if (this.closed) return;
-		if (window === null) this.unstarted = { size, until };
-		else this.beginFit(size, window);
+		if (window === null) this.unstarted = { limits, until };
+		else this.beginFit(limits, window);
 	}
 
-	private beginFit(size: number, window: PaneWindow): void {
-		this.fit = { size };
+	private beginFit(limits: AutosizeLimits, window: PaneWindow): void {
+		this.fit = { ...limits };
 		this.useWindow(window);
 		this.settledColumns = this.term.columns;
 		this.scheduleFit(0);
@@ -641,7 +644,7 @@ export class PaneApp {
 	}
 
 	/**
-	 * Ask for the width the tree wants, within `[min(FIT_MIN_COLUMNS, cap), cap]`, or where a step sizer should land for
+	 * Ask for the width the tree wants, within `[min(min, cap), cap]` (`cap`: `size` of the window, at most `max`), or where a step sizer should land for
 	 * it (`fitGoal`); nothing when it would not change. Zellij lands where its steps round to, so the landing it reads
 	 * back becomes `pending`; a landing that did not move, or stopped well short, is a clamp.
 	 */
@@ -658,8 +661,9 @@ export class PaneApp {
 			this.scheduleFit();
 			return;
 		}
-		const cap = Math.max(1, Math.round(this.windowColumns * this.fit.size));
-		const low = Math.min(FIT_MIN_COLUMNS, cap);
+		const { size, min, max } = this.fit;
+		const cap = Math.max(1, Math.min(Math.round(this.windowColumns * size), max ?? Number.POSITIVE_INFINITY));
+		const low = Math.min(min ?? FIT_MIN_COLUMNS, cap);
 		const columns = this.term.columns;
 		const { target, goal } = fitGoal({
 			columns,

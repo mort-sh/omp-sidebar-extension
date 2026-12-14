@@ -16,7 +16,9 @@ import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
+	type KeyId,
 	onThemeChange,
+	type ShortcutConflict,
 	unwrapHashlineHeaderPath,
 } from "@oh-my-pi/pi-coding-agent";
 import { type Bridge, startBridge } from "./bridge";
@@ -24,13 +26,15 @@ import { MIN_COLUMNS, NARROW_TEXT } from "./constants";
 import type { ToolCall } from "./controller";
 import {
 	frameRows,
-	INLINE_HINT,
+	INLINE_MAX_COLUMNS,
 	INLINE_MIN_COLUMNS,
 	INLINE_NARROW_TEXT,
 	inlineColumns,
+	inlineHint,
 	inlineRows,
-	isToggleKey,
+	isHideKey,
 } from "./inline";
+import { type Chord, chordLabel, parseChord } from "./keys";
 import {
 	customArgv,
 	detectPaneHost,
@@ -46,15 +50,18 @@ import {
 import type { OmpMessage, PaneMessage } from "./protocol";
 import {
 	clampSize,
+	DEFAULT_VIEW_HEIGHT,
 	defaultSettingsPath,
 	ENUM_VALUES,
 	loadSettings,
+	RESTART_KEYS,
 	SETTING_HELP,
 	SETTING_KEYS,
 	type Settings,
 	saveSettings,
 	setSetting,
 	toOptions,
+	widthLimit,
 } from "./settings";
 import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
@@ -189,12 +196,16 @@ function safe<A extends unknown[]>(fn: (...args: A) => unknown): (...args: A) =>
 
 const RESTART_SOURCE = { new: "clear", resume: "resume", fork: "fork" } as const;
 const TIP_KEY = "filetree:toggle-tip";
-const TOGGLE_TIP = "Ctrl+B  Toggle sidebar";
 
 export function createExtension(deps: Deps = defaultDeps(), shared: Shared = globalShared()) {
 	// omp's own TUI tracks resizes even when Bun's process.stdout.columns is stale.
 	let terminalUi: { size(): { columns: number } } | undefined;
 	const columns = () => terminalUi?.size().columns ?? deps.columns();
+	/** The shortcuts registered when omp loaded the extension (a changed setting applies at the next start). */
+	let bound = { toggle: "ctrl+b", focus: "off" };
+	let toggleChord: Chord | null = null;
+	/** `pi.getShortcutConflict`, where this omp has it. */
+	let conflictOf: ((id: string) => ShortcutConflict | undefined) | null = null;
 	const mapOpts = (): MapOptions => ({ win: deps.platform === "win32", unwrap: unwrapHashlineHeaderPath });
 
 	const notify = (text: string, level: Level = "info") => {
@@ -357,19 +368,24 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					repaint: () => ui.requestRender(),
 				};
 				shared.view = mine;
+				const rowsFor = (screenRows: number) =>
+					inlineRows(screenRows, shared.settings?.viewHeight ?? DEFAULT_VIEW_HEIGHT);
+				const columnsFor = (width: number) =>
+					inlineColumns(width, widthLimit(shared.settings?.maxWidth ?? "off") ?? INLINE_MAX_COLUMNS);
 				const size = ui.size();
-				sendSize(inlineColumns(size.columns), inlineRows(size.rows));
+				sendSize(columnsFor(size.columns), rowsFor(size.rows));
 				send({ t: "shown", shown: true });
+				const fullHint = inlineHint(bound.toggle);
 				return {
 					render(width: number): readonly string[] {
-						const rows = inlineRows(ui.size().rows);
-						if (generation === shared.generation) sendSize(inlineColumns(width), rows);
-						const hint = width >= INLINE_HINT.length + 1 ? INLINE_HINT : "Ctrl+B prompt · Ctrl+C close";
+						const rows = rowsFor(ui.size().rows);
+						if (generation === shared.generation) sendSize(columnsFor(width), rows);
+						const hint = width >= fullHint.length + 1 ? fullHint : "Ctrl+B prompt · Ctrl+C close";
 						return [...frameRows(shared.frame, rows), theme.fg("muted", ` ${hint}`)];
 					},
 					handleInput(data: string): void {
 						// Handled here, before anything reaches the pane: a hung or dead pane cannot keep the focus.
-						if (isToggleKey(data)) hideView();
+						if (isHideKey(data, toggleChord)) hideView();
 						else if (generation === shared.generation) send({ t: "input", data });
 					},
 				};
@@ -438,6 +454,13 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		return columns() < INLINE_MIN_COLUMNS ? INLINE_NARROW_TEXT : null;
 	};
 
+	/** `hello.autosize`: `size` with the column limits that are set. */
+	const autosizeOf = (settings: Settings) => {
+		const min = widthLimit(settings.minWidth);
+		const max = widthLimit(settings.maxWidth);
+		return { size: settings.size, ...(min ? { min } : {}), ...(max ? { max } : {}) };
+	};
+
 	const startPane = async (ctx: ExtensionContext, focus: boolean): Promise<string | null> => {
 		const settings = await settingsOf();
 		const generation = ++shared.generation;
@@ -482,7 +505,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			sessionId,
 			light: !ctx.ui.theme.dark,
 			columns: deps.columns(),
-			...(fits ? { autosize: { size: settings.size } } : {}),
+			...(fits ? { autosize: autosizeOf(settings) } : {}),
 			// The z list's visits, beside the settings file.
 			stateFile: path.join(path.dirname(deps.settingsFile), "sidebar-extension-state.json"),
 		});
@@ -549,59 +572,117 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	const settingValues = (key: string): string[] =>
 		key in ENUM_VALUES ? [...(ENUM_VALUES[key as keyof typeof ENUM_VALUES] as readonly string[])] : [];
 
-	const configCommand = async (args: string, ctx: ExtensionCommandContext) => {
-		shared.ctx = ctx;
-		let settings = await settingsOf();
-		const trimmed = args.trim();
-		let key: string | undefined;
-		let value: string | undefined;
-		if (trimmed) {
-			const space = trimmed.search(/\s/);
-			key = space < 0 ? trimmed : trimmed.slice(0, space);
-			value = space < 0 ? undefined : trimmed.slice(space + 1).trim();
-		} else {
-			key = await ctx.ui.select(
-				"filetree setting",
-				SETTING_KEYS.map(k => `${k}: ${JSON.stringify(settings[k])}`),
-			);
-			key = key?.split(":")[0];
+	/** Ask for the value of `key` (a list for enumerated keys, else a text input); undefined when dismissed. */
+	const askValue = async (key: string, ctx: ExtensionCommandContext): Promise<string | undefined> => {
+		const settings = await settingsOf();
+		const options = settingValues(key);
+		const title = `${key}: ${SETTING_HELP[key as keyof Settings]}`;
+		return options.length > 0
+			? ctx.ui.select(title, options)
+			: ctx.ui.input(title, String(settings[key as keyof Settings]));
+	};
+
+	/** Why a shortcut on `id` would not work as asked: an error (refused) or a warning (saved anyway). */
+	const shortcutCheck = (id: string): { error: string } | { warning: string } | null => {
+		if (id === "off" || !conflictOf) return null;
+		let conflict: ShortcutConflict | undefined;
+		try {
+			conflict = conflictOf(id);
+		} catch {
+			return null;
 		}
-		if (!key) return;
-		if (!(SETTING_KEYS as string[]).includes(key))
-			return notify(`Unknown setting "${key}". Keys: ${SETTING_KEYS.join(", ")}`, "error");
-		if (value === undefined) {
-			const options = settingValues(key);
-			value =
-				options.length > 0
-					? await ctx.ui.select(`${key}: ${SETTING_HELP[key as keyof Settings]}`, options)
-					: await ctx.ui.input(
-							`${key}: ${SETTING_HELP[key as keyof Settings]}`,
-							String(settings[key as keyof Settings]),
-						);
-			if (value === undefined) return;
-		}
+		if (!conflict) return null;
+		const label = chordLabel(id);
+		if (conflict.kind === "reserved") return { error: `${label} is reserved by omp; pick another key.` };
+		if (conflict.kind === "keybinding")
+			return { warning: `${label} is also bound to ${conflict.keybindings.join(", ")} in omp.` };
+		return { warning: `${label} is also a shortcut of ${conflict.extensionPath}; only one of them runs.` };
+	};
+
+	/** Validate, save and apply one setting; the reply says what was saved (and when a shortcut takes effect). */
+	const applySetting = async (key: string, value: string, ctx: ExtensionCommandContext) => {
 		// The dialog may have been open a while: apply the answer to the settings as they are now (a `column` or `width`
 		// message from the pane may have changed them meanwhile).
 		const result = setSetting(await settingsOf(), key, value);
 		if (!result.ok) return notify(result.error, "error");
-		settings = result.settings;
-		shared.settings = settings;
-		await saveSettings(settings, deps.settingsFile);
-		notify(`filetree ${key} = ${JSON.stringify(settings[key as keyof Settings])}`);
-		await restartPane(ctx);
+		const k = key as keyof Settings;
+		const restart = RESTART_KEYS.includes(k);
+		const check = restart ? shortcutCheck(String(result.settings[k])) : null;
+		if (check && "error" in check) return notify(check.error, "error");
+		shared.settings = result.settings;
+		await saveSettings(result.settings, deps.settingsFile);
+		const saved = `filetree ${key} = ${JSON.stringify(result.settings[k])}`;
+		if (!restart) {
+			notify(saved);
+			return restartPane(ctx);
+		}
+		notify(
+			`${saved}; it applies at the next omp start.${check ? ` ${check.warning}` : ""}`,
+			check ? "warning" : "info",
+		);
 	};
 
-	return function sidebarExtension(pi: ExtensionAPI): void {
+	/**
+	 * `/sidebar` (and its old name `/filetree-config`): no arguments opens a menu of every key with its value, asking
+	 * for a value and returning to the list until dismissed; `<key> [value]` sets one; `toggle` does what the toggle key does.
+	 */
+	const settingsCommand = async (args: string, ctx: ExtensionCommandContext, toggle: () => Promise<void>) => {
+		shared.ctx = ctx;
+		const trimmed = args.trim();
+		if (trimmed === "toggle") return toggle();
+		if (!trimmed) {
+			for (;;) {
+				const settings = await settingsOf();
+				const picked = await ctx.ui.select(
+					"sidebar settings",
+					SETTING_KEYS.map(k => `${k}: ${JSON.stringify(settings[k])}`),
+				);
+				const key = picked?.split(":")[0];
+				if (!key) return;
+				const value = await askValue(key, ctx);
+				if (value !== undefined) await applySetting(key, value, ctx);
+			}
+		}
+		const space = trimmed.search(/\s/);
+		const key = space < 0 ? trimmed : trimmed.slice(0, space);
+		if (!(SETTING_KEYS as string[]).includes(key))
+			return notify(`Unknown setting "${key}". Keys: ${SETTING_KEYS.join(", ")}`, "error");
+		const value = space < 0 ? await askValue(key, ctx) : trimmed.slice(space + 1).trim();
+		if (value !== undefined) await applySetting(key, value, ctx);
+	};
+
+	/** Tab completion of `/sidebar` and `/filetree-config`: `toggle`, the keys, then a key's values. */
+	const completions = (prefix: string) => {
+		const [first = "", ...rest] = prefix.split(/\s+/);
+		if (rest.length === 0) {
+			const words = ["toggle", ...SETTING_KEYS].filter(k => k.startsWith(first));
+			return words.length ? words.map(k => ({ label: k, value: k })) : null;
+		}
+		const typed = rest.join(" ");
+		const values = settingValues(first).filter(v => v.startsWith(typed));
+		return values.length ? values.map(v => ({ label: v, value: `${first} ${v}` })) : null;
+	};
+
+	return async function sidebarExtension(pi: ExtensionAPI): Promise<void> {
+		// Shortcuts are registered now, while omp loads the extension, so they come from the settings as saved now.
+		const atLoad = await loadSettings(deps.settingsFile);
+		bound = { toggle: atLoad.toggleKey, focus: atLoad.focusKey === atLoad.toggleKey ? "off" : atLoad.focusKey };
+		const parsed = bound.toggle === "off" ? null : parseChord(bound.toggle);
+		toggleChord = parsed && "chord" in parsed ? parsed.chord : null;
+		conflictOf = typeof pi.getShortcutConflict === "function" ? id => pi.getShortcutConflict(id as KeyId) : null;
 		const isMain = (ctx: ExtensionContext) => ctx.agent?.kind !== "sub";
 		const active = (ctx: ExtensionContext) => ctx.mode === "tui";
+		const label = bound.toggle === "off" ? "" : chordLabel(bound.toggle);
+		const tip = `${label}  Toggle sidebar`;
 		const showToggleTip = (ctx: ExtensionContext) => {
+			if (!label) return;
 			ctx.ui.setWidget(
 				TIP_KEY,
 				ui => {
 					terminalUi = ui;
 					return {
 						render(width) {
-							const text = width >= TOGGLE_TIP.length ? TOGGLE_TIP : "Ctrl+B";
+							const text = width >= tip.length ? tip : label;
 							if (width < text.length) return [];
 							return [" ".repeat(Math.max(0, width - text.length - 1)) + ctx.ui.theme.fg("muted", text)];
 						},
@@ -611,21 +692,45 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			);
 		};
 
-		pi.registerShortcut("ctrl+b", {
-			description: "Toggle the file tree sidebar",
-			handler: async ctx => {
-				if (!active(ctx) || !isMain(ctx)) return;
-				shared.ctx = ctx;
-				const settings = await settingsOf();
-				if (shared.opening) await shared.opening;
-				if (shared.bridge) return shared.inline ? showView(ctx) : dropBridge();
+		/** The toggle key's action: show the inline view, or close a split pane, or start the sidebar. */
+		const toggle = async (ctx: ExtensionContext) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			const settings = await settingsOf();
+			if (shared.opening) await shared.opening;
+			if (shared.bridge) return shared.inline ? showView(ctx) : dropBridge();
+			const refused = refusal(ctx, settings);
+			if (refused) return notify(refused, "warning");
+			const err = await openPane(ctx, false);
+			if (err) notify(err, "warning");
+			else showView(ctx);
+		};
+
+		/** The focus key's action: open the sidebar with focus (a split pane takes it; the inline view shows). */
+		const focusSidebar = async (ctx: ExtensionContext) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			const settings = await settingsOf();
+			if (shared.opening) await shared.opening;
+			if (!shared.bridge) {
 				const refused = refusal(ctx, settings);
 				if (refused) return notify(refused, "warning");
-				const err = await openPane(ctx, false);
-				if (err) notify(err, "warning");
-				else showView(ctx);
-			},
-		});
+				const err = await openPane(ctx, true);
+				if (err) return notify(err, "warning");
+			} else if (!shared.inline) send({ t: "focus" });
+			showView(ctx);
+		};
+
+		if (bound.toggle !== "off")
+			pi.registerShortcut(bound.toggle as KeyId, {
+				description: "Toggle the file tree sidebar",
+				handler: toggle,
+			});
+		if (bound.focus !== "off")
+			pi.registerShortcut(bound.focus as KeyId, {
+				description: "Open the file tree sidebar with focus",
+				handler: focusSidebar,
+			});
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (!active(ctx) || !isMain(ctx)) return;
@@ -725,23 +830,18 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			},
 		});
 
-		pi.registerCommand("filetree-config", {
-			description: "Configure the file tree sidebar; args: [key] [value]",
-			getArgumentCompletions: prefix => {
-				const [first = "", ...rest] = prefix.split(/\s+/);
-				if (rest.length === 0) {
-					const keys = SETTING_KEYS.filter(k => k.startsWith(first));
-					return keys.length ? keys.map(k => ({ label: k, value: k })) : null;
-				}
-				const typed = rest.join(" ");
-				const values = settingValues(first).filter(v => v.startsWith(typed));
-				return values.length ? values.map(v => ({ label: v, value: `${first} ${v}` })) : null;
-			},
-			handler: async (args, ctx) => {
-				if (!active(ctx)) return;
-				await configCommand(args, ctx);
-			},
-		});
+		for (const [name, description] of [
+			["sidebar", "Sidebar settings; args: [key] [value] | toggle (no args: a settings menu)"],
+			["filetree-config", "Sidebar settings (old name of /sidebar); args: [key] [value] | toggle"],
+		] as const)
+			pi.registerCommand(name, {
+				description,
+				getArgumentCompletions: completions,
+				handler: async (args, ctx) => {
+					if (!active(ctx)) return;
+					await settingsCommand(args, ctx, () => toggle(ctx));
+				},
+			});
 	};
 }
 

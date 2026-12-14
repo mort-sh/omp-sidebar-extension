@@ -4,33 +4,47 @@
  * that hides it, marks the caret cell and writes the hint row. It imports no pane code.
  */
 
+import { type Chord, chordLabel, isChordInput } from "./keys";
+
 /** Narrowest omp window the inline view opens in (the pane's own floor for a usable tree row and header). */
 export const INLINE_MIN_COLUMNS = 40;
-/** Widest frame the inline view asks for; wider windows leave the rest of the row empty. */
+
+/** Widest frame the inline view asks for unless `maxWidth` says otherwise; wider windows leave the rest of the row empty. */
 export const INLINE_MAX_COLUMNS = 140;
 
 /** What `/filetree` and Ctrl+B say in an omp window narrower than {@link INLINE_MIN_COLUMNS}. */
 export const INLINE_NARROW_TEXT = `filetree needs a terminal at least ${INLINE_MIN_COLUMNS} columns wide. Widen it, then run /filetree.`;
 
-/** The hint row under the frame. */
+/** The hint row under the frame for the default hide key. */
 export const INLINE_HINT = "Ctrl+B back to the prompt · Ctrl+C close the tree";
 
-/** Ctrl+B as legacy byte, kitty CSI-u (with or without event type / alternate keys) or modifyOtherKeys. */
-export function isToggleKey(data: string): boolean {
-	if (data === "\x02") return true;
-	const u = /^\x1b\[98(?::\d*)*;(\d+)(?::(\d+))?u$/.exec(data);
-	if (u) return Number(u[1]) - 1 === 4 && u[2] !== "3";
-	return /^\x1b\[27;5;98~$/.test(data);
+const CTRL_B: Chord = { mods: new Set(["ctrl"]), key: "b" };
+
+/** The hint row when the toggle key is `toggleKey` (`off` and `ctrl+b` both give {@link INLINE_HINT}). */
+export function inlineHint(toggleKey: string): string {
+	if (toggleKey === "off" || toggleKey === "ctrl+b") return INLINE_HINT;
+	return `${chordLabel(toggleKey)} or Ctrl+B back to the prompt · Ctrl+C close the tree`;
 }
 
-/** Frame rows (the hint row comes on top) for a terminal `rows` high: about 60 %, keeping some transcript above. */
-export function inlineRows(rows: number): number {
-	return Math.max(4, Math.min(Math.max(12, Math.round(rows * 0.6)), rows - 6) - 1);
+/**
+ * Whether a key the view got hides it: Ctrl+B always (the fixed way out, whatever the setting) in its legacy, kitty
+ * CSI-u and modifyOtherKeys forms, and the configured toggle key in its forms.
+ */
+export function isHideKey(data: string, toggle: Chord | null = null): boolean {
+	return isChordInput(data, CTRL_B) || (toggle !== null && isChordInput(data, toggle));
 }
 
-/** Frame columns for a view `width` wide. */
-export function inlineColumns(width: number): number {
-	return Math.max(1, Math.min(width, INLINE_MAX_COLUMNS));
+/**
+ * Frame rows (the hint row comes on top) for a terminal `rows` high: `fraction` of it (default 60 %), at least 12 where
+ * the screen allows, always leaving 6 rows for the transcript and status, never fewer than 4.
+ */
+export function inlineRows(rows: number, fraction = 0.6): number {
+	return Math.max(4, Math.min(Math.max(12, Math.round(rows * fraction)), rows - 6) - 1);
+}
+
+/** Frame columns for a view `width` wide, at most `max`. */
+export function inlineColumns(width: number, max = INLINE_MAX_COLUMNS): number {
+	return Math.max(1, Math.min(width, max));
 }
 
 const SGR_OR_ESC = /^\x1b\[[0-9;:]*[A-Za-z]/;

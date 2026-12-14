@@ -1,13 +1,20 @@
 /**
  * Persisted settings: the upstream options this port carries (same allowed values, with our own `start` and `column`
- * defaults), plus `size`, `autosize` and the `launch` command template. Stored as tab-indented JSON in omp's agent dir;
+ * defaults), plus `size`, `autosize`, the width limits, the `launch` command template, the shortcuts and the inline
+ * view's height. Stored as tab-indented JSON in omp's agent dir;
  * a missing, unreadable or malformed file falls back to defaults field by field.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
-import { COLUMNS, DEFAULT_SIZE, SIZE_MAX, SIZE_MIN } from "./constants";
+import { COLUMNS, DEFAULT_SIZE, FIT_MIN_COLUMNS, SIZE_MAX, SIZE_MIN } from "./constants";
 import { DEFAULT_OPTIONS, type Options } from "./host";
+import { parseChord } from "./keys";
+
+/** Inline view height limits (fraction of omp's rows). */
+export const VIEW_HEIGHT_MIN = 0.2;
+export const VIEW_HEIGHT_MAX = 0.9;
+export const DEFAULT_VIEW_HEIGHT = 0.6;
 
 export interface Settings extends Omit<Options, "nerdHint"> {
 	/** Fraction of the window the pane takes, clamped to `SIZE_MIN`–`SIZE_MAX`; the upper limit while auto-sizing. */
@@ -16,6 +23,16 @@ export interface Settings extends Omit<Options, "nerdHint"> {
 	autosize: "on" | "off";
 	/** `""` = auto-detect Windows Terminal / tmux / Zellij; else a command template with `{command}` and `{cwd}`. */
 	launch: string;
+	/** Most columns the pane auto-sizes to (and the inline view's widest frame): a whole number or `off`. */
+	maxWidth: string;
+	/** Fewest columns the pane auto-sizes to: a whole number. */
+	minWidth: string;
+	/** Shortcut that shows/hides the sidebar: an omp key id (`ctrl+b`) or `off`; applies at the next omp start. */
+	toggleKey: string;
+	/** Shortcut that opens the sidebar with focus: an omp key id or `off`; applies at the next omp start. */
+	focusKey: string;
+	/** Inline view height as a fraction of omp's rows. */
+	viewHeight: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -37,6 +54,11 @@ export const DEFAULT_SETTINGS: Settings = {
 	size: DEFAULT_SIZE,
 	autosize: "on",
 	launch: "",
+	maxWidth: "off",
+	minWidth: String(FIT_MIN_COLUMNS),
+	toggleKey: "ctrl+b",
+	focusKey: "off",
+	viewHeight: DEFAULT_VIEW_HEIGHT,
 };
 
 export type SettingKey = keyof Settings;
@@ -59,7 +81,21 @@ export const ENUM_VALUES = {
 } as const;
 
 /** Keys taking free text (or a number for `size`). */
-export const FREE_KEYS = ["open", "edit", "launch", "size", "long"] as const;
+export const FREE_KEYS = [
+	"open",
+	"edit",
+	"launch",
+	"size",
+	"long",
+	"maxWidth",
+	"minWidth",
+	"toggleKey",
+	"focusKey",
+	"viewHeight",
+] as const;
+
+/** Keys whose change needs an omp restart (shortcuts are registered when omp loads the extension). */
+export const RESTART_KEYS: readonly SettingKey[] = ["toggleKey", "focusKey"];
 
 export const SETTING_KEYS: SettingKey[] = [
 	"activity",
@@ -79,7 +115,12 @@ export const SETTING_KEYS: SettingKey[] = [
 	"edit",
 	"size",
 	"autosize",
+	"maxWidth",
+	"minWidth",
 	"launch",
+	"toggleKey",
+	"focusKey",
+	"viewHeight",
 ];
 
 /** One line per key for `/filetree-config` help. */
@@ -106,6 +147,13 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 		"tmux, Zellij 0.44.0+: fit the pane to the tree, at most `size` of the window, until you resize it by hand: on | off",
 	launch:
 		'pane launch command, "" = auto; template with {command} and {cwd}, e.g. wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}',
+	maxWidth:
+		"most columns the pane auto-sizes to (the smaller of this and `size` wins; also the inline view's widest frame): a whole number | off",
+	minWidth: `fewest columns the pane auto-sizes to (never more than the cap): a whole number (default ${FIT_MIN_COLUMNS})`,
+	toggleKey: "shortcut that shows and hides the sidebar, e.g. ctrl+b, alt+t, f5 | off (applies at the next omp start)",
+	focusKey:
+		"shortcut that opens the sidebar with focus, like /filetree: e.g. alt+f | off (applies at the next omp start)",
+	viewHeight: `height of the tree inside omp (no split pane), a fraction of the screen (${VIEW_HEIGHT_MIN}-${VIEW_HEIGHT_MAX}, default ${DEFAULT_VIEW_HEIGHT})`,
 };
 
 export function clampSize(size: number): number {
@@ -120,8 +168,25 @@ export function defaultSettingsPath(): string {
 const isEnum = <K extends keyof typeof ENUM_VALUES>(key: K, value: unknown): value is (typeof ENUM_VALUES)[K][number] =>
 	(ENUM_VALUES[key] as readonly unknown[]).includes(value);
 
-/** `long`: `off` or a whole number of lines. */
+/** `long`, `maxWidth`: `off` or a whole number. */
 const isLong = (value: unknown): value is string => typeof value === "string" && /^(off|\d+)$/.test(value.trim());
+const isWhole = (value: unknown): value is string => typeof value === "string" && /^[1-9]\d*$/.test(value.trim());
+
+/** `off` or a chord omp accepts, in its canonical spelling; null for anything else. */
+export function normalizeKey(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	if (value.trim() === "off") return "off";
+	const parsed = parseChord(value);
+	return "id" in parsed ? parsed.id : null;
+}
+
+const clampHeight = (n: number): number =>
+	Number.isFinite(n) ? Math.min(VIEW_HEIGHT_MAX, Math.max(VIEW_HEIGHT_MIN, n)) : DEFAULT_VIEW_HEIGHT;
+
+/** A whole-number setting as a number (`off` and anything else: undefined). */
+export function widthLimit(value: string): number | undefined {
+	return /^[1-9]\d*$/.test(value) ? Number(value) : undefined;
+}
 
 /** Per-field validation of untyped data (a parsed file or user input already split into fields). */
 export function normalizeSettings(data: Record<string, unknown>): Settings {
@@ -145,6 +210,11 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		size: typeof data.size === "number" ? clampSize(data.size) : d.size,
 		autosize: isEnum("autosize", data.autosize) ? data.autosize : d.autosize,
 		launch: typeof data.launch === "string" ? data.launch : d.launch,
+		maxWidth: data.maxWidth === "off" || isWhole(data.maxWidth) ? data.maxWidth.trim() : d.maxWidth,
+		minWidth: isWhole(data.minWidth) ? data.minWidth.trim() : d.minWidth,
+		toggleKey: normalizeKey(data.toggleKey) ?? d.toggleKey,
+		focusKey: normalizeKey(data.focusKey) ?? d.focusKey,
+		viewHeight: typeof data.viewHeight === "number" ? clampHeight(data.viewHeight) : d.viewHeight,
 	};
 }
 
@@ -182,6 +252,27 @@ export function setSetting(settings: Settings, key: string, raw: string): Settin
 	if (k === "long") {
 		if (!isLong(value)) return { ok: false, error: "long must be a whole number of lines or off." };
 		return { ok: true, settings: { ...settings, long: value } };
+	}
+	if (k === "maxWidth") {
+		if (value !== "off" && !isWhole(value))
+			return { ok: false, error: "maxWidth must be a whole number of columns or off." };
+		return { ok: true, settings: { ...settings, maxWidth: value } };
+	}
+	if (k === "minWidth") {
+		if (!isWhole(value)) return { ok: false, error: "minWidth must be a whole number of columns." };
+		return { ok: true, settings: { ...settings, minWidth: value } };
+	}
+	if (k === "toggleKey" || k === "focusKey") {
+		if (value === "off") return { ok: true, settings: { ...settings, [k]: "off" } };
+		const parsed = parseChord(value);
+		if ("error" in parsed) return { ok: false, error: parsed.error };
+		return { ok: true, settings: { ...settings, [k]: parsed.id } };
+	}
+	if (k === "viewHeight") {
+		const n = Number(value);
+		if (value === "" || !Number.isFinite(n))
+			return { ok: false, error: `viewHeight must be a number between ${VIEW_HEIGHT_MIN} and ${VIEW_HEIGHT_MAX}.` };
+		return { ok: true, settings: { ...settings, viewHeight: clampHeight(n) } };
 	}
 	if (k === "open" || k === "edit" || k === "launch")
 		return { ok: true, settings: { ...settings, [k]: value === '""' || value === "''" ? "" : value } };

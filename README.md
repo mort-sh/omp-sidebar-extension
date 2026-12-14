@@ -24,7 +24,7 @@ a terminal of its own and omp shows its frames in a view under the transcript (s
 | **The pane** | A file tree with git status, line counts, a date, age, size, lines-of-code or file-count column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
 | **`Ctrl+B`** | Opens or closes the sidebar from omp without moving focus; without a split pane, shows or hides the tree inside omp. |
 | **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory, which the tree then follows). |
-| **`/filetree-config [key] [value]`** | Changes a setting; a running pane restarts so the setting applies. |
+| **`/sidebar`** | A settings menu (keys, widths, shortcuts, ...); `/sidebar <key> [value]` sets one, `/sidebar toggle` toggles the sidebar. |
 | **Selected file** | The file you select in the tree is added to your next prompt as context. |
 
 <p align="center">
@@ -54,9 +54,9 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 ```
 
 > [!NOTE]
-> The sidebar starts hidden by default. The tip below the composer shows `Ctrl+B` to open or close it. If tmux uses
+> The sidebar starts hidden by default. The tip below the composer shows `Ctrl+B` (or your `toggleKey`) to open or close it. If tmux uses
 > `Ctrl+B` as its prefix, press `Ctrl+B` twice to forward it to omp. `/filetree` also opens the pane, and
-> `/filetree-config start on` opens it at startup. Existing `start` settings are kept.
+> `/sidebar start on` opens it at startup. Existing `start` settings are kept.
 
 > [!NOTE]
 > On Windows, Windows Terminal's `wt.exe` is located by its full path, because `wt` on `PATH` may be worktrunk's.
@@ -134,8 +134,8 @@ goes to the age), and the pane saves the column it stops on as `column`, so the 
 <td width="50%"><img src="docs/images/column-size.svg" alt="The pane with a size column: 412 B, 427 B, 2.2 K and folder totals such as 41.0 M for node_modules"></td>
 </tr>
 <tr>
-<td align="center"><code>/filetree-config column date</code></td>
-<td align="center"><code>/filetree-config column size</code></td>
+<td align="center"><code>/sidebar column date</code></td>
+<td align="center"><code>/sidebar column size</code></td>
 </tr>
 </table>
 
@@ -155,8 +155,8 @@ files are below each folder.
 <td width="50%"><img src="docs/images/column-files.svg" alt="The pane with a # Files column: src 5, routes 2, test 1, node_modules 0, and nothing beside the files"></td>
 </tr>
 <tr>
-<td align="center"><code>/filetree-config column loc</code></td>
-<td align="center"><code>/filetree-config column files</code></td>
+<td align="center"><code>/sidebar column loc</code></td>
+<td align="center"><code>/sidebar column files</code></td>
 </tr>
 </table>
 
@@ -206,7 +206,7 @@ Search narrows the tree to paths that contain what you type, and a file opens in
 </tr>
 <tr>
 <td align="center"><code>s</code>, then <code>route</code></td>
-<td align="center"><code>/filetree-config open preview</code>, then double-click a file</td>
+<td align="center"><code>/sidebar open preview</code>, then double-click a file</td>
 </tr>
 </table>
 
@@ -267,9 +267,11 @@ carries over to the next session and to other sessions.
 | Command | Effect |
 |---|---|
 | `/filetree [path]` | Opens the pane with focus, or focuses it, shows the tree for `path` and replies `File tree on <path>.`. Without `path` it shows the session's working directory and follows it (`File tree on <path> (follows the cwd).`). |
-| `/filetree-config` | Asks for a key, then a value. |
-| `/filetree-config <key>` | Asks for the value of `key`. |
-| `/filetree-config <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so the option applies. |
+| `/sidebar` | A settings menu: every key with its value; pick one, answer with omp's own list or text input, and the menu comes back until you dismiss it. |
+| `/sidebar <key>` | Asks for the value of `key`. |
+| `/sidebar <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so the option applies; a shortcut (`toggleKey`, `focusKey`) applies at the next omp start, and the reply says so. |
+| `/sidebar toggle` | Does what the toggle key does. |
+| `/filetree-config ...` | The old name of `/sidebar`, kept: it takes the same arguments and does the same. |
 
 Keys and enumerated values complete with Tab. Settings are saved in `sidebar-extension.json` in omp's agent directory.
 Beside it, `sidebar-extension-state.json` lists the folders the tree was rooted at, for the `z` list; it is readable by
@@ -303,24 +305,29 @@ pane in a terminal narrower than 110 columns (inside omp: 40 columns) it asks yo
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
-| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least 30 columns, or all of `size` when that is fewer, and at most `size`), until you resize it by hand. Zellij resizes in steps of 5% of the tab's pane area, so there the pane grows by whole steps until the tree fits (never past `size`, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
+| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least `minWidth` columns, or all of the cap when that is fewer, and at most the cap: `size` of the window or `maxWidth`, whichever is smaller), until you resize it by hand. Zellij resizes in steps of 5% of the tab's pane area, so there the pane grows by whole steps until the tree fits (never past the cap, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
+| `maxWidth` | a whole number of columns, `off` | `off` | The most columns the pane auto-sizes to; with `size` the smaller wins (in Zellij too, give or take its rounding column). Without a split pane: the widest frame of the inline view (`off`: 140). |
+| `minWidth` | a whole number of columns | `30` | The fewest columns the pane auto-sizes to; never more than the cap that `size` and `maxWidth` give. |
 | `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij, and otherwise shows the tree inside omp. |
+| `toggleKey` | an omp key (`ctrl+b`, `alt+t`, `ctrl+shift+e`, `f5`), `off` | `ctrl+b` | The shortcut that opens and closes the sidebar (inside omp: shows and hides it); the tip below the composer shows it, and `off` removes both. A key without `ctrl`/`alt`/`super` must be an F key. Inside the inline view `Ctrl+B` always hides it too. Applies at the next omp start; a key omp reserves is refused, and one that omp or another extension already uses is saved with a warning naming it. |
+| `focusKey` | an omp key, `off` | `off` | A shortcut that opens the sidebar with focus, as `/filetree` does (without changing its folder). Applies at the next omp start. |
+| `viewHeight` | `0.2` to `0.9` | `0.6` | Without a split pane: how much of omp's screen height the tree takes (it always leaves 6 rows for the transcript). |
 
 `launch` is split into words like `open` (quotes keep a word whole, there is no shell). `{command}` expands in place to
 the pane's argv words and `{cwd}` to the session's working directory; without `{command}` the pane words are appended.
 For example, in [WezTerm](https://wezterm.org):
 
 ```text
-/filetree-config launch wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}
+/sidebar launch wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}
 ```
 
-`/filetree-config launch ""` (or `''`, or an empty answer when `/filetree-config launch` asks) sets `launch` back to
+`/sidebar launch ""` (or `''`, or an empty answer when `/sidebar launch` asks) sets `launch` back to
 `""`; the same works for `open` and `edit`.
 
 On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
 omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher. In Zellij that
 launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.44.x the `Ctrl+B` open, automatic open at
-startup, and reopen after `/filetree-config` fail with omp's message that `--no-focus` needs 0.45.0, while
+startup, and reopen after `/sidebar` fail with omp's message that `--no-focus` needs 0.45.0, while
 `/filetree`, which focuses the pane, opens it, and it auto-sizes there.
 
 In tmux and Zellij alike, a resize you make while the pane is in the middle of its own resize (in Zellij a six-step fit
@@ -345,7 +352,7 @@ is a second program in a terminal pane. It needs a terminal that can split, or a
 **The pane width is the terminal's, and in tmux and Zellij the pane sizes itself.** The terminal, not omp, owns the
 layout, so the width is stored as `size`, a fraction of the window. With `autosize` on (tmux, or Zellij 0.44.0 and
 newer), the pane fits itself to the tree up to `size` until you resize it by hand, without taking the focus. Upstream
-has no auto-sizing: Claude Code keeps the width you drag. `/filetree-config autosize off` keeps the width you set.
+has no auto-sizing: Claude Code keeps the width you drag. `/sidebar autosize off` keeps the width you set.
 
 **Resize, close and focus belong to the terminal.** You drag the divider, close the pane with `X` or the terminal's own
 shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a closed pane.
@@ -356,7 +363,7 @@ shortcut, and move focus with the terminal's shortcuts. `/filetree` reopens a cl
 folder, images, video frames and PDF or Office pages are not ported, so on a folder the split stays hidden.
 
 **The right-hand column shows ages by default.** Upstream's default is `date`; here `column` defaults to `age`. A
-settings file from an earlier version that saved `column` as `date` keeps the date until `/filetree-config column age`
+settings file from an earlier version that saved `column` as `date` keeps the date until `/sidebar column age`
 or `Σ`. Upstream saves the column through Claude Code's plugin config and keeps the old one with a toast when the
 config refuses; here the pane tells the extension, which saves `sidebar-extension.json` a moment later.
 
@@ -376,7 +383,7 @@ too narrow for both the `Last accessed` date gives way to the names. The visits 
 of Claude Code's plugin state, written under a lock so that sessions merge their visits.
 
 **A sort lasts as long as the pane.** Upstream keeps it in the session's saved tree; here a pane restart (including
-the one after `/filetree-config`) returns to name order, as it closes expanded folders. When the tree is scrolled, a
+the one after `/sidebar`) returns to name order, as it closes expanded folders. When the tree is scrolled, a
 re-sort scrolls it so the cursor keeps its row on screen; upstream keeps the scroll offset.
 
 **Auto-collapse keeps a folder only when you go there.** Moving the cursor onto or into a folder the agent opened (with
@@ -391,7 +398,7 @@ commands are recognised from the bash command line only, and background jobs are
 find). Subagent activity is forwarded into the same tree. A denied or failed call ends its activity through
 `tool_execution_end`.
 
-**Settings are omp's.** They live in `sidebar-extension.json` and are changed with `/filetree-config`, which adds the
+**Settings are omp's.** They live in `sidebar-extension.json` and are changed with `/sidebar`, which adds the
 `size`, `autosize` and `launch` keys.
 
 <p align="center">
@@ -425,7 +432,7 @@ bun scripts/zellij-smoke.ts      # real Zellij in a PTY: the pane's auto-sized w
 
 ```text
 src/
-  extension.ts      omp entry point: launches the pane, feeds tool events, /filetree, /filetree-config
+  extension.ts      omp entry point: launches the pane, feeds tool events, /filetree, /sidebar
   bridge.ts         IPC server for one pane (named pipe or unix socket)
   launch.ts         pane host detection and launch commands (Windows Terminal, tmux, Zellij, custom)
   settings.ts       settings persisted as JSON in omp's agent directory

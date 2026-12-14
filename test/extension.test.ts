@@ -48,7 +48,12 @@ afterEach(async () => {
 	for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true });
 });
 
-async function rig(over: Partial<Deps> = {}, start: "on" | "default" = "on"): Promise<Rig> {
+async function rig(
+	over: Partial<Deps> = {},
+	start: "on" | "default" = "on",
+	saved: Record<string, unknown> = {},
+	conflicts: Record<string, unknown> | null = {},
+): Promise<Rig> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ft-ext-"));
 	dirs.push(dir);
 	const r = {
@@ -68,7 +73,8 @@ async function rig(over: Partial<Deps> = {}, start: "on" | "default" = "on"): Pr
 		screen: { columns: 140, rows: 40 },
 		settingsFile: path.join(dir, "sidebar-extension.json"),
 	} as unknown as Rig;
-	if (start === "on") await fs.writeFile(r.settingsFile, JSON.stringify({ start }));
+	if (start === "on" || Object.keys(saved).length)
+		await fs.writeFile(r.settingsFile, JSON.stringify({ ...(start === "on" ? { start } : {}), ...saved }));
 	const deps: Deps = {
 		env: { WT_SESSION: "x", LOCALAPPDATA: "C:\\L" },
 		platform: "win32",
@@ -116,10 +122,11 @@ async function rig(over: Partial<Deps> = {}, start: "on" | "default" = "on"): Pr
 		connectTimer: null,
 		generation: 0,
 	};
-	createExtension(
+	await createExtension(
 		deps,
 		shared as any,
 	)({
+		...(conflicts ? { getShortcutConflict: (id: string) => conflicts[id] } : {}),
 		on: (name: string, h: Handler) => void r.handlers.set(name, h),
 		registerCommand: (name: string, c: unknown) => void r.commands.set(name, c),
 		registerShortcut: (key: string, shortcut: { handler(ctx: unknown): Promise<void> }) =>
@@ -681,4 +688,116 @@ test("/filetree-config restarts the inline pane and keeps the view as it was", a
 	expect(r.views).toHaveLength(3);
 	expect(r.views[1]?.closed).toBe(true);
 	expect(r.views[2]?.closed).toBe(false);
+});
+
+// ---------------------------------------------------------------------------------------------- /sidebar settings
+
+test("/sidebar without arguments is a menu that returns to the list until dismissed; /filetree-config is the same", async () => {
+	for (const name of ["sidebar", "filetree-config"]) {
+		const r = await rig();
+		r.selectAnswers.push('glyphs: "auto"', "plain", 'follow: "on"', "off");
+		await r.commands.get(name).handler("", r.ctx());
+		const saved = await loadSettings(r.settingsFile);
+		expect([name, saved.glyphs, saved.follow]).toEqual([name, "plain", "off"]);
+		expect(r.selectAnswers).toEqual([]);
+	}
+});
+
+test("/sidebar <key> <value> sets directly, completes like /filetree-config, and /sidebar toggle toggles", async () => {
+	const r = await inlineRig();
+	await r.commands.get("sidebar").handler("headers off", r.ctx());
+	expect((await loadSettings(r.settingsFile)).headers).toBe("off");
+	const sidebar = r.commands.get("sidebar");
+	expect(sidebar.getArgumentCompletions("to").map((c: any) => c.value)).toEqual(["toggle", "toggleKey"]);
+	expect(sidebar.getArgumentCompletions("glyphs n")).toEqual(
+		r.commands.get("filetree-config").getArgumentCompletions("glyphs n"),
+	);
+	await sidebar.handler("toggle", r.ctx());
+	expect(r.views).toHaveLength(1);
+	r.views[0]!.rows.handleInput("\x02");
+	await sidebar.handler("toggle", r.ctx());
+	expect(r.views).toHaveLength(2);
+	expect(r.spawned).toHaveLength(1);
+});
+
+test("toggleKey is read when omp loads the extension: shortcut, tip and the inline view's hide key follow it", async () => {
+	const r = await inlineRig({}, "default");
+	expect([...r.shortcuts.keys()]).toEqual(["ctrl+b"]);
+	const alt = await rig({ env: {}, platform: "darwin" }, "default", { toggleKey: "alt+t" });
+	expect([...alt.shortcuts.keys()]).toEqual(["alt+t"]);
+	await alt.emit("session_start", {});
+	expect(alt.widgets.get("filetree:toggle-tip")?.render(40)).toEqual(["                  Alt+T  Toggle sidebar"]);
+	await alt.shortcuts.get("alt+t")!.handler(alt.ctx());
+	const view = alt.views[0]!;
+	expect(view.rows.render(140).at(-1)).toContain("Alt+T or Ctrl+B back to the prompt");
+	view.rows.handleInput("\x1b[116;3u");
+	expect(view.closed).toBe(true);
+	await alt.shortcuts.get("alt+t")!.handler(alt.ctx());
+	alt.views[1]!.rows.handleInput("\x02");
+	expect(alt.views[1]?.closed).toBe(true);
+
+	const off = await rig({ env: {}, platform: "darwin" }, "default", { toggleKey: "off" });
+	await off.emit("session_start", {});
+	expect(off.shortcuts.size).toBe(0);
+	expect(off.widgets.size).toBe(0);
+	await off.commands.get("sidebar").handler("toggle", off.ctx());
+	off.views[0]!.rows.handleInput("\x02");
+	expect(off.views[0]?.closed).toBe(true);
+});
+
+test("focusKey opens the sidebar with focus: a focused split pane, or the shown inline view", async () => {
+	const wt = await rig({}, "default", { focusKey: "alt+f" });
+	expect([...wt.shortcuts.keys()]).toEqual(["ctrl+b", "alt+f"]);
+	await wt.shortcuts.get("alt+f")!.handler(wt.ctx());
+	expect(wt.spawned[0]).not.toContain("move-focus");
+	await wt.shortcuts.get("alt+f")!.handler(wt.ctx());
+	expect(wt.sent.at(-1)).toEqual({ t: "focus" });
+	const inline = await rig({ env: {}, platform: "darwin" }, "default", { focusKey: "alt+f" });
+	await inline.shortcuts.get("alt+f")!.handler(inline.ctx());
+	expect(inline.views).toHaveLength(1);
+});
+
+test("a new shortcut is checked with getShortcutConflict and applies at the next start, without restarting the pane", async () => {
+	const conflicts = {
+		"ctrl+c": { kind: "reserved" },
+		"ctrl+g": { kind: "keybinding", keybindings: ["app.editor.external"] },
+		"alt+x": { kind: "extension", extensionPath: "/ext/other.ts" },
+	};
+	const r = await rig({}, "on", {}, conflicts);
+	await r.emit("session_start", {});
+	await r.commands.get("sidebar").handler("toggleKey ctrl+c", r.ctx());
+	expect(r.notes.at(-1)).toBe("Ctrl+C is reserved by omp; pick another key.");
+	expect((await loadSettings(r.settingsFile)).toggleKey).toBe("ctrl+b");
+	await r.commands.get("sidebar").handler("toggleKey Ctrl+G", r.ctx());
+	expect(r.notes.at(-1)).toBe(
+		'filetree toggleKey = "ctrl+g"; it applies at the next omp start. Ctrl+G is also bound to app.editor.external in omp.',
+	);
+	await r.commands.get("sidebar").handler("focusKey alt+x", r.ctx());
+	expect(r.notes.at(-1)).toContain("Alt+X is also a shortcut of /ext/other.ts");
+	await r.commands.get("sidebar").handler("toggleKey alt+b", r.ctx());
+	expect(r.notes.at(-1)).toBe('filetree toggleKey = "alt+b"; it applies at the next omp start.');
+	await r.commands.get("sidebar").handler("toggleKey b", r.ctx());
+	expect(r.notes.at(-1)).toContain("needs a modifier");
+	expect(r.closed).toBe(0);
+	expect([...r.shortcuts.keys()]).toEqual(["ctrl+b"]);
+
+	const old = await rig({}, "on", {}, null);
+	await old.commands.get("sidebar").handler("toggleKey ctrl+c", old.ctx());
+	expect((await loadSettings(old.settingsFile)).toggleKey).toBe("ctrl+c");
+});
+
+test("maxWidth and minWidth go to the pane with autosize; off leaves only size", async () => {
+	const limited = await rig({ env: { TMUX: "1" }, platform: "linux" }, "on", { maxWidth: "50", minWidth: "24" });
+	await limited.emit("session_start", {});
+	expect((limited.sent[0] as any).autosize).toEqual({ size: 0.25, min: 24, max: 50 });
+	const plain = await rig({ env: { TMUX: "1" }, platform: "linux" }, "on", { maxWidth: "off" });
+	await plain.emit("session_start", {});
+	expect((plain.sent[0] as any).autosize).toEqual({ size: 0.25, min: 30 });
+});
+
+test("viewHeight and maxWidth size the inline view", async () => {
+	const r = await rig({ env: {}, platform: "darwin" }, "default", { viewHeight: 0.4, maxWidth: "90" });
+	await toggle(r);
+	expect(r.sent.find(m => m.t === "size")).toEqual({ t: "size", columns: 90, rows: 15 });
+	expect(r.views[0]?.rows.render(140)).toHaveLength(16);
 });
