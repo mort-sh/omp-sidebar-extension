@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In Herdr and Orca the sidebar opens as a split pane beside omp, and its pane closes with it; Orca needs a POSIX login shell, and the tree shows inside omp where a pane cannot be opened or omp is narrower than 110 columns. cmux gets the same, untested (built from omp's launcher and cmux's documentation, never run).
+
 ## 0.4.0 - 2026-12-14
 
 - Without tmux, Zellij, Windows Terminal or a `launch` command, `Ctrl+B` and `/filetree` show the tree inside omp under the transcript; `Ctrl+B` hides it again and the selected file still reaches your next prompt.

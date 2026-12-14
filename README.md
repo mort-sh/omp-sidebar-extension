@@ -35,10 +35,13 @@ a terminal of its own and omp shows its frames in a view under the transcript (s
 
 Requires omp 19 and [Bun](https://bun.sh) 1.3.7 or newer on `PATH` (the pane is a Bun program); the tree inside omp
 (no split pane) needs omp 19.2.0 or newer, which added the row views and their `ui.size()`. The tree shows in a
-split pane in [Windows Terminal](https://github.com/microsoft/terminal), [tmux](https://github.com/tmux/tmux) or
-[Zellij](https://zellij.dev), or in any other terminal through a `launch` command (see [Settings](#settings)); a split
-pane needs an omp terminal at least 110 columns wide. In any other terminal it shows inside omp
-([Without a split pane](#without-a-split-pane)), from 40 columns.
+split pane in [tmux](https://github.com/tmux/tmux), [Zellij](https://zellij.dev), [Herdr](https://herdr.dev) (its
+terminal UI), [cmux](https://cmux.com), [Orca](https://github.com/stablyai/orca) or
+[Windows Terminal](https://github.com/microsoft/terminal), or in any other terminal through a `launch` command (see
+[Settings](#settings)); cmux and Orca only when your login shell (`$SHELL`) is a POSIX shell (see
+[Herdr, cmux and Orca](#herdr-cmux-and-orca); cmux support is untested). A split pane needs an omp terminal at least
+110 columns wide; in Herdr, cmux and Orca a narrower omp shows the tree inside omp instead. In any other terminal it
+shows inside omp ([Without a split pane](#without-a-split-pane)), from 40 columns.
 
 ```bash
 git clone https://github.com/mort-sh/omp-sidebar-extension
@@ -56,7 +59,8 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 
 > [!NOTE]
 > The sidebar starts hidden by default. The tip below the composer shows `Ctrl+B` (or your `toggleKey`) to open or close it. If tmux uses
-> `Ctrl+B` as its prefix, press `Ctrl+B` twice to forward it to omp. `/filetree` also opens the pane, and
+> `Ctrl+B` as its prefix, press `Ctrl+B` twice to forward it to omp; the same goes for Herdr, whose default prefix is
+> `Ctrl+B`. `/filetree` also opens the pane, and
 > `/sidebar start on` opens it at startup. Existing `start` settings are kept.
 
 > [!NOTE]
@@ -68,8 +72,9 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 
 ## Without a split pane
 
-Outside tmux, Zellij and Windows Terminal, and without a `launch` command (iTerm2, Ghostty, Terminal.app, kitty, the
-VS Code terminal, ...), `Ctrl+B` starts the pane program in the background and shows its tree in omp's own view, in the
+Outside tmux, Zellij, Herdr, cmux, Orca and Windows Terminal, and without a `launch` command (iTerm2, Ghostty,
+Terminal.app, kitty, the VS Code terminal, the Herdr desktop app, ...), `Ctrl+B` starts the pane program in the
+background and shows its tree in omp's own view, in the
 composer's place, about 60% of the screen high (at most 140 columns wide). omp's transcript keeps updating above it: in
 a real turn with the tree open, the agent's Read block and its reply appeared above the tree, and the tree opened the
 folders down to the file the agent read.
@@ -312,10 +317,10 @@ pane in a terminal narrower than 110 columns (inside omp: 40 columns) it asks yo
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |
 | `size` | `0.1` to `0.6` | `0.25` | Fraction of the window the pane takes, and the most it fits itself to; updated when you resize the pane by hand. |
-| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer: the pane fits its width to the tree (at least `minWidth` columns, or all of the cap when that is fewer, and at most the cap: `size` of the window or `maxWidth`, whichever is smaller), until you resize it by hand. Zellij resizes in steps of 5% of the tab's pane area, so there the pane grows by whole steps until the tree fits (never past the cap, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
+| `autosize` | `on`, `off` | `on` | tmux, and Zellij 0.44.0 or newer (not Herdr, cmux, Orca or Windows Terminal): the pane fits its width to the tree (at least `minWidth` columns, or all of the cap when that is fewer, and at most the cap: `size` of the window or `maxWidth`, whichever is smaller), until you resize it by hand. Zellij resizes in steps of 5% of the tab's pane area, so there the pane grows by whole steps until the tree fits (never past the cap, give or take the column Zellij's own rounding adds), and shrinks by whole steps only once the tree wants at least 4 columns less than it was fitted to. Elsewhere, or in an older Zellij, it does nothing. |
 | `maxWidth` | `10` to `999` columns, `off` | `off` | The most columns the pane auto-sizes to; with `size` the smaller wins (in Zellij too, give or take its rounding column), and a pane past it shrinks back to it. Without a split pane: the widest frame of the inline view (`off`: 140; never under 40). |
 | `minWidth` | `10` to `999` columns | `30` | The fewest columns the pane auto-sizes to; never more than the cap that `size` and `maxWidth` give. |
-| `launch` | `""` or a command template | `""` | `""` auto-detects Windows Terminal, tmux or Zellij, and otherwise shows the tree inside omp. |
+| `launch` | `""` or a command template | `""` | `""` auto-detects tmux, Zellij, Herdr, cmux, Orca or Windows Terminal (in that order), and otherwise shows the tree inside omp. |
 | `toggleKey` | an omp key (`ctrl+b`, `alt+t`, `ctrl+shift+e`, `f5`), `off` | `ctrl+b` | The shortcut that opens and closes the sidebar (inside omp: shows and hides it); the tip below the composer shows it, and `off` removes both. A key that types or edits text (a letter, digit, symbol, Space, Enter, Tab, Backspace, Esc) needs `ctrl`, `alt` or `super` (Shift alone only types another character); F keys, the arrows, Home, End, PgUp, PgDn, Insert and Delete may stand alone. `ctrl+m`, `ctrl+j`, `ctrl+i`, `ctrl+h`, `ctrl+[`, `ctrl+3` and `ctrl+8` are refused: many terminals send them as Enter, Tab, Backspace or Esc. Inside the inline view `Ctrl+B` always hides it too. Applies at the next omp start; a key omp reserves is refused, and one that omp or another extension already uses is saved with a warning naming it. |
 | `focusKey` | an omp key, `off` | `off` | A shortcut that opens the sidebar with focus, as `/filetree` does (without changing its folder). Applies at the next omp start. |
 | `viewHeight` | `0.2` to `0.9` | `0.6` | Without a split pane: how much of omp's screen height the tree takes (it always leaves 6 rows for the transcript). |
@@ -331,8 +336,11 @@ For example, in [WezTerm](https://wezterm.org):
 `/sidebar launch ""` (or `''`, or an empty answer when `/sidebar launch` asks) sets `launch` back to
 `""`; the same works for `open` and `edit`.
 
+With `launch` empty, the first host found wins: tmux, then Zellij, then Herdr, cmux and Orca, then Windows Terminal. A
+tmux or Zellij started inside one of the others wins over it, since the pane must open beside omp in the innermost one.
 On Windows Terminal the pane is opened with `wt.exe -w 0 split-pane --vertical --size <size>`, and focus goes back to
-omp unless `/filetree` opened the pane. tmux and Zellij panes go through omp's own terminal launcher. In Zellij that
+omp unless `/filetree` opened the pane. tmux, Zellij, Herdr, cmux and Orca panes go through omp's own terminal
+launcher (see [Herdr, cmux and Orca](#herdr-cmux-and-orca) for what differs there). In Zellij that
 launcher opens a pane without taking the focus only from Zellij 0.45.0 on: on 0.44.x the `Ctrl+B` open, automatic open at
 startup, and reopen after `/sidebar` fail with omp's message that `--no-focus` needs 0.45.0, while
 `/filetree`, which focuses the pane, opens it, and it auto-sizes there.
@@ -347,6 +355,37 @@ In Zellij the pane estimates where a step lands from the width it sees, and does
 passes `size`, even where Zellij would have landed within it. With Zellij inside tmux, or tmux inside Zellij, the pane
 resizes the inner pane, the one exactly as wide as its terminal.
 
+### Herdr, cmux and Orca
+
+omp opens a pane in these by typing a command line into the new pane's shell, so the sidebar's command closes its own
+pane when the tree ends, whichever way it ends (`X`, `Ctrl+C`, `Ctrl+B`, `/sidebar` restarting it, omp quitting): no
+empty shell is left behind. It closes only the pane it runs in, named by the variable the host sets for each pane
+(`HERDR_PANE_ID`, `CMUX_SURFACE_ID`, `ORCA_TERMINAL_HANDLE`), and never one with omp's own id; when `/sidebar` restarts
+it, the sidebar also closes the Herdr or Orca pane it opened, by the id the host gave it, before it opens the next one
+beside omp. If your shell's startup
+files start tmux or Zellij in every new pane, the tree runs inside that, its id could be another pane's, and the empty
+pane is left for you to close.
+
+When omp is narrower than 110 columns, that open shows the tree inside omp (from 40 columns), as in a terminal without
+a split pane; a later open in a wider omp is a split again. If omp cannot open the pane, that open shows the tree
+inside omp and says why; the next open tries the split again. If the pane opens but its program never connects, the
+sidebar closes that pane and shows the tree inside omp for the rest of the session; changing a setting with `/sidebar`
+(one that restarts the pane) or restarting omp tries the split again.
+
+| | Herdr | cmux (untested) | Orca |
+|---|---|---|---|
+| Tested | in a private Herdr 0.9.5 with omp | never run: built from omp's launcher and cmux's documentation | in Orca 1.4.306's headless runtime with omp, not in the Orca app |
+| Found by (macOS and Linux) | `HERDR_PANE_ID` (the terminal UI; the desktop app's terminals get the tree inside omp) | `CMUX_SURFACE_ID` | `ORCA_PANE_KEY` and `ORCA_WORKTREE_ID` |
+| Shell | any: omp types `/bin/sh <script>` | a POSIX login shell | a POSIX login shell |
+| Width | Herdr splits in half; the sidebar then resizes its pane to `size` of the tab (at most `maxWidth`) | cmux's split | Orca's split: Orca's CLI cannot resize a pane |
+| `autosize` | does nothing | does nothing | does nothing |
+| Focus | as in tmux | as in tmux (assumed: cmux's `--focus false` was never run) | Orca's split has no focus option, so `Ctrl+B` and `start on` may move the focus into the tree (unverified in the Orca app) |
+| Closing | always | not after the pane was moved to another workspace, and not when it is the workspace's last surface: cmux refuses both, and the empty pane stays | always |
+
+cmux and Orca type `cd '<dir>' && '<program>' ...` into the login shell they start, which they take from `$SHELL`. With
+a `$SHELL` that is not a POSIX shell (sh, bash, zsh, dash, ksh, mksh, yash; not fish, nu, PowerShell or csh) the tree
+shows inside omp, and omp says why once. A `launch` command still works there.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/mort-sh/branding/refs/heads/main/Icons/icon_med@0.25x.png" alt="" width="24">
 </p>
@@ -354,7 +393,8 @@ resizes the inner pane, the one exactly as wide as its terminal.
 ## How it differs from the Claude Code mod
 
 **It is a separate pane instead of an in-app sidebar.** omp 19 extensions cannot draw a non-modal panel, so the tree
-is a second program. In tmux, Zellij, Windows Terminal or through a `launch` command it is a terminal pane of its own;
+is a second program. In tmux, Zellij, Herdr, cmux, Orca, Windows Terminal or through a `launch` command it is a
+terminal pane of its own;
 anywhere else omp draws its frames in a view that holds the keyboard while it is shown (`Ctrl+B` hides it).
 
 **The pane width is the terminal's, and in tmux and Zellij the pane sizes itself.** The terminal, not omp, owns the
@@ -426,7 +466,8 @@ bun src/pane/main.ts --demo .        # try the pane on a directory
 
 Manual checks that run the real pieces. `wt-smoke` and `wt-omp-smoke` open real Windows Terminal panes, `host-smoke`
 spends a model turn, and `zellij-smoke` needs Zellij 0.44.0 or newer (macOS only; its session and temp dir are removed
-at the end):
+at the end). `herdr-smoke` and `orca-smoke` run the installed omp with this extension in a private Herdr or a private
+headless Orca runtime (temp home and profile, removed at the end; your own Herdr and Orca are not touched):
 
 ```bash
 bun scripts/pane-smoke.ts        # the pane in a PTY at 48x30 through @xterm/headless
@@ -437,13 +478,15 @@ bun scripts/host-smoke.ts        # real omp, one prompt: spends one model turn
 bun scripts/inline-turn-smoke.ts # real omp, no split pane, one prompt with the tree open: spends one model turn
 bun scripts/wt-omp-smoke.ts      # real omp and a real Windows Terminal pane
 bun scripts/zellij-smoke.ts      # real Zellij in a PTY: the pane's auto-sized widths beside a shell pane
+bun scripts/herdr-smoke.ts       # real omp in a private Herdr: open, focus, size, every way of closing
+bun scripts/orca-smoke.ts        # real omp in a private headless Orca: open, every way of closing, a fish $SHELL
 ```
 
 ```text
 src/
   extension.ts      omp entry point: launches the pane, feeds tool events, /filetree, /sidebar
   bridge.ts         IPC server for one pane (named pipe or unix socket)
-  launch.ts         pane host detection and launch commands (Windows Terminal, tmux, Zellij, custom)
+  launch.ts         pane host detection and launch commands (tmux, Zellij, Herdr, cmux, Orca, Windows Terminal, custom)
   inline.ts         the tree inside omp (no split pane): view size, hide key, caret cell, hint row
   keys.ts           shortcut chords: omp key ids, labels and the bytes terminals send for them
   settings.ts       settings persisted as JSON in omp's agent directory

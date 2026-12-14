@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createTerminalLauncher } from "@oh-my-pi/pi-coding-agent/subprocess/terminal-launch";
 import type { Bridge, BridgeEvents } from "../src/bridge";
 import { NARROW_TEXT } from "../src/constants";
 import {
@@ -16,6 +17,17 @@ import {
 import { INLINE_HINT, INLINE_NARROW_TEXT } from "../src/inline";
 import type { OmpMessage, PaneMessage } from "../src/protocol";
 import { loadSettings } from "../src/settings";
+import {
+	CMUX_ENV,
+	CMUX_PANE,
+	CMUX_SURFACE,
+	HERDR_ENV,
+	HERDR_LAYOUT,
+	ORCA_ENV,
+	ORCA_NEW,
+	ORCA_OWN,
+	recordedCli,
+} from "./mux-fixtures";
 
 type Handler = (event: any, ctx: any) => unknown;
 
@@ -27,7 +39,13 @@ interface Rig {
 	sent: OmpMessage[];
 	notes: string[];
 	spawned: string[][];
+	/** Commands run through `deps.run` (Herdr's layout and resize). */
+	ran: string[][];
+	/** What `deps.run` answers (default: exit 1, no output). */
+	answer?: (argv: string[]) => { exitCode: number | null; stdout: string };
 	opened: any[];
+	/** What `ctx.ui.openTerminal` does after recording the request (default: resolves `{ id: "%1" }`). */
+	launcher?: (req: any) => Promise<any>;
 	events: BridgeEvents[];
 	closed: number;
 	terminalColumns?: number;
@@ -82,6 +100,7 @@ async function rig(
 		sent: [] as OmpMessage[],
 		notes: [] as string[],
 		spawned: [] as string[][],
+		ran: [] as string[][],
 		opened: [] as any[],
 		events: [] as BridgeEvents[],
 		closed: 0,
@@ -134,6 +153,10 @@ async function rig(
 		spawn: async argv => {
 			r.spawned.push(argv);
 			return { ok: true };
+		},
+		run: async argv => {
+			r.ran.push(argv);
+			return r.answer?.(argv) ?? { exitCode: 1, stdout: "" };
 		},
 		spawnInline: async argv => {
 			r.spawned.push(argv);
@@ -200,7 +223,7 @@ async function rig(
 			input: async () => r.inputAnswers.shift(),
 			openTerminal: async (req: unknown) => {
 				r.opened.push(req);
-				return { id: "%1" };
+				return r.launcher ? r.launcher(req) : { id: "%1" };
 			},
 			custom: (factory: any, options: unknown) => {
 				const { promise, resolve } = Promise.withResolvers<unknown>();
@@ -946,3 +969,434 @@ test("the real inline spawn runs in its own process group, and a pane that ignor
 	await exited;
 	expect(() => process.kill(pid, 0)).toThrow();
 });
+
+// ---------------------------------------------------------------- Herdr, cmux and Orca (omp's real launchers, recorded CLI)
+
+/**
+ * Resolves once `test` holds; fails after 2 s. For what the glue starts without handing back a promise (the
+ * connect-timeout fallback runs from a timer, fire-and-forget), so there is no signal to await.
+ */
+async function until(what: string, test: () => unknown): Promise<void> {
+	const end = Date.now() + 2_000;
+	while (!test()) {
+		if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+		await Bun.sleep(2);
+	}
+}
+
+/** A rig in `env` on macOS whose `openTerminal` is omp's own launcher answering from the recorded CLI runs. */
+async function hostRig(env: Record<string, string>, saved: Record<string, unknown> = {}) {
+	const r = await rig({ env, platform: "darwin" }, "default", saved);
+	const cli: string[][] = [];
+	r.launcher = createTerminalLauncher({ environment: () => env, platform: "darwin", runCli: recordedCli(cli) });
+	r.answer = argv => ({ exitCode: 0, stdout: argv.includes("layout") ? HERDR_LAYOUT : "" });
+	return { r, cli };
+}
+
+test.skipIf(process.platform === "win32")(
+	"Herdr: Ctrl+B splits omp's pane without focus, sizes it to `size`, and the pane closes itself when it ends",
+	async () => {
+		const { r, cli } = await hostRig({ ...HERDR_ENV, SHELL: "/usr/bin/fish" });
+		await r.emit("session_start", {});
+		await toggle(r);
+		expect(r.opened[0]).toMatchObject({ multiplexer: "herdr", placement: "pane", direction: "right", focus: false });
+		// The pane program inside the wrapper that closes the pane it runs in (never omp's w1:p1).
+		expect(r.opened[0].command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+		expect(r.opened[0].command.slice(4)).toEqual([
+			"w1:p1",
+			"herdr",
+			"bun",
+			"/ext/main.ts",
+			"--connect",
+			"pipe",
+			"--token",
+			"tok",
+		]);
+		expect(cli[0]?.at(-1)).toBe("--no-focus");
+		// Herdr split the 134-column tab in half: one resize brings the pane to 0.25 of it, whatever autosize says.
+		expect(r.ran).toEqual([
+			["herdr", "pane", "layout", "--pane", "w1:p2"],
+			["herdr", "pane", "resize", "--pane", "w1:p2", "--direction", "right", "--amount", "0.246269"],
+		]);
+		expect(r.shared.launched).toEqual({ host: "herdr", id: "w1:p2" });
+		expect(r.sent.find(m => m.t === "hello")).not.toHaveProperty("autosize");
+		// fish is no reason to refuse Herdr: it types `/bin/sh <script>`.
+		expect(r.notes).toEqual([]);
+		expect(r.views).toEqual([]);
+		await toggle(r);
+		expect(r.closed).toBe(1);
+		expect(r.shared.launched).toBeNull();
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"Herdr: /filetree opens the pane with the focus; maxWidth caps its size",
+	async () => {
+		const { r, cli } = await hostRig(HERDR_ENV, { size: 0.6, maxWidth: "40" });
+		const done = r.commands.get("filetree").handler("", r.ctx());
+		const cmd = await r.message("command");
+		expect(r.opened[0]).toMatchObject({ multiplexer: "herdr", focus: true });
+		expect(cli[0]?.at(-1)).toBe("--focus");
+		expect(r.ran[1]?.slice(-3)).toEqual(["right", "--amount", "0.201493"]);
+		r.pane({ t: "reply", id: (cmd as any).id, text: "File tree on ~." });
+		await done;
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"Herdr: a layout that cannot be read leaves Herdr's split as it is",
+	async () => {
+		const { r } = await hostRig(HERDR_ENV);
+		r.answer = () => ({ exitCode: 1, stdout: "" });
+		await toggle(r);
+		expect(r.ran).toHaveLength(1);
+		expect(r.notes).toEqual([]);
+		// A result without an id: nothing to resize.
+		const noId = await hostRig(HERDR_ENV);
+		noId.r.launcher = async () => ({ multiplexer: "herdr", placement: "pane" });
+		await toggle(noId.r);
+		expect(noId.r.ran).toEqual([]);
+		expect(noId.r.shared.launched).toEqual({ host: "herdr", id: null });
+		expect(noId.r.views).toEqual([]);
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"cmux: a split with or without focus, POSIX asserted, no resize",
+	async () => {
+		const { r, cli } = await hostRig({ ...CMUX_ENV, SHELL: "/bin/zsh" });
+		await toggle(r);
+		expect(r.opened[0]).toMatchObject({ multiplexer: "cmux", focus: false, shellGrammar: "posix" });
+		expect(r.opened[0].command.slice(4, 6)).toEqual([CMUX_SURFACE, "cmux"]);
+		expect(cli[0]?.slice(-2)).toEqual(["--focus", "false"]);
+		expect(r.shared.launched).toEqual({ host: "cmux", id: CMUX_PANE });
+		expect(r.ran).toEqual([]);
+		const focused = await hostRig({ ...CMUX_ENV, SHELL: "/bin/zsh" });
+		void focused.r.commands.get("filetree").handler("", focused.r.ctx());
+		await focused.r.message("command");
+		expect(focused.r.opened[0]).toMatchObject({ multiplexer: "cmux", focus: true });
+		expect(focused.cli[0]?.slice(-2)).toEqual(["--focus", "true"]);
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"Orca: a split without a focus option, in a POSIX login shell only",
+	async () => {
+		const { r, cli } = await hostRig({ ...ORCA_ENV, SHELL: "/bin/bash" });
+		await toggle(r);
+		expect(r.opened[0]).toMatchObject({ multiplexer: "orca", shellGrammar: "posix" });
+		expect(r.opened[0]).not.toHaveProperty("focus");
+		expect(r.opened[0].command.slice(4, 6)).toEqual([ORCA_OWN, ORCA_ENV.ORCA_CLI_COMMAND]);
+		expect(cli.map(a => a[2])).toEqual(["list", "split"]);
+		expect(r.shared.launched).toEqual({ host: "orca", id: ORCA_NEW });
+		expect(r.views).toEqual([]);
+	},
+);
+
+test("cmux and Orca without a POSIX login shell: the tree shows inside omp, and omp says why once", async () => {
+	for (const [env, name] of [
+		[{ ...ORCA_ENV, SHELL: "/opt/homebrew/bin/fish" }, "Orca"],
+		[{ ...CMUX_ENV }, "cmux"],
+	] as const) {
+		const r = await rig({ env, platform: "darwin" }, "default");
+		await toggle(r);
+		expect(r.opened).toEqual([]);
+		expect(r.spawned.at(-1)?.at(-1)).toBe("--inline");
+		expect(r.views).toHaveLength(1);
+		expect(r.notes).toHaveLength(1);
+		expect(r.notes[0]).toStartWith(`filetree: ${name} types the sidebar's command into a new shell and your shell`);
+		expect(r.notes[0]).toContain("is not a POSIX shell");
+		r.pane({ t: "closed" });
+		await toggle(r);
+		expect(r.notes).toHaveLength(1);
+	}
+});
+
+/** Each bridge the rig starts gets its own token (`tok1`, `tok2`, ...), so a pane's command says which bridge it has. */
+const tokens = (r: () => Rig): Partial<Deps> => {
+	let n = 0;
+	return {
+		async startBridge(events) {
+			r().events.push(events);
+			const token = `tok${++n}`;
+			return {
+				address: "pipe",
+				token,
+				ready: true,
+				connected: true,
+				send: m => r().sent.push(m),
+				close: async () => void r().closed++,
+			};
+		},
+	};
+};
+
+const SHELL_HOSTS = [
+	["Herdr", HERDR_ENV],
+	["cmux", { ...CMUX_ENV, SHELL: "/bin/sh" }],
+	["Orca", { ...ORCA_ENV, SHELL: "/bin/sh" }],
+] as const;
+
+test.skipIf(process.platform === "win32")(
+	"a launch that fails at once shows the tree inside omp for that open, on a fresh bridge; the next open tries again",
+	async () => {
+		for (const [name, env] of SHELL_HOSTS) {
+			const r: Rig = await rig({ env, platform: "darwin", ...tokens(() => r) }, "default");
+			r.launcher = async () => {
+				throw new Error("pane split failed (exit 1).");
+			};
+			await toggle(r);
+			expect(r.opened).toHaveLength(1);
+			// The failed launch's bridge is closed and the inline pane gets a new one: a pane the host made anyway
+			// holds tok1 and can no longer connect where the inline pane does.
+			expect(r.opened[0].command).toContain("tok1");
+			expect(r.closed).toBe(1);
+			expect(r.spawned).toEqual([["bun", "/ext/main.ts", "--connect", "pipe", "--token", "tok2", "--inline"]]);
+			expect(r.views).toHaveLength(1);
+			expect(r.notes).toEqual([
+				`filetree: ${name} could not open a pane (pane split failed (exit 1).); the tree shows inside omp until you close it, and the next open tries ${name} again.`,
+			]);
+			// Closed, then opened again: the split is tried again (and falls back again, saying so again).
+			r.pane({ t: "closed" });
+			await until("the inline pane to close", () => !r.shared.bridge);
+			await toggle(r);
+			expect(r.opened).toHaveLength(2);
+			expect(r.notes).toHaveLength(2);
+		}
+		// omp without openTerminal (older than its launcher): the same fallback.
+		const old = await rig({ env: HERDR_ENV, platform: "darwin" }, "default");
+		const ctx = old.ctx();
+		ctx.ui.openTerminal = undefined;
+		await old.shortcuts.get("ctrl+b")!.handler(ctx);
+		expect(old.notes[0]).toContain(
+			"this omp cannot open a terminal pane; the tree shows inside omp until you close it",
+		);
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"Herdr, cmux and Orca narrower than a split: Ctrl+B, /filetree and start on show the tree inside omp, per open",
+	async () => {
+		for (const [, env] of SHELL_HOSTS) {
+			let width = 100;
+			const deps = { env, platform: "darwin" as const, columns: () => width };
+			const r = await rig(deps, "default");
+			await toggle(r);
+			expect(r.opened).toEqual([]);
+			expect(r.spawned.at(-1)?.at(-1)).toBe("--inline");
+			expect(r.views).toHaveLength(1);
+			expect(r.notes).toEqual([]);
+			// Per open, not sticky: closed, widened, opened again, it is a split.
+			r.pane({ t: "closed" });
+			await until("the inline pane to close", () => !r.shared.bridge);
+			width = 140;
+			await toggle(r);
+			expect(r.opened).toHaveLength(1);
+
+			const command = await rig(deps, "default");
+			width = 100;
+			const done = command.commands.get("filetree").handler("src", command.ctx());
+			const cmd = await command.message("command");
+			expect(command.opened).toEqual([]);
+			expect(command.views).toHaveLength(1);
+			command.pane({ t: "reply", id: (cmd as any).id, text: "File tree on ~/src." });
+			await done;
+			expect(command.notes).toEqual(["File tree on ~/src."]);
+
+			const start = await rig(deps, "on");
+			await start.emit("session_start", {});
+			expect(start.opened).toEqual([]);
+			expect(start.spawned.at(-1)?.at(-1)).toBe("--inline");
+			expect(start.views).toEqual([]);
+		}
+	},
+);
+
+test("tmux, Zellij and Windows Terminal narrower than 110 columns still say so", async () => {
+	for (const over of [
+		{ env: { TMUX: "1" }, platform: "linux" },
+		{ env: { ZELLIJ: "0", ZELLIJ_PANE_ID: "0" }, platform: "darwin" },
+		{},
+	] as Partial<Deps>[]) {
+		const r = await rig({ ...over, columns: () => 100 }, "default");
+		await toggle(r);
+		expect(r.notes).toEqual([NARROW_TEXT]);
+		expect(r.spawned).toEqual([]);
+		expect(r.views).toEqual([]);
+	}
+});
+
+test.skipIf(process.platform === "win32")(
+	"a pane dropped while omp is still opening it is not recorded as the running pane",
+	async () => {
+		const { r } = await hostRig(HERDR_ENV);
+		const { promise, resolve } = Promise.withResolvers<unknown>();
+		r.launcher = () => promise;
+		const opening = toggle(r);
+		await until("the launch to start", () => r.opened.length === 1);
+		await r.emit("session_shutdown", {});
+		resolve({ multiplexer: "herdr", placement: "pane", id: "w1:p2" });
+		await opening;
+		expect(r.shared.launched).toBeNull();
+		expect(r.ran).toEqual([]);
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"the glue's own Herdr resize is not saved as a width the user gave the pane; a later one is",
+	async () => {
+		const { r } = await hostRig(HERDR_ENV);
+		await toggle(r);
+		expect(r.ran.at(-1)?.slice(0, 3)).toEqual(["herdr", "pane", "resize"]);
+		// The pane sees the resize the glue asked for (run: 44 of 174 columns came back as 42 of 173, saved as 0.243).
+		r.pane({ t: "width", columns: 42, of: 173 });
+		expect(r.shared.settings?.size).toBe(0.25);
+		r.pane({ t: "width", columns: 60, of: 173 });
+		expect(r.shared.settings?.size).toBeCloseTo(60 / 173, 3);
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"a /sidebar restart closes the running Herdr or Orca pane by its id before it splits the next one",
+	async () => {
+		for (const [env, close] of [
+			[HERDR_ENV, ["herdr", "pane", "close", "w1:p2"]],
+			[
+				{ ...ORCA_ENV, SHELL: "/bin/sh" },
+				[ORCA_ENV.ORCA_CLI_COMMAND, "terminal", "close", `--terminal=${ORCA_NEW}`, "--json"],
+			],
+		] as const) {
+			const { r } = await hostRig(env);
+			const opensAtClose: number[] = [];
+			r.answer = argv => {
+				if (argv.includes("close")) opensAtClose.push(r.opened.length);
+				return { exitCode: 0, stdout: argv.includes("layout") ? HERDR_LAYOUT : "" };
+			};
+			await toggle(r);
+			await r.commands.get("sidebar").handler("size 0.3", r.ctx());
+			expect(r.opened).toHaveLength(2);
+			// Closed while only the first pane existed: the next split is beside omp alone, not between omp and the old pane.
+			expect(r.ran).toContainEqual([...close]);
+			expect(opensAtClose).toEqual([1]);
+		}
+	},
+);
+
+test.skipIf(process.platform === "win32")("a warning in the launch result is shown", async () => {
+	const { r } = await hostRig(HERDR_ENV);
+	r.launcher = async () => ({ multiplexer: "herdr", placement: "pane", id: "w1:p2", warning: "Herdr is busy." });
+	await toggle(r);
+	expect(r.notes).toEqual(["filetree: Herdr is busy."]);
+});
+
+test.skipIf(process.platform === "win32")(
+	"a Herdr pane that never connects is closed by its id and the tree goes inside omp; no id, nothing is closed",
+	async () => {
+		for (const [env, id, close] of [
+			[HERDR_ENV, "w1:p2", ["herdr", "pane", "close", "w1:p2"]],
+			[
+				{ ...ORCA_ENV, SHELL: "/bin/sh" },
+				ORCA_NEW,
+				[ORCA_ENV.ORCA_CLI_COMMAND, "terminal", "close", `--terminal=${ORCA_NEW}`, "--json"],
+			],
+			[{ ...CMUX_ENV, SHELL: "/bin/sh" }, undefined, undefined],
+		] as const) {
+			const never: Rig = await rig(
+				{
+					env,
+					platform: "darwin",
+					async startBridge(events) {
+						never.events.push(events);
+						return {
+							address: "pipe",
+							token: "tok",
+							ready: false,
+							connected: false,
+							send: () => {},
+							close: async () => {},
+						};
+					},
+				},
+				"default",
+			);
+			never.launcher = async req => ({ multiplexer: req.multiplexer, placement: "pane", ...(id ? { id } : {}) });
+			await toggle(never);
+			expect(never.spawned).toEqual([]);
+			never.timers.find(t => t.ms === never.deps.connectTimeout)?.fn();
+			await until("the inline pane", () => never.spawned.at(-1)?.at(-1) === "--inline");
+			expect(never.spawned[0]).toEqual(
+				close ? [...close] : ["bun", "/ext/main.ts", "--connect", "pipe", "--token", "tok", "--inline"],
+			);
+			expect(never.notes.at(-1)).toMatch(
+				/^filetree: the (Herdr|Orca|cmux) pane did not start, so the tree shows inside omp from now on; change a setting with \/sidebar, or restart omp, to try (Herdr|Orca|cmux) again\.$/,
+			);
+			// Ctrl+B was the user's open: the inline view shows, as an inline Ctrl+B does.
+			await until("the view", () => never.views.length === 1);
+			expect(never.views[0]?.closed).toBe(false);
+			expect(never.opened).toHaveLength(1);
+		}
+	},
+);
+
+/** A rig on macOS in `env` whose bridges never see their pane connect. */
+async function neverRig(env: Record<string, string>, start: "on" | "default" = "default") {
+	const never: Rig = await rig(
+		{
+			env,
+			platform: "darwin",
+			async startBridge(events) {
+				never.events.push(events);
+				return {
+					address: "pipe",
+					token: "tok",
+					ready: false,
+					connected: false,
+					send: () => {},
+					close: async () => {},
+				};
+			},
+		},
+		start,
+	);
+	never.launcher = async req => ({ multiplexer: req.multiplexer, placement: "pane", id: "w1:p2" });
+	return never;
+}
+const fireConnectTimeout = (r: Rig) =>
+	r.timers
+		.filter(t => t.ms === r.deps.connectTimeout)
+		.at(-1)
+		?.fn();
+
+test.skipIf(process.platform === "win32")(
+	"after a pane that never connected the tree stays inside omp until a /sidebar setting restarts it",
+	async () => {
+		// start on: the fallback starts hidden, as an inline start on does.
+		const start = await neverRig(HERDR_ENV, "on");
+		await start.emit("session_start", {});
+		expect(start.opened).toHaveLength(1);
+		fireConnectTimeout(start);
+		await until("the inline pane", () => start.spawned.at(-1)?.at(-1) === "--inline");
+		expect(start.views).toEqual([]);
+		// Sticky: the next open does not try Herdr.
+		await toggle(start);
+		expect(start.views).toHaveLength(1);
+		start.pane({ t: "closed" });
+		await until("the inline pane to close", () => !start.shared.bridge);
+		await toggle(start);
+		expect(start.opened).toHaveLength(1);
+		// A setting that restarts the pane gives Herdr another try.
+		await start.commands.get("sidebar").handler("size 0.3", start.ctx());
+		expect(start.opened).toHaveLength(2);
+
+		// No inline view to fall back to: the old message, and nothing sticks.
+		const bare = await neverRig(HERDR_ENV);
+		const ctx = bare.ctx();
+		ctx.ui.custom = undefined;
+		await bare.shortcuts.get("ctrl+b")!.handler(ctx);
+		fireConnectTimeout(bare);
+		await until("the close", () => bare.spawned.length === 1);
+		expect(bare.spawned).toEqual([["herdr", "pane", "close", "w1:p2"]]);
+		expect(bare.notes.at(-1)).toBe("filetree: the pane did not start. Run /filetree to try again.");
+		expect(bare.shared.hostFailed).toBe(false);
+	},
+);
