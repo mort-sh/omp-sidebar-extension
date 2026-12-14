@@ -264,16 +264,150 @@ in a 100x30 PTY through `@xterm/headless`, no prompt sent, 2026-12-14):
 - An unhandled rejection or uncaught exception in omp's process ends the session (`pi-utils/src/postmortem.ts:844-884`):
   why the tree stays a separate process here too.
 
-## Other `openTerminal` providers (not used)
+## Herdr, cmux and Orca panes
 
-- Herdr (`SRC/subprocess/terminal-launch/herdr.ts:16-32`): pane placement types `/bin/sh <script>` into the new pane's
-  shell (`:43-60`, `:99-131`), so the shell outlives the program; no split ratio in the request; `result.id` is the pane id.
-  Session: `HERDR_ENV=1` or `HERDR_{PANE,TAB,WORKSPACE}_ID` (pi-tui `driver/mux/detect.ts:19`); the desktop app
-  (`HC_TERMINAL_ID`, `detect.ts:95-97`) rejects direction, focus and label (`herdr.ts:193-198`). Rejected on Windows.
-- cmux (`cmux.ts:5-24`, `:41-67`) and Orca (`orca.ts:13-32`, `:72-209`) type shell text and need
-  `shellGrammar: "posix"` (`validate.ts:118-127`), which nothing proves for the user's shell; Orca pane splits have no
-  focus option and its `id` is the terminal handle. omp's detection order is herdr, tmux, screen, zellij, cmux, wmux,
-  then Orca (`detect.ts:32`, `:54-60`); none of these helpers is exported from the package root. Verified by: read.
+Read in 19.4.9 and diffed against the 19.6.1 package (`npm pack @oh-my-pi/pi-coding-agent@19.6.1
+@oh-my-pi/pi-tui@19.6.1`, 2026-12-14): `terminal-launch/{herdr,cmux,orca,validate,shared,types,providers}.ts`,
+`utils/shell-quote.ts` and pi-tui `driver/mux/detect.ts` are identical; only `zellij.ts` changed (its version parsing).
+Runs on macOS 25.6 arm64 with Herdr 0.9.5 (`~/.local/bin/herdr`), Orca 1.4.306 (`/usr/local/bin/orca`, headless runtime
+`orcad 0.1.0+7887fa159e9e`) and the omp 19.6.1 binary. cmux is not installed (`which cmux`: nothing, no `cmux.app`), so
+nothing about cmux was run. The owner's Herdr desktop app (herdr-core) was running and was not touched; every run used a
+private instance.
+
+How each was run in isolation:
+
+- Herdr: `herdr` in a PTY (Bun's `terminal` spawn, `@xterm/headless`) with `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`
+  and `TMPDIR` in a temp dir and every `HERDR*`/`HC_*`/`TMUX*`/`ZELLIJ*`/`XDG_*` variable dropped. `herdr status` then
+  names `<temp>/config/herdr/herdr.sock`, and the CLI reaches only that server. `onboarding = false` in its
+  `config.toml` skips the first-run dialog. Verified by: run.
+- Orca: `ORCA_SERVE_RUNTIME=orcad orca serve --bind 127.0.0.1 --port <p> --no-pairing --json` with `HOME`,
+  `ORCA_USER_DATA_PATH` and `TMPDIR` in a temp dir: "Orca's headless server is running from a temporary profile", no
+  window. `orca status --json` in that environment reports `runtime.state: "ready"` for it (and `"not_running"` before it
+  started). Its terminal daemon outlives `serve` and is killed by pid at the end. Verified by: run.
+
+omp's side (read):
+
+- `ctx.ui.openTerminal` is `launchTerminal` (`SRC/modes/controllers/extension-ui-controller.ts:350`), which validates
+  every request (`SRC/subprocess/terminal-launch.ts:49`) and calls the provider. Detection markers: Herdr
+  `HERDR_ENV=1` or `HERDR_{PANE,TAB,WORKSPACE}_ID`, cmux `CMUX_WORKSPACE_ID`/`CMUX_SURFACE_ID`/`CMUX_REMOTE_TRANSPORT`,
+  Orca `ORCA_PANE_KEY` with `ORCA_WORKTREE_ID` (pi-tui `driver/mux/detect.ts:16-29`); precedence herdr, tmux, screen,
+  zellij, cmux, wmux, then Orca last "so a multiplexer running inside them wins" (`detect.ts:32`, `:54-60`, header
+  `:1-9`). None is a root export, so `src/launch.ts` carries its own copy of the markers it needs.
+- Herdr TUI (`SRC/subprocess/terminal-launch/herdr.ts`): pane placement takes `direction` right/down and `focus`, no
+  shell grammar (`:16-25`); it writes the argv to a self-deleting script and types `/bin/sh <script>` (`:43-61`), runs
+  `herdr pane split <target ?? HERDR_PANE_ID> --direction right --cwd <cwd> [--focus|--no-focus]`, then
+  `herdr pane run <id> <line>` (`:100-134`); `result.id` is the new pane id (`:126`). Refused on Windows (`:242-244`);
+  `HERDR_*` wins over `HC_TERMINAL_ID` (`:246-247`). The desktop app path (`HC_TERMINAL_ID`, `hc run`) refuses
+  `direction` and `focus` (`:193-199`): it places the terminal itself.
+- cmux (`cmux.ts`): pane placement needs `shellGrammar: "posix"` and types `cd <cwd> && <argv>` built by
+  `quotePosixArgvAsciiSafe` (`:14-15`, `:53`; `SRC/utils/shell-quote.ts:47-51`) via `cmux --json new-split right
+  [--workspace W] --surface S --command <text> [--focus true|false]` (`:53-62`); needs `CMUX_WORKSPACE_ID` or
+  `CMUX_SURFACE_ID` (`:45-47`); `result.id` is `pane_id`/`pane_ref` (`:67`), not the surface.
+- Orca (`orca.ts`): pane placement has no `focus` (`:16-23`) and needs `shellGrammar: "posix"`; it resolves omp's
+  terminal handle from `ORCA_PANE_KEY`/`ORCA_WORKTREE_ID` with `terminal list` (`:71-157`), then runs
+  `<cli> terminal split --terminal=<handle> --direction=horizontal --command=<cd … && …> --json` (`:166-178`);
+  `result.id` is the new terminal's handle (`:183`). The CLI is `ORCA_CLI_COMMAND`, `orca-dev` with
+  `ORCA_DEV_REPO_ROOT`, else `orca` (`:36-44`).
+- `validateRequest` refuses a cmux/Orca request without `shellGrammar: "posix"` and a Herdr/tmux/Zellij request with it
+  (`validate.ts:118-127`), `focus` on Orca panes (`:110-112`), and control bytes in shell-input argv (`:61-66`).
+  `test/launch.test.ts` runs our three requests through it and through `createTerminalLauncher` with a CLI runner that
+  answers with the recorded output below (`test/mux-fixtures.ts`).
+
+Herdr, run (private session, Herdr 0.9.5):
+
+- A pane's shell is `$SHELL` (`-sh` with `SHELL=/bin/sh`; `herdr --default-config`: "Empty means $SHELL, then
+  /bin/sh") and gets `HERDR_ENV=1`, `HERDR_PANE_ID`, `HERDR_TAB_ID`, `HERDR_WORKSPACE_ID`, `HERDR_SOCKET_PATH`,
+  `HERDR_BIN_PATH`. Started with `TMUX`, `TMUX_PANE`, `ZELLIJ`, `ZELLIJ_PANE_ID` and a marker variable set, its pane saw
+  only the marker: Herdr drops the tmux and Zellij variables, so a Herdr inside tmux or Zellij is found as Herdr, and a
+  tmux or Zellij started inside Herdr carries both and is found as tmux or Zellij (tmux and Zellij first, as required).
+- omp's Herdr backend (`createTerminalLauncher`, real CLI) from a process with the shell pane's variables: `herdr pane
+  split w1:p1 --direction right --cwd … --no-focus` answered `{"result":{"pane":{"pane_id":"w1:p2",…}}}`, then `herdr pane
+  run w1:p2 "/bin/sh /…/omp-herdr-Q3tOTV/launch"`; the result was `{multiplexer:"herdr",placement:"pane",id:"w1:p2"}`.
+  The program saw `HERDR_PANE_ID=w1:p2` (its own pane, not omp's), and its parent was `/bin/sh` (the script) under the
+  pane's interactive shell. When it exited, pane `w1:p2` stayed, with the shell prompt: the leftover shell is real.
+  `--no-focus` kept the focus on `w1:p1`.
+- `herdr pane close "$HERDR_PANE_ID"` typed into a pane closed that pane (it left `pane list`); `herdr pane close w1:p2`
+  afterwards: `{"error":{"code":"pane_not_found"}}`, exit 1. `herdr --skill`: "Closed tab and pane IDs are not reused",
+  and a moved pane's process keeps resolving its old id. So the sidebar's own `HERDR_PANE_ID` always names its pane.
+- Size: `pane split` without `--ratio` splits in half (`ratio 0.5`, 67/67 of 134). `herdr pane layout --pane <id>` gives
+  the tab's `area`, every pane's `rect` and every split's `direction`, `ratio` and `rect`; a split's left part is
+  `round(width * ratio)` columns (134 at 0.4 → 54, at 0.45 → 60, at 0.7 → 94, nested 121 at 0.5 → 61). `herdr pane
+  resize --pane <id> --direction left|right --amount a` moves the divider by `a` of the split's width (0.5 → 0.4 → 0.3
+  with `left 0.1` on the right pane; default amount 0.05; the sign of `a` is ignored), the ratio stays within 0.1-0.9
+  (`right 5` → 0.9), and on a pane with a neighbour on its right `--direction right` moves that right border instead
+  (the nested pane: `left 0.1` moved its own split 0.5 → 0.4, `right 0.2` changed nothing, the outer split being at 0.9).
+  Each call answers with the new layout. Timing: `pane layout` 9-28 ms, `pane resize` 10-18 ms.
+- What the program sees is narrower than the rect, by an amount the layout does not report: 77 columns in an 80-column
+  rect, 51 in 54, 24 in 27, 10 in 13, but 133 for a lone pane of 134; Herdr's `[ui]` settings `pane_borders`,
+  `pane_outer_borders`, `pane_scrollbars` and `pane_gaps` change it (`herdr --default-config`).
+- Herdr's default prefix is `Ctrl+B`; in a pane running `cat -v`, `Ctrl+B Ctrl+B x` printed `^Bx`: pressing it twice
+  forwards one, as in tmux.
+- `scripts/herdr-smoke.ts` (real omp 19.6.1 with this extension in the private Herdr, 200x50, a shell pane in a second
+  tab, `start on`, `size` 0.25), 13 of 13 passed: start on opened `w1:p3` with the focus kept on omp's `w1:p1`, at 44
+  columns of a 174-column tab (0.25), drawing the tree; `Ctrl+C` in it closed `w1:p3` (no pane left); `/filetree` opened
+  `w1:p4` with the focus; `/sidebar toggle` closed it; `/sidebar size 0.35` closed the running pane and opened the next
+  at 61 of 174; ending omp closed the last one; omp's pane and the other tab's pane survived each close.
+  Verified by: run (2026-12-14).
+
+Orca, run (private headless runtime, Orca 1.4.306):
+
+- `orca terminal create --help`: "macOS and Linux execution hosts spawn the login shell". With `SHELL=/bin/sh` in the
+  runtime's environment, a new terminal's shell was `-/bin/sh` with `SHELL=/bin/sh`, `TERM_PROGRAM=Orca`,
+  `ORCA_PANE_KEY`, `ORCA_WORKTREE_ID`, `ORCA_TAB_ID`, `ORCA_TERMINAL_HANDLE` (its own handle) and `ORCA_CLI_COMMAND`
+  (`<profile>/cli/bin/orca`).
+- omp's Orca backend (real CLI): `terminal list --worktree=id:<id> --json`, then `terminal split
+  --terminal=term_145ae6a6-… --direction=horizontal --command=cd '/tmp/ors-…/proj' && '/bin/sh' '/tmp/ors-…/probe.sh'
+  --json`, answering `{"ok":true,"result":{"split":{"handle":"term_b8befd48-…","leafId":"ee4dd113-…",…}}}`. The program
+  saw `ORCA_TERMINAL_HANDLE=term_b8befd48-…` (its own), its parent was the pane's login shell, and after it exited the
+  terminal stayed at a shell prompt: the leftover shell is real here too. `orca terminal close --terminal
+  "$ORCA_TERMINAL_HANDLE"` typed into it removed it from `terminal list` (the close itself exits 143: it is killed with
+  its terminal).
+- In the headless runtime the tab's `activeLeafId` became the new pane's leaf after the split, and `orca terminal switch
+  --terminal=<omp's>` answered `navigated: false` (there is no window). Pane widths do not exist there (every terminal
+  reported `stty size` 40 120). `orca terminal --help` lists list, show, read, send, wait, create, switch, close,
+  rename, set-pane-title and split: no resize and no focus command for a pane.
+- `scripts/orca-smoke.ts` (real omp 19.6.1 in a terminal of the private runtime, another terminal beside it, `start
+  on`), 12 of 12 passed: start on split omp's terminal and drew the tree; `Ctrl+C` in it, `/sidebar toggle`, the
+  `/sidebar size` restart and `/exit` each closed the sidebar's terminal and left none behind; omp's and the other
+  terminal survived; started again with `SHELL=/usr/bin/fish`, omp made no split and showed once "Orca types the
+  sidebar's command into a new shell and your shell (fish) is not a POSIX shell, so the tree shows inside omp."
+  Verified by: run (2026-12-14).
+
+Decisions:
+
+- Order: tmux, Zellij, then Herdr, cmux, Orca (omp's own order among them, Orca last as the outer application), then
+  Windows Terminal (`detectPaneHost`). None of the three counts on Windows (omp refuses Herdr there, and the closing
+  wrapper below needs `/bin/sh`). A host counts only with a pane omp's backend can split: Herdr `HERDR_PANE_ID`
+  (not `HERDR_ENV` alone, which makes omp fail with "requires a pane ID"), cmux `CMUX_SURFACE_ID` (the
+  split's target and the close below), Orca both `ORCA_PANE_KEY` and `ORCA_WORKTREE_ID`. The Herdr desktop app
+  (`HC_TERMINAL_ID` alone) is left to the inline view: omp cannot place its terminal to the right or keep the focus.
+- No leftover shell: the pane argv is wrapped as `/bin/sh -c '<script>' sh <omp's id> <cli> <argv…>`; the script runs
+  the program and then `exec <cli> pane close "$HERDR_PANE_ID"` / `terminal close --terminal="$ORCA_TERMINAL_HANDLE"` /
+  `close-surface --surface "$CMUX_SURFACE_ID"`, unless that variable is empty or equals omp's own (`closingCommand`).
+  It runs whichever way the program ends, including omp dying (the pane exits when its socket closes). The CLI is
+  `HERDR_BIN_PATH` (else `herdr`), Orca's as omp resolves it, `cmux`. A pane that never connects within the connect
+  timeout is closed by the id `openTerminal` returned (Herdr pane id, Orca handle; cmux's is a pane id, so nothing).
+- POSIX: Herdr needs none (omp types `/bin/sh <script>`). cmux and Orca type `cd '…' && '…' …`, which omp's own
+  quoting cannot make grammar-neutral (the `cd … &&` is omp's); they start the login shell from `$SHELL` (Orca: run
+  above; cmux: Ghostty-based, UNVERIFIED), which omp
+  inherits from them, so `$SHELL` is the evidence: its basename must be sh, ash, dash, bash, zsh, ksh, ksh93, mksh,
+  oksh, loksh, pdksh or yash. Otherwise the tree shows inline, with one notice per omp process. The typed text the
+  launcher produces was run under sh, bash and zsh in a unit test and reached the wrapper's argv unchanged, non-ASCII
+  included.
+- Failure: an `openTerminal` that throws (or is missing) for these hosts, or a pane that never connects, puts the same
+  pane program inline with one notice, and later opens in that omp process stay inline.
+- Size: Herdr gets one exact resize after the split (`herdr pane layout`, then `herdr pane resize` from
+  `herdrResizeArgv`: `size` of the tab's area, at most `maxWidth`, at least 10 columns) whatever `autosize` says;
+  shrinking a pane with a neighbour on its right is skipped. No Herdr `PaneSizer`: the layout reports rects, not the
+  columns the program sees, and the difference depends on four `[ui]` settings, so a sizer could neither tell its own
+  pane from one around it (the rule the tmux and Zellij sizers rely on) nor land a content width without guessing.
+  cmux: `resize-pane --pane <id|ref> (-L|-R|-U|-D) [--amount <n>]` and `close-surface [--surface <id|ref>]` appear in
+  a copy of its CLI help (dev.build, "Optimize Codex Configuration…"), not in <https://cmux.com/docs/api>, which says
+  `new-split --command` starts the command "in the new terminal shell; the shell stays open after it exits" and that
+  `CMUX_SURFACE_ID` is "auto-set: current surface ID". The unit of `--amount` is not documented and nothing was run,
+  so the split stays as cmux makes it. Orca's CLI has no resize. `autosize` does nothing in all three.
+- Focus: Herdr and cmux pass `focus` (`Ctrl+B` and start on: false; `/filetree`: true). Orca cannot be asked; the glue
+  does not move the focus back (`terminal switch` acts on tabs and is for when the user asks).
 
 ## IPC and PTY on Windows
 
@@ -302,4 +436,8 @@ in a 100x30 PTY through `@xterm/headless`, no prompt sent, 2026-12-14):
 | The read shimmer in the inline tree during a real model turn, on screen (the run above had `NO_COLOR=1`; the frames carry it in the real-pane test) | rerun `bun scripts/inline-turn-smoke.ts`, which now drops `NO_COLOR`, and look at the colours it prints for deep.ts |
 | The inline view in real kitty-protocol terminals (Ghostty, kitty, WezTerm): the decoding is unit-tested and the PTY runs used xterm.js, which speaks no kitty protocol | open it there and press Esc, Ctrl+C, Ctrl+B |
 | Inline view cost on large trees (frames go over the socket as whole lines at up to 11 per second while the tree shimmers) | time a repo with thousands of open rows |
-| Herdr, cmux and Orca as pane hosts (researched, not built) | a real session of each |
+| Orca desktop app: where the focus lands after the split (orcad makes the new pane the tab's active leaf), the split's width, that `terminal close` removes a split pane from the window as it does in orcad, and that the app sets `ORCA_TERMINAL_HANDLE` and `$SHELL` in its panes as orcad does (only the headless runtime was run) | In Orca with a bash or zsh `$SHELL`, run `omp` in a terminal: start on or `Ctrl+B` opens the tree to the right (note where the focus is); `Ctrl+C` in the tree, `Ctrl+B`, `/sidebar size 0.3` and `/exit` each leave no empty pane; `echo $ORCA_TERMINAL_HANDLE` in a split shows its own handle |
+| Orca's shell setting, if the app has one that differs from `$SHELL` (the POSIX rule reads `$SHELL`) | set a fish default shell in Orca with `SHELL=/bin/zsh`, then `Ctrl+B` in omp |
+| cmux entirely (not installed): `new-split --command` typing into the login shell, `CMUX_SURFACE_ID` naming the new split's own surface, `close-surface --surface` closing that split, `--focus false` keeping the focus, the JSON reply carrying `pane_id`/`pane_ref`; `resize-pane --amount` units | In cmux with a zsh `$SHELL`: `omp`, `Ctrl+B` (focus stays in omp), `Ctrl+C` in the tree (no empty pane left), `/filetree` (focus moves), `/sidebar toggle`, `/exit`; `cmux --json new-split right --command 'echo $CMUX_SURFACE_ID'` to see the reply and the id |
+| Herdr beyond 0.9.5 on macOS with default `[ui]` settings: Linux, other versions, `pane_gaps`/borders off (the resize argv relies on a split's left part being `round(width * ratio)` and on its divider being the pane's `x`) | run `bun scripts/herdr-smoke.ts` there, and with those settings in the temp `config.toml` |
+| A width you give a Herdr, cmux or Orca pane by hand is saved as columns over omp's width, not the tab's (no sizer reads the window there) | drag the divider, restart the pane with `/sidebar size` unchanged and compare |

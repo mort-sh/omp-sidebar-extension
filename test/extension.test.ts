@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createTerminalLauncher } from "@oh-my-pi/pi-coding-agent/subprocess/terminal-launch";
 import type { Bridge, BridgeEvents } from "../src/bridge";
 import { NARROW_TEXT } from "../src/constants";
 import {
@@ -16,6 +17,7 @@ import {
 import { INLINE_HINT, INLINE_NARROW_TEXT } from "../src/inline";
 import type { OmpMessage, PaneMessage } from "../src/protocol";
 import { loadSettings } from "../src/settings";
+import { CMUX_ENV, HERDR_ENV, HERDR_LAYOUT, ORCA_ENV, ORCA_NEW, ORCA_OWN, recordedCli } from "./mux-fixtures";
 
 type Handler = (event: any, ctx: any) => unknown;
 
@@ -27,7 +29,13 @@ interface Rig {
 	sent: OmpMessage[];
 	notes: string[];
 	spawned: string[][];
+	/** Commands run through `deps.run` (Herdr's layout and resize). */
+	ran: string[][];
+	/** What `deps.run` answers (default: exit 1, no output). */
+	answer?: (argv: string[]) => { exitCode: number | null; stdout: string };
 	opened: any[];
+	/** What `ctx.ui.openTerminal` does after recording the request (default: resolves `{ id: "%1" }`). */
+	launcher?: (req: any) => Promise<any>;
 	events: BridgeEvents[];
 	closed: number;
 	terminalColumns?: number;
@@ -82,6 +90,7 @@ async function rig(
 		sent: [] as OmpMessage[],
 		notes: [] as string[],
 		spawned: [] as string[][],
+		ran: [] as string[][],
 		opened: [] as any[],
 		events: [] as BridgeEvents[],
 		closed: 0,
@@ -134,6 +143,10 @@ async function rig(
 		spawn: async argv => {
 			r.spawned.push(argv);
 			return { ok: true };
+		},
+		run: async argv => {
+			r.ran.push(argv);
+			return r.answer?.(argv) ?? { exitCode: 1, stdout: "" };
 		},
 		spawnInline: async argv => {
 			r.spawned.push(argv);
@@ -200,7 +213,7 @@ async function rig(
 			input: async () => r.inputAnswers.shift(),
 			openTerminal: async (req: unknown) => {
 				r.opened.push(req);
-				return { id: "%1" };
+				return r.launcher ? r.launcher(req) : { id: "%1" };
 			},
 			custom: (factory: any, options: unknown) => {
 				const { promise, resolve } = Promise.withResolvers<unknown>();
@@ -946,3 +959,220 @@ test("the real inline spawn runs in its own process group, and a pane that ignor
 	await exited;
 	expect(() => process.kill(pid, 0)).toThrow();
 });
+
+// ---------------------------------------------------------------- Herdr, cmux and Orca (omp's real launchers, recorded CLI)
+
+/** A rig in `env` on macOS whose `openTerminal` is omp's own launcher answering from the recorded CLI runs. */
+async function hostRig(env: Record<string, string>, saved: Record<string, unknown> = {}) {
+	const r = await rig({ env, platform: "darwin" }, "default", saved);
+	const cli: string[][] = [];
+	r.launcher = createTerminalLauncher({ environment: () => env, platform: "darwin", runCli: recordedCli(cli) });
+	r.answer = argv => ({ exitCode: 0, stdout: argv.includes("layout") ? HERDR_LAYOUT : "" });
+	return { r, cli };
+}
+
+test.skipIf(process.platform === "win32")(
+	"Herdr: Ctrl+B splits omp's pane without focus, sizes it to `size`, and the pane closes itself when it ends",
+	async () => {
+		const { r, cli } = await hostRig({ ...HERDR_ENV, SHELL: "/usr/bin/fish" });
+		await r.emit("session_start", {});
+		await toggle(r);
+		expect(r.opened[0]).toMatchObject({ multiplexer: "herdr", placement: "pane", direction: "right", focus: false });
+		// The pane program inside the wrapper that closes the pane it runs in (never omp's w1:p1).
+		expect(r.opened[0].command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+		expect(r.opened[0].command.slice(4)).toEqual([
+			"w1:p1",
+			"herdr",
+			"bun",
+			"/ext/main.ts",
+			"--connect",
+			"pipe",
+			"--token",
+			"tok",
+		]);
+		expect(cli[0]?.at(-1)).toBe("--no-focus");
+		// Herdr split the 134-column tab in half: one resize brings the pane to 0.25 of it, whatever autosize says.
+		expect(r.ran).toEqual([
+			["herdr", "pane", "layout", "--pane", "w1:p2"],
+			["herdr", "pane", "resize", "--pane", "w1:p2", "--direction", "right", "--amount", "0.246269"],
+		]);
+		expect(r.shared.launched).toEqual({ host: "herdr", id: "w1:p2" });
+		expect(r.sent.find(m => m.t === "hello")).not.toHaveProperty("autosize");
+		// fish is no reason to refuse Herdr: it types `/bin/sh <script>`.
+		expect(r.notes).toEqual([]);
+		expect(r.views).toEqual([]);
+		await toggle(r);
+		expect(r.closed).toBe(1);
+		expect(r.shared.launched).toBeNull();
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"Herdr: /filetree opens the pane with the focus; maxWidth caps its size",
+	async () => {
+		const { r, cli } = await hostRig(HERDR_ENV, { size: 0.6, maxWidth: "40" });
+		const done = r.commands.get("filetree").handler("", r.ctx());
+		const cmd = await r.message("command");
+		expect(r.opened[0]).toMatchObject({ multiplexer: "herdr", focus: true });
+		expect(cli[0]?.at(-1)).toBe("--focus");
+		expect(r.ran[1]?.slice(-3)).toEqual(["right", "--amount", "0.201493"]);
+		r.pane({ t: "reply", id: (cmd as any).id, text: "File tree on ~." });
+		await done;
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"Herdr: a layout that cannot be read leaves Herdr's split as it is",
+	async () => {
+		const { r } = await hostRig(HERDR_ENV);
+		r.answer = () => ({ exitCode: 1, stdout: "" });
+		await toggle(r);
+		expect(r.ran).toHaveLength(1);
+		expect(r.notes).toEqual([]);
+		// A result without an id: nothing to resize.
+		const noId = await hostRig(HERDR_ENV);
+		noId.r.launcher = async () => ({ multiplexer: "herdr", placement: "pane" });
+		await toggle(noId.r);
+		expect(noId.r.ran).toEqual([]);
+		expect(noId.r.shared.launched).toEqual({ host: "herdr", id: null });
+		expect(noId.r.views).toEqual([]);
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"cmux: a split with or without focus, POSIX asserted, no resize",
+	async () => {
+		const { r, cli } = await hostRig({ ...CMUX_ENV, SHELL: "/bin/zsh" });
+		await toggle(r);
+		expect(r.opened[0]).toMatchObject({ multiplexer: "cmux", focus: false, shellGrammar: "posix" });
+		expect(r.opened[0].command.slice(4, 6)).toEqual(["surface:1", "cmux"]);
+		expect(cli[0]?.slice(-2)).toEqual(["--focus", "false"]);
+		expect(r.shared.launched).toEqual({ host: "cmux", id: "pane:2" });
+		expect(r.ran).toEqual([]);
+		const focused = await hostRig({ ...CMUX_ENV, SHELL: "/bin/zsh" });
+		void focused.r.commands.get("filetree").handler("", focused.r.ctx());
+		await focused.r.message("command");
+		expect(focused.r.opened[0]).toMatchObject({ multiplexer: "cmux", focus: true });
+		expect(focused.cli[0]?.slice(-2)).toEqual(["--focus", "true"]);
+	},
+);
+
+test.skipIf(process.platform === "win32")(
+	"Orca: a split without a focus option, in a POSIX login shell only",
+	async () => {
+		const { r, cli } = await hostRig({ ...ORCA_ENV, SHELL: "/bin/bash" });
+		await toggle(r);
+		expect(r.opened[0]).toMatchObject({ multiplexer: "orca", shellGrammar: "posix" });
+		expect(r.opened[0]).not.toHaveProperty("focus");
+		expect(r.opened[0].command.slice(4, 6)).toEqual([ORCA_OWN, ORCA_ENV.ORCA_CLI_COMMAND]);
+		expect(cli.map(a => a[2])).toEqual(["list", "split"]);
+		expect(r.shared.launched).toEqual({ host: "orca", id: ORCA_NEW });
+		expect(r.views).toEqual([]);
+	},
+);
+
+test("cmux and Orca without a POSIX login shell: the tree shows inside omp, and omp says why once", async () => {
+	for (const [env, name] of [
+		[{ ...ORCA_ENV, SHELL: "/opt/homebrew/bin/fish" }, "Orca"],
+		[{ ...CMUX_ENV }, "cmux"],
+	] as const) {
+		const r = await rig({ env, platform: "darwin" }, "default");
+		await toggle(r);
+		expect(r.opened).toEqual([]);
+		expect(r.spawned.at(-1)?.at(-1)).toBe("--inline");
+		expect(r.views).toHaveLength(1);
+		expect(r.notes).toHaveLength(1);
+		expect(r.notes[0]).toStartWith(`filetree: ${name} types the sidebar's command into a new shell and your shell`);
+		expect(r.notes[0]).toContain("is not a POSIX shell");
+		r.pane({ t: "closed" });
+		await toggle(r);
+		expect(r.notes).toHaveLength(1);
+	}
+});
+
+test.skipIf(process.platform === "win32")(
+	"a launch that fails in Herdr, cmux or Orca falls back to the inline view with one notice",
+	async () => {
+		for (const env of [HERDR_ENV, { ...CMUX_ENV, SHELL: "/bin/sh" }, { ...ORCA_ENV, SHELL: "/bin/sh" }]) {
+			const r = await rig({ env, platform: "darwin" }, "default");
+			r.launcher = async () => {
+				throw new Error("pane split failed (exit 1).");
+			};
+			await toggle(r);
+			expect(r.opened).toHaveLength(1);
+			expect(r.spawned).toEqual([["bun", "/ext/main.ts", "--connect", "pipe", "--token", "tok", "--inline"]]);
+			expect(r.views).toHaveLength(1);
+			expect(r.notes).toEqual([
+				expect.stringMatching(
+					/^filetree: (Herdr|cmux|Orca) could not open a pane \(pane split failed \(exit 1\)\.\); the tree shows inside omp instead\.$/,
+				),
+			]);
+			// From then on this omp shows it inside, without trying the host or saying it again.
+			r.pane({ t: "closed" });
+			await toggle(r);
+			expect(r.opened).toHaveLength(1);
+			expect(r.spawned).toHaveLength(2);
+			expect(r.notes).toHaveLength(1);
+		}
+		// omp without openTerminal (older than its launcher): the same fallback.
+		const old = await rig({ env: HERDR_ENV, platform: "darwin" }, "default");
+		const ctx = old.ctx();
+		ctx.ui.openTerminal = undefined;
+		await old.shortcuts.get("ctrl+b")!.handler(ctx);
+		expect(old.notes[0]).toContain("this omp cannot open a terminal pane; the tree shows inside omp instead.");
+	},
+);
+
+test.skipIf(process.platform === "win32")("a warning in the launch result is shown", async () => {
+	const { r } = await hostRig(HERDR_ENV);
+	r.launcher = async () => ({ multiplexer: "herdr", placement: "pane", id: "w1:p2", warning: "Herdr is busy." });
+	await toggle(r);
+	expect(r.notes).toEqual(["filetree: Herdr is busy."]);
+});
+
+test.skipIf(process.platform === "win32")(
+	"a Herdr pane that never connects is closed by its id and the tree goes inside omp; no id, nothing is closed",
+	async () => {
+		for (const [env, id, close] of [
+			[HERDR_ENV, "w1:p2", ["herdr", "pane", "close", "w1:p2"]],
+			[
+				{ ...ORCA_ENV, SHELL: "/bin/sh" },
+				ORCA_NEW,
+				[ORCA_ENV.ORCA_CLI_COMMAND, "terminal", "close", `--terminal=${ORCA_NEW}`, "--json"],
+			],
+			[{ ...CMUX_ENV, SHELL: "/bin/sh" }, undefined, undefined],
+		] as const) {
+			const never: Rig = await rig(
+				{
+					env,
+					platform: "darwin",
+					async startBridge(events) {
+						never.events.push(events);
+						return {
+							address: "pipe",
+							token: "tok",
+							ready: false,
+							connected: false,
+							send: () => {},
+							close: async () => {},
+						};
+					},
+				},
+				"default",
+			);
+			never.launcher = async req => ({ multiplexer: req.multiplexer, placement: "pane", ...(id ? { id } : {}) });
+			await toggle(never);
+			expect(never.spawned).toEqual([]);
+			never.timers.find(t => t.ms === never.deps.connectTimeout)?.fn();
+			await Bun.sleep(20);
+			expect(never.spawned[0]).toEqual(
+				close ? [...close] : ["bun", "/ext/main.ts", "--connect", "pipe", "--token", "tok", "--inline"],
+			);
+			expect(never.spawned.at(-1)?.at(-1)).toBe("--inline");
+			expect(never.notes.at(-1)).toMatch(
+				/^filetree: the (Herdr|Orca|cmux) pane did not start; the tree shows inside omp instead\.$/,
+			);
+			expect(never.opened).toHaveLength(1);
+		}
+	},
+);

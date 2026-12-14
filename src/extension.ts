@@ -1,9 +1,9 @@
 /**
  * File Tree Sidebar: omp 19 extensions cannot draw a sidebar, so the file tree runs as a separate pane program
- * (`src/pane/main.ts`) in a terminal split pane (Windows Terminal, tmux, Zellij or a user `launch` command). Where none
- * of those exists the same program runs headless (`--inline`) and sends its finished frames, which this module draws
- * in an omp view (`ctx.ui.custom`) that Ctrl+B shows and hides. This module launches it, feeds it omp's tool activity
- * over a local socket (`bridge.ts`) and relays its answers.
+ * (`src/pane/main.ts`) in a terminal split pane (tmux, Zellij, Herdr, cmux, Orca, Windows Terminal or a user `launch`
+ * command). Where none of those exists the same program runs headless (`--inline`) and sends its finished frames,
+ * which this module draws in an omp view (`ctx.ui.custom`) that Ctrl+B shows and hides. This module launches it,
+ * feeds it omp's tool activity over a local socket (`bridge.ts`) and relays its answers.
  *
  * One bridge + pane per omp process, owned by the main agent's session. Subagent sessions (same process) load this
  * extension too; they only forward their tool events. All state therefore lives in one object on `globalThis`.
@@ -36,11 +36,23 @@ import {
 } from "./inline";
 import { type Chord, chordLabel, parseChord } from "./keys";
 import {
+	closePaneArgv,
+	closingCommand,
+	cmuxRequest,
 	customArgv,
 	detectPaneHost,
 	type Env,
 	findBun,
+	HOST_NAMES,
+	herdrLayoutArgv,
+	herdrRequest,
+	herdrResizeArgv,
+	hostCli,
+	loginShell,
+	orcaRequest,
+	type PaneHost,
 	paneCommand,
+	type ShellHost,
 	tmuxRequest,
 	tmuxResizeArgv,
 	wtArgv,
@@ -66,7 +78,8 @@ import {
 } from "./settings";
 import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
-export const NO_VIEW_TEXT = "filetree needs a split pane (Windows Terminal, tmux or Zellij) or omp's interactive view.";
+export const NO_VIEW_TEXT =
+	"filetree needs a split pane (tmux, Zellij, Herdr, cmux, Orca or Windows Terminal) or omp's interactive view.";
 export const NO_BUN_TEXT = "filetree needs bun on PATH to run its pane; it was not found.";
 export const SELECTION_TYPE = "com.mort-sh.filetree.selection";
 
@@ -88,6 +101,8 @@ export interface Deps {
 	startBridge: typeof startBridge;
 	/** Start a detached process without a shell (Windows Terminal / custom launch). */
 	spawn(argv: string[], cwd: string): Promise<{ ok: true } | { ok: false; error: string }>;
+	/** Run a short CLI command without a shell and collect its output (Herdr's layout and resize); never rejects. */
+	run(argv: string[], cwd: string): Promise<{ exitCode: number | null; stdout: string }>;
 	/**
 	 * Start the headless inline pane without a shell, in a process group of its own (a Ctrl+C typed while omp's terminal
 	 * is in cooked mode must not reach it), keeping a handle so a pane that does not exit can be killed.
@@ -127,6 +142,15 @@ export const defaultDeps = (): Deps => ({
 			return { ok: true };
 		} catch (e) {
 			return { ok: false, error: e instanceof Error ? e.message : String(e) };
+		}
+	},
+	async run(argv, cwd) {
+		try {
+			const proc = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 5_000 });
+			const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+			return { exitCode, stdout };
+		} catch {
+			return { exitCode: null, stdout: "" };
 		}
 	},
 	async spawnInline(argv, cwd) {
@@ -212,6 +236,12 @@ export interface Shared {
 	 * it again later (same process): they must not change what the main session registered.
 	 */
 	keys: BoundKeys | null;
+	/** The Herdr, cmux or Orca pane the running pane was launched into, with the id `openTerminal` returned. */
+	launched: { host: ShellHost; id: string | null } | null;
+	/** Opening in Herdr, cmux or Orca failed in this process: the tree shows inside omp from then on. */
+	hostFailed: boolean;
+	/** The notice that cmux or Orca was passed over for a shell without POSIX grammar was shown. */
+	shellWarned: boolean;
 }
 
 export const newShared = (): Shared => ({
@@ -236,6 +266,9 @@ export const newShared = (): Shared => ({
 	child: null,
 	stopping: null,
 	keys: null,
+	launched: null,
+	hostFailed: false,
+	shellWarned: false,
 });
 
 const SHARED_KEY = Symbol.for("com.mort-sh.filetree.shared");
@@ -318,6 +351,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		++shared.generation;
 		closeView();
 		shared.inline = false;
+		shared.launched = null;
 		shared.frame = null;
 		shared.viewSize = null;
 		shared.selected = null;
@@ -407,9 +441,26 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			}
 		});
 
-	/** No `launch` command and no split-pane host: the pane runs headless and omp draws it. */
-	const inlineMode = (settings: Settings) =>
-		!settings.launch.trim() && detectPaneHost(deps.env, deps.platform) === null;
+	/**
+	 * The split-pane host to use (null: none, the inline view), and why a detected one is passed over: cmux and Orca type
+	 * POSIX shell text into the login shell they start (`$SHELL`), which is used only when it reads POSIX grammar.
+	 */
+	const splitHost = (): { host: PaneHost | null; skipped?: string } => {
+		const host = detectPaneHost(deps.env, deps.platform);
+		if (host !== "herdr" && host !== "cmux" && host !== "orca") return { host };
+		if (shared.hostFailed) return { host: null };
+		if (host === "herdr") return { host };
+		const shell = loginShell(deps.env);
+		if (shell.posix) return { host };
+		const named = shell.name ? `your shell (${shell.name})` : "your shell ($SHELL is not set)";
+		return {
+			host: null,
+			skipped: `filetree: ${HOST_NAMES[host]} types the sidebar's command into a new shell and ${named} is not a POSIX shell, so the tree shows inside omp.`,
+		};
+	};
+
+	/** No `launch` command and no usable split-pane host: the pane runs headless and omp draws it. */
+	const inlineMode = (settings: Settings) => !settings.launch.trim() && splitHost().host === null;
 
 	/** Tell the inline pane its frame size when it changed. */
 	const sendSize = (columns: number, rows: number) => {
@@ -483,7 +534,50 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		send({ t: "shown", shown: false });
 	};
 
-	type Launched = { ok: true } | { ok: false; error: string };
+	/** `fallback`: a Herdr, cmux or Orca launch failed; the inline view can take its place. */
+	type Launched = { ok: true } | { ok: false; error: string; fallback?: true };
+
+	/**
+	 * Give a new Herdr pane `size` of the tab's pane area (at most `maxWidth`): omp's request carries no size and Herdr
+	 * splits in half. Herdr has no auto-sizing (docs/omp19-findings.md), so this runs whatever `autosize` says.
+	 */
+	const sizeHerdrPane = async (id: string, settings: Settings, cwd: string) => {
+		const cli = hostCli("herdr", deps.env);
+		const layout = await deps.run(herdrLayoutArgv(cli, id), cwd);
+		if (layout.exitCode !== 0) return;
+		const argv = herdrResizeArgv(cli, layout.stdout, id, settings.size, widthLimit(settings.maxWidth));
+		if (argv) await deps.run(argv, cwd);
+	};
+
+	/** Open the pane in Herdr, cmux or Orca through omp's launcher, wrapped so the pane closes when the program ends. */
+	const launchInShellHost = async (
+		ctx: ExtensionContext,
+		host: ShellHost,
+		settings: Settings,
+		command: string[],
+		cwd: string,
+		focus: boolean,
+	): Promise<Launched> => {
+		const name = HOST_NAMES[host];
+		if (!ctx.ui.openTerminal) return { ok: false, error: "this omp cannot open a terminal pane", fallback: true };
+		const wrapped = closingCommand(host, command, deps.env);
+		const request =
+			host === "herdr"
+				? herdrRequest({ command: wrapped, cwd, focus })
+				: host === "cmux"
+					? cmuxRequest({ command: wrapped, cwd, focus })
+					: orcaRequest({ command: wrapped, cwd });
+		try {
+			const result = await ctx.ui.openTerminal(request);
+			shared.launched = { host, id: result?.id ?? null };
+			if (result?.warning) notify(`filetree: ${result.warning}`, "warning");
+			if (host === "herdr" && result?.id) await sizeHerdrPane(result.id, settings, cwd);
+			return { ok: true };
+		} catch (e) {
+			const why = e instanceof Error ? e.message : String(e);
+			return { ok: false, error: `${name} could not open a pane (${why})`, fallback: true };
+		}
+	};
 
 	/** Start the pane process next to omp. `bridge` is already listening. */
 	const launch = async (
@@ -507,7 +601,9 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			if (!argv) return { ok: false, error: "the launch command is empty" };
 			return deps.spawn(argv, cwd);
 		}
-		const host = detectPaneHost(deps.env, deps.platform);
+		const host = splitHost().host;
+		if (host === "herdr" || host === "cmux" || host === "orca")
+			return launchInShellHost(ctx, host, settings, command, cwd, focus);
 		if (host === "wt") {
 			const wtPath = wtExePath(deps.env);
 			if (!wtPath) return { ok: false, error: "LOCALAPPDATA is not set, cannot find wt.exe" };
@@ -574,6 +670,11 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		shared.bridge = bridge;
 		shared.inline = inlineMode(settings);
 		shared.lastCwd = ctx.cwd;
+		const skipped = settings.launch.trim() ? undefined : splitHost().skipped;
+		if (skipped && !shared.shellWarned) {
+			shared.shellWarned = true;
+			notify(skipped, "warning");
+		}
 		// Auto-sizing only where this glue itself splits the pane off with tmux or Zellij: the new pane then gets its own
 		// `TMUX_PANE` / `ZELLIJ_PANE_ID`. A custom `launch` (another terminal, another pane) would leave it holding omp's.
 		// The pane itself finds out whether the multiplexer can resize it (Zellij 0.44.0 or newer) and stays quiet if not.
@@ -594,7 +695,19 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			// The z list's visits, beside the settings file.
 			stateFile: path.join(path.dirname(deps.settingsFile), "sidebar-extension-state.json"),
 		});
-		const launched = await launch(ctx, settings, bridge, focus);
+		let launched = await launch(ctx, settings, bridge, focus);
+		// A Herdr, cmux or Orca pane that could not be opened: the same pane program runs inline instead.
+		if (
+			!launched.ok &&
+			launched.fallback &&
+			generation === shared.generation &&
+			typeof ctx.ui.custom === "function"
+		) {
+			shared.hostFailed = true;
+			shared.inline = true;
+			notify(`filetree: ${launched.error}; the tree shows inside omp instead.`, "warning");
+			launched = await launch(ctx, settings, bridge, focus);
+		}
 		if (!launched.ok) {
 			if (generation === shared.generation) await dropBridge();
 			return launched.error;
@@ -602,10 +715,19 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		shared.connectTimer = ctx.setTimeout(
 			safe(() => {
 				shared.connectTimer = null;
-				if (generation === shared.generation && shared.bridge && !shared.bridge.connected) {
-					void dropBridge();
-					notify("filetree: the pane did not start. Run /filetree to try again.", "warning");
-				}
+				if (generation !== shared.generation || !shared.bridge || shared.bridge.connected) return;
+				const pane = shared.launched;
+				void dropBridge();
+				if (!pane) return notify("filetree: the pane did not start. Run /filetree to try again.", "warning");
+				// A Herdr, cmux or Orca pane that never connected: close it (it is the one just created) and go inline.
+				const close = pane.id ? closePaneArgv(pane.host, pane.id, deps.env) : null;
+				if (close) void deps.spawn(close, path.resolve(ctx.cwd));
+				shared.hostFailed = true;
+				notify(
+					`filetree: the ${HOST_NAMES[pane.host]} pane did not start; the tree shows inside omp instead.`,
+					"warning",
+				);
+				void openPane(ctx, false).then(err => err && notify(err, "warning"));
 			}),
 			deps.connectTimeout,
 		);

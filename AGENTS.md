@@ -8,8 +8,8 @@ activity), ported from the Claude Code mod [data-goblin/claude-code-filetree](ht
 v0.2.26, with the column headers, folder dates, auto-collapse and split preview of v0.8.3 and the date formats,
 loc/files columns and z folder jump list of v0.10.1 (MIT, see
 `THIRD_PARTY_NOTICES.md`). omp 19 gives extensions no way to draw a non-modal side panel, so the sidebar is a
-**standalone TUI program** (`src/pane/main.ts`) that runs under plain `bun` in a terminal split pane next to omp (Windows
-Terminal, tmux, Zellij or a user `launch` command), or, where none exists, headless (`--inline`) with its finished
+**standalone TUI program** (`src/pane/main.ts`) that runs under plain `bun` in a terminal split pane next to omp (tmux,
+Zellij, Herdr, cmux, Orca, Windows Terminal or a user `launch` command), or, where none exists, headless (`--inline`) with its finished
 frames drawn by the glue in an omp `ctx.ui.custom()` view; a thin omp extension (`src/extension.ts`) launches it and
 feeds it over local IPC (`src/protocol.ts`). Pane code never runs inside omp's process. One bridge + pane per omp process; subagent sessions only forward tool events.
 `README.md` has setup and usage; `docs/omp19-findings.md` logs the verified omp 19 facts (with `path:line`) and what is still UNVERIFIED.
@@ -40,7 +40,7 @@ src/inline.ts         pure glue helpers of the inline view: hide-key bytes, view
 src/keys.ts           pure: shortcut chords (parse omp key ids, labels, their legacy/kitty/modifyOtherKeys bytes)
 src/extension.ts      the omp glue (package.json omp.extensions): launches the pane, feeds tool events, /filetree, /sidebar (alias /filetree-config), the toggle and focus shortcuts
 src/settings.ts       settings persisted as JSON in omp's agent dir (the upstream options + size, autosize, maxWidth, minWidth, launch, toggleKey, focusKey, viewHeight)
-src/launch.ts         pure: pane host detection (wt/tmux/zellij), wt argv, custom launch template, openTerminal requests
+src/launch.ts         pure: pane host detection (tmux/zellij/herdr/cmux/orca/wt), wt argv, custom launch template, openTerminal requests, the self-closing pane wrapper, POSIX login-shell rule, Herdr resize argv
 src/bridge.ts         IPC server for one pane (named pipe / 0700 unix socket, token first line, queue until ready)
 src/tool-map.ts       pure: omp tool_call/tool_result events -> the pane's ToolCall/ToolResult (path normalisation)
 scripts/install.ts    `bun run install-extension`: idempotently adds this checkout to ~/.omp/agent/config.yml
@@ -53,6 +53,9 @@ scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real gl
 scripts/inline-turn-smoke.ts manual, spends one model turn: real omp without a pane host, one prompt with the inline tree open (transcript above it, the tree following the read)
 scripts/inline-smoke-ext.ts smoke-only extension entry used by inline-turn-smoke (real glue, scratch settings, no pane host)
 scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
+scripts/herdr-smoke.ts manual: real omp in a private Herdr TUI in a PTY (temp HOME/XDG/socket): start on without focus, size, `/filetree` with focus, Ctrl+C, `/sidebar toggle`, `/sidebar size` restart, omp ending; no shell pane left, foreign panes kept
+scripts/orca-smoke.ts manual: real omp in a private headless Orca runtime (`orca serve`, orcad, temp HOME/profile): the same closes, plus a fish `$SHELL` getting the inline view
+scripts/mux-smoke-ext.ts smoke-only extension entry used by herdr-smoke and orca-smoke (real glue, environment kept, scratch settings)
 scripts/zellij-smoke.ts manual: real Zellij in a PTY (temp config/data/sockets), sidebar `--demo` beside a shell pane, auto-sizing widths per phase; `--during`/`--during-with`: a resize against/along its first fit
 scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, assertions per scene; `--check` fails on stale pictures
 scripts/term-svg.ts   cells to framed SVG, Nerd Font icons as outlines, scene assertions (vendored from the make-readme skill)
@@ -61,7 +64,7 @@ scripts/extract-nerd-glyphs.ts `bun run nerd-glyphs`: re-extracts nerd-glyphs.js
 scripts/opentype.d.ts minimal types for opentype.js (extraction only)
 docs/omp19-findings.md verified omp 19 facts with path:line, plus the UNVERIFIED list
 docs/images/         generated README pictures (hero, tree-activity, tree-activity-plain, column-*, sort, split, search, preview, inline): never hand-edit
-test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC
+test/                 bun:test suites; world.ts = fake Host + manual clock, pane-harness.ts = fake terminal + IPC, mux-fixtures.ts = recorded Herdr/Orca CLI output
 scripts/release.ts    release gate and releases: check | prepare | publish | notes (shared, with release.test.ts; CONTRIBUTING.md)
 scripts/omp-integration.ts real omp sessions with the installed extension, locally or --docker (shared, with its test; CONTRIBUTING.md)
 .config/release.json  release settings: catalog name, package dir, version files, gate checks
