@@ -190,7 +190,7 @@ describe("the pane program", () => {
 				openPane() {},
 				closePane() {},
 				focusPane() {},
-				writeTerminal() {},
+				writeTerminal: () => true,
 				saveColumn() {},
 			},
 			realClock,

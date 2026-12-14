@@ -10,7 +10,8 @@ import type { Options } from "./host";
 export type OmpMessage =
 	/**
 	 * First message. `options.nerdHint` tells the pane the host already uses a Nerd Font. `autosize` (absent = off): the
-	 * pane fits its width to the tree, at most `size` of the window, where it can resize itself (tmux). `stateFile`
+	 * pane fits its width to the tree, at most `size` of the window and at most `max` columns (the smaller wins), at
+	 * least `min` columns (default 30, never past that cap), where it can resize itself (tmux, Zellij). `stateFile`
 	 * (absent = kept in memory): the JSON file the pane keeps its state in across sessions (the z list's visits).
 	 */
 	| {
@@ -20,7 +21,7 @@ export type OmpMessage =
 			sessionId: string;
 			light: boolean;
 			columns: number;
-			autosize?: { size: number };
+			autosize?: { size: number; min?: number; max?: number };
 			stateFile?: string;
 	  }
 	/** A tool is about to run (`cwd` is omp's current directory). */
@@ -42,7 +43,13 @@ export type OmpMessage =
 	/** The pane got (or should take) focus. */
 	| { t: "focus" }
 	/** Exit now. */
-	| { t: "bye" };
+	| { t: "bye" }
+	/** Inline pane (`--inline`): the size of the view omp draws its frames in. */
+	| { t: "size"; columns: number; rows: number }
+	/** Inline pane: raw terminal input (keys and bracketed pastes) typed into the view. */
+	| { t: "input"; data: string }
+	/** Inline pane: the view is shown (frames wanted) or hidden (no painting, no ticking). */
+	| { t: "shown"; shown: boolean };
 
 /** Messages the pane sends to the omp extension. */
 export type PaneMessage =
@@ -63,7 +70,12 @@ export type PaneMessage =
 	/** The right column the user stopped on (header button or `e`): omp saves it as the `column` setting. */
 	| { t: "column"; column: Options["column"] }
 	/** The user closed the pane. */
-	| { t: "closed" };
+	| { t: "closed" }
+	/**
+	 * Inline pane: a finished frame, sent only when it changed. `lines` are exactly `rows` lines of exactly `columns`
+	 * cells with SGR codes; `cursor` is the caret cell while the search input is focused.
+	 */
+	| { t: "frame"; lines: string[]; cursor: { x: number; y: number } | null };
 
 /** One wire line for a message (JSON + "\n"). */
 export function encode(msg: OmpMessage | PaneMessage): string {

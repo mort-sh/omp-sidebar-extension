@@ -162,7 +162,13 @@ export async function boot(
 		 * Zellij-like with `zellij`. `stale`: the pane also inherited the variables of a tmux or Zellij pane around (or
 		 * inside) its own, 200 columns wide; tmux sizers come first, as `paneSizers` lists them.
 		 */
-		autosize?: { size: number; window: number | null; zellij?: ZellijOpts; stale?: "tmux" | "zellij" } & SizerOpts;
+		autosize?: {
+			size: number;
+			window: number | null;
+			zellij?: ZellijOpts;
+			stale?: "tmux" | "zellij";
+			limits?: { min?: number; max?: number };
+		} & SizerOpts;
 	} = {},
 ) {
 	const clock = new FakeClock();
@@ -204,7 +210,7 @@ export async function boot(
 		sessionId: "s1",
 		light: false,
 		columns: opts.ompColumns ?? 200,
-		...(opts.autosize ? { autosize: { size: opts.autosize.size } } : {}),
+		...(opts.autosize ? { autosize: { size: opts.autosize.size, ...opts.autosize.limits } } : {}),
 	});
 	await clock.settle();
 	return { app, term, transport, clock, ran, host, w, sizer, zellij, stale, exit: () => exitCode };

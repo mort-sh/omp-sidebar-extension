@@ -230,14 +230,16 @@ describe("fitting in Zellij's steps", () => {
 		expect(bad).toEqual([]);
 	});
 
-	test("P5: with a step of 1 (tmux) it decides as before Zellij: the target, unless that frees fewer than 4", () => {
+	test("P5: with a step of 1 (tmux): the target, unless that frees fewer than 4 from under the cap", () => {
 		const bad: string[] = [];
 		for (let high = 1; high <= 80; high += 7) {
 			const low = Math.min(FIT_MIN_COLUMNS, high);
 			for (let columns = 1; columns <= 100; columns++)
 				for (let want = 1; want <= 100; want++) {
 					const target = Math.max(low, Math.min(high, want));
-					const before = target < columns && columns - target < FIT_SHRINK_COLUMNS ? columns : target;
+					// A pane past the cap goes back to it (the cap is a limit, the hysteresis only damps shrinks under it).
+					const before =
+						target < columns && columns <= high && columns - target < FIT_SHRINK_COLUMNS ? columns : target;
 					for (const fitted of [null, { target, at: columns }, { target: high, at: columns }]) {
 						const got = fitGoal({ columns, want, step: 1, low, high, fitted });
 						if (got.target !== target || got.goal !== before) bad.push(`${high} ${columns} ${want}: ${got.goal}`);
@@ -245,5 +247,17 @@ describe("fitting in Zellij's steps", () => {
 				}
 		}
 		expect(bad).toEqual([]);
+	});
+});
+
+describe("tmux (one-column steps)", () => {
+	test("a pane past the cap goes back to it however few columns over, as size and maxWidth require", () => {
+		for (const columns of [61, 62, 63, 70])
+			expect([columns, fitGoal({ columns, want: 80, step: 1, low: 30, high: 60, fitted: null }).goal]).toEqual([
+				columns,
+				60,
+			]);
+		// Under the cap the hysteresis still holds: a shrink freeing fewer than FIT_SHRINK_COLUMNS waits.
+		expect(fitGoal({ columns: 52, want: 50, step: 1, low: 30, high: 60, fitted: null }).goal).toBe(52);
 	});
 });

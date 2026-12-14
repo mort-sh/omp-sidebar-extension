@@ -117,7 +117,7 @@ describe.skipIf(process.platform === "win32")("the real find and grep", () => {
 				openPane() {},
 				closePane() {},
 				focusPane() {},
-				writeTerminal() {},
+				writeTerminal: () => true,
 				saveColumn() {},
 			},
 			realClock,

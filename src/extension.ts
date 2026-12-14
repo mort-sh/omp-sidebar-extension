@@ -1,7 +1,9 @@
 /**
  * File Tree Sidebar: omp 19 extensions cannot draw a sidebar, so the file tree runs as a separate pane program
- * (`src/pane/main.ts`) in a terminal split pane (Windows Terminal, tmux, Zellij or a user `launch` command). This
- * module launches it, feeds it omp's tool activity over a local socket (`bridge.ts`) and relays its answers.
+ * (`src/pane/main.ts`) in a terminal split pane (Windows Terminal, tmux, Zellij or a user `launch` command). Where none
+ * of those exists the same program runs headless (`--inline`) and sends its finished frames, which this module draws
+ * in an omp view (`ctx.ui.custom`) that Ctrl+B shows and hides. This module launches it, feeds it omp's tool activity
+ * over a local socket (`bridge.ts`) and relays its answers.
  *
  * One bridge + pane per omp process, owned by the main agent's session. Subagent sessions (same process) load this
  * extension too; they only forward their tool events. All state therefore lives in one object on `globalThis`.
@@ -14,12 +16,25 @@ import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
+	type KeyId,
 	onThemeChange,
+	type ShortcutConflict,
 	unwrapHashlineHeaderPath,
 } from "@oh-my-pi/pi-coding-agent";
 import { type Bridge, startBridge } from "./bridge";
 import { MIN_COLUMNS, NARROW_TEXT } from "./constants";
 import type { ToolCall } from "./controller";
+import {
+	frameRows,
+	INLINE_MAX_COLUMNS,
+	INLINE_MIN_COLUMNS,
+	INLINE_NARROW_TEXT,
+	inlineColumns,
+	inlineHint,
+	inlineRows,
+	isHideKey,
+} from "./inline";
+import { type Chord, chordLabel, parseChord } from "./keys";
 import {
 	customArgv,
 	detectPaneHost,
@@ -35,20 +50,23 @@ import {
 import type { OmpMessage, PaneMessage } from "./protocol";
 import {
 	clampSize,
+	DEFAULT_VIEW_HEIGHT,
 	defaultSettingsPath,
 	ENUM_VALUES,
+	GLUE_KEYS,
 	loadSettings,
 	SETTING_HELP,
 	SETTING_KEYS,
 	type Settings,
+	SHORTCUT_KEYS,
 	saveSettings,
 	setSetting,
 	toOptions,
+	widthLimit,
 } from "./settings";
 import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
-export const NO_HOST_TEXT =
-	'filetree shows in a split pane, which needs Windows Terminal, tmux or Zellij (or a "launch" command in /filetree-config).';
+export const NO_VIEW_TEXT = "filetree needs a split pane (Windows Terminal, tmux or Zellij) or omp's interactive view.";
 export const NO_BUN_TEXT = "filetree needs bun on PATH to run its pane; it was not found.";
 export const SELECTION_TYPE = "com.mort-sh.filetree.selection";
 
@@ -70,12 +88,28 @@ export interface Deps {
 	startBridge: typeof startBridge;
 	/** Start a detached process without a shell (Windows Terminal / custom launch). */
 	spawn(argv: string[], cwd: string): Promise<{ ok: true } | { ok: false; error: string }>;
+	/**
+	 * Start the headless inline pane without a shell, in a process group of its own (a Ctrl+C typed while omp's terminal
+	 * is in cooked mode must not reach it), keeping a handle so a pane that does not exit can be killed.
+	 */
+	spawnInline(argv: string[], cwd: string): Promise<{ ok: true; child: InlineChild } | { ok: false; error: string }>;
 	exists(file: string): Promise<boolean>;
 	onThemeChange(listener: () => void): () => void;
 	/** Milliseconds a launched pane may take to connect. */
 	connectTimeout: number;
 	/** Debounce for saving the remembered pane width. */
 	saveDelay: number;
+	/** Milliseconds a dropped inline pane may take to exit before it is killed. */
+	killGrace: number;
+}
+
+/** The running inline pane process. */
+export interface InlineChild {
+	readonly pid: number;
+	/** Settles when the process has exited. */
+	readonly exited: Promise<unknown>;
+	/** Kill it (and, on POSIX, its process group) at once. */
+	kill(): void;
 }
 
 export const defaultDeps = (): Deps => ({
@@ -95,6 +129,31 @@ export const defaultDeps = (): Deps => ({
 			return { ok: false, error: e instanceof Error ? e.message : String(e) };
 		}
 	},
+	async spawnInline(argv, cwd) {
+		try {
+			const posix = process.platform !== "win32";
+			// `detached` makes it a session and process-group leader on POSIX (setsid).
+			const proc = Bun.spawn(argv, { cwd, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: posix });
+			proc.unref();
+			const child: InlineChild = {
+				pid: proc.pid,
+				exited: proc.exited,
+				kill() {
+					try {
+						if (posix) process.kill(-proc.pid, "SIGKILL");
+						else proc.kill();
+					} catch {
+						try {
+							proc.kill("SIGKILL");
+						} catch {}
+					}
+				},
+			};
+			return { ok: true, child };
+		} catch (e) {
+			return { ok: false, error: e instanceof Error ? e.message : String(e) };
+		}
+	},
 	exists: async file => {
 		try {
 			await fs.access(file);
@@ -106,9 +165,20 @@ export const defaultDeps = (): Deps => ({
 	onThemeChange: listener => onThemeChange(() => listener()),
 	connectTimeout: 20_000,
 	saveDelay: 800,
+	killGrace: 1_000,
 });
 
-interface Shared {
+/** The shortcuts the main session registered when omp loaded the extension. */
+interface BoundKeys {
+	toggle: string;
+	focus: string;
+	/** The parsed toggle key (null for `off`), which also hides the inline view. */
+	toggleChord: Chord | null;
+	/** `pi.getShortcutConflict` of that load, where omp has it. */
+	conflictOf: ((id: string) => ShortcutConflict | undefined) | null;
+}
+
+export interface Shared {
 	bridge: Bridge | null;
 	/** The open that is in flight (the bridge is assigned only after it starts listening). */
 	opening: Promise<string | null> | null;
@@ -125,9 +195,26 @@ interface Shared {
 	saveTimer: unknown;
 	connectTimer: unknown;
 	generation: number;
+	/** The running pane is the headless `--inline` one, drawn in an omp view. */
+	inline: boolean;
+	/** The inline pane's last frame. */
+	frame: { lines: string[]; cursor: { x: number; y: number } | null } | null;
+	/** The open inline view (null while hidden). */
+	view: { close(): void; repaint(): void } | null;
+	/** The frame size last sent to the inline pane. */
+	viewSize: { columns: number; rows: number } | null;
+	/** The inline pane process while it runs. */
+	child: InlineChild | null;
+	/** Waiting for a dropped inline pane to exit (and killing it after `killGrace`). */
+	stopping: Promise<void> | null;
+	/**
+	 * The shortcuts read from the settings when omp first loaded the extension in this process. Subagent sessions load
+	 * it again later (same process): they must not change what the main session registered.
+	 */
+	keys: BoundKeys | null;
 }
 
-const newShared = (): Shared => ({
+export const newShared = (): Shared => ({
 	bridge: null,
 	opening: null,
 	settings: null,
@@ -142,6 +229,13 @@ const newShared = (): Shared => ({
 	saveTimer: null,
 	connectTimer: null,
 	generation: 0,
+	inline: false,
+	frame: null,
+	view: null,
+	viewSize: null,
+	child: null,
+	stopping: null,
+	keys: null,
 });
 
 const SHARED_KEY = Symbol.for("com.mort-sh.filetree.shared");
@@ -167,7 +261,6 @@ function safe<A extends unknown[]>(fn: (...args: A) => unknown): (...args: A) =>
 
 const RESTART_SOURCE = { new: "clear", resume: "resume", fork: "fork" } as const;
 const TIP_KEY = "filetree:toggle-tip";
-const TOGGLE_TIP = "Ctrl+B  Toggle sidebar";
 
 export function createExtension(deps: Deps = defaultDeps(), shared: Shared = globalShared()) {
 	// omp's own TUI tracks resizes even when Bun's process.stdout.columns is stale.
@@ -210,10 +303,23 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		}
 	};
 
+	/** Close the inline view (if open) without telling the pane: it is going away or was told already. */
+	const closeView = () => {
+		const view = shared.view;
+		shared.view = null;
+		try {
+			view?.close();
+		} catch {}
+	};
+
 	const dropBridge = async () => {
 		const bridge = shared.bridge;
 		shared.bridge = null;
 		++shared.generation;
+		closeView();
+		shared.inline = false;
+		shared.frame = null;
+		shared.viewSize = null;
 		shared.selected = null;
 		shared.inflight.clear();
 		for (const resolve of shared.replies.values()) resolve("");
@@ -224,7 +330,21 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			} catch {}
 			shared.connectTimer = null;
 		}
+		const child = shared.child;
+		shared.child = null;
+		if (child) shared.stopping = stopChild(child);
 		if (bridge) await bridge.close().catch(() => {});
+	};
+
+	/**
+	 * A dropped inline pane exits once its socket closes; one that has not after `killGrace` (hung, or ignoring the
+	 * socket) is killed with its process group. Never rejects.
+	 */
+	const stopChild = async (child: InlineChild): Promise<void> => {
+		try {
+			const gone = await Promise.race([child.exited.then(() => true), Bun.sleep(deps.killGrace).then(() => false)]);
+			if (!gone) child.kill();
+		} catch {}
 	};
 
 	const saveSoon = () => {
@@ -258,8 +378,13 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					} else notify(m.text);
 					break;
 				}
+				case "frame":
+					shared.frame = { lines: m.lines, cursor: m.cursor };
+					shared.view?.repaint();
+					break;
 				case "width":
-					if (m.of > 0 && m.columns > 0 && shared.settings) {
+					// The inline view's size is omp's, not a width the user gave the pane.
+					if (!shared.inline && m.of > 0 && m.columns > 0 && shared.settings) {
 						const size = clampSize(m.columns / m.of);
 						if (Math.abs(size - shared.settings.size) >= 0.005) {
 							shared.settings = { ...shared.settings, size };
@@ -282,6 +407,82 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			}
 		});
 
+	/** No `launch` command and no split-pane host: the pane runs headless and omp draws it. */
+	const inlineMode = (settings: Settings) =>
+		!settings.launch.trim() && detectPaneHost(deps.env, deps.platform) === null;
+
+	/** Tell the inline pane its frame size when it changed. */
+	const sendSize = (columns: number, rows: number) => {
+		const last = shared.viewSize;
+		if (last && last.columns === columns && last.rows === rows) return;
+		shared.viewSize = { columns, rows };
+		send({ t: "size", columns, rows });
+	};
+
+	/** Show the inline view (no-op when shown or when the pane is a split pane). Never awaited: it holds focus. */
+	const showView = (ctx: ExtensionContext) => {
+		if (!shared.inline || !shared.bridge || shared.view) return;
+		const generation = shared.generation;
+		let mine: Shared["view"] = null;
+		// The view went away without `hideView`: `custom()` settled, or omp unmounted it without settling (another dialog
+		// took the composer's place; omp then only calls the rows' `dispose`). The pane stops painting too.
+		const settle = () => {
+			if (shared.view !== mine || !mine) return;
+			shared.view = null;
+			if (generation === shared.generation) send({ t: "shown", shown: false });
+		};
+		try {
+			const opened = ctx.ui.custom<void>((ui, theme, _keys, done) => {
+				let closed = false;
+				mine = {
+					close: () => {
+						if (closed) return;
+						closed = true;
+						done(undefined);
+					},
+					repaint: () => ui.requestRender(),
+				};
+				shared.view = mine;
+				const rowsFor = (screenRows: number) =>
+					inlineRows(screenRows, shared.settings?.viewHeight ?? DEFAULT_VIEW_HEIGHT);
+				// `maxWidth` caps the frame, never below the inline floor.
+				const columnsFor = (width: number) =>
+					inlineColumns(
+						width,
+						Math.max(INLINE_MIN_COLUMNS, widthLimit(shared.settings?.maxWidth ?? "off") ?? INLINE_MAX_COLUMNS),
+					);
+				const size = ui.size();
+				sendSize(columnsFor(size.columns), rowsFor(size.rows));
+				send({ t: "shown", shown: true });
+				const fullHint = inlineHint(shared.keys?.toggle ?? "ctrl+b");
+				return {
+					dispose: settle,
+					render(width: number): readonly string[] {
+						const rows = rowsFor(ui.size().rows);
+						if (generation === shared.generation) sendSize(columnsFor(width), rows);
+						const hint = width >= fullHint.length + 1 ? fullHint : "Ctrl+B prompt · Ctrl+C close";
+						return [...frameRows(shared.frame, rows), theme.fg("muted", ` ${hint}`)];
+					},
+					handleInput(data: string): void {
+						// Handled here, before anything reaches the pane: a hung or dead pane cannot keep the focus.
+						if (isHideKey(data, shared.keys?.toggleChord ?? null)) hideView();
+						else if (generation === shared.generation) send({ t: "input", data });
+					},
+				};
+			});
+			Promise.resolve(opened).then(settle, settle);
+		} catch {
+			settle();
+		}
+	};
+
+	/** Hide the inline view; the pane keeps running (and keeps its selection for the next prompt). */
+	const hideView = () => {
+		if (!shared.view) return;
+		closeView();
+		send({ t: "shown", shown: false });
+	};
+
 	type Launched = { ok: true } | { ok: false; error: string };
 
 	/** Start the pane process next to omp. `bridge` is already listening. */
@@ -295,6 +496,12 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		if (!bun) return { ok: false, error: NO_BUN_TEXT };
 		const command = paneCommand({ bun, mainTs: deps.mainTs, address: bridge.address, token: bridge.token });
 		const cwd = path.resolve(ctx.cwd);
+		if (shared.inline) {
+			const started = await deps.spawnInline([...command, "--inline"], cwd);
+			if (!started.ok) return started;
+			shared.child = started.child;
+			return { ok: true };
+		}
 		if (settings.launch.trim()) {
 			const argv = customArgv(settings.launch, command, cwd);
 			if (!argv) return { ok: false, error: "the launch command is empty" };
@@ -322,12 +529,22 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				return { ok: false, error: e instanceof Error ? e.message : String(e) };
 			}
 		}
-		return { ok: false, error: NO_HOST_TEXT };
+		return { ok: false, error: NO_VIEW_TEXT };
 	};
 
-	/** True when a pane could be started here at all. */
-	const hasHost = (settings: Settings) =>
-		settings.launch.trim() !== "" || detectPaneHost(deps.env, deps.platform) !== null;
+	/** Why the tree cannot open here now (no host at all, or a terminal too narrow), or null. */
+	const refusal = (ctx: ExtensionContext, settings: Settings): string | null => {
+		if (!inlineMode(settings)) return columns() < MIN_COLUMNS ? NARROW_TEXT : null;
+		if (typeof ctx.ui.custom !== "function") return NO_VIEW_TEXT;
+		return columns() < INLINE_MIN_COLUMNS ? INLINE_NARROW_TEXT : null;
+	};
+
+	/** `hello.autosize`: `size` with the column limits that are set. */
+	const autosizeOf = (settings: Settings) => {
+		const min = widthLimit(settings.minWidth);
+		const max = widthLimit(settings.maxWidth);
+		return { size: settings.size, ...(min ? { min } : {}), ...(max ? { max } : {}) };
+	};
 
 	const startPane = async (ctx: ExtensionContext, focus: boolean): Promise<string | null> => {
 		const settings = await settingsOf();
@@ -355,6 +572,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			return `filetree could not open its socket: ${e instanceof Error ? e.message : String(e)}`;
 		}
 		shared.bridge = bridge;
+		shared.inline = inlineMode(settings);
 		shared.lastCwd = ctx.cwd;
 		// Auto-sizing only where this glue itself splits the pane off with tmux or Zellij: the new pane then gets its own
 		// `TMUX_PANE` / `ZELLIJ_PANE_ID`. A custom `launch` (another terminal, another pane) would leave it holding omp's.
@@ -372,7 +590,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			sessionId,
 			light: !ctx.ui.theme.dark,
 			columns: deps.columns(),
-			...(fits ? { autosize: { size: settings.size } } : {}),
+			...(fits ? { autosize: autosizeOf(settings) } : {}),
 			// The z list's visits, beside the settings file.
 			stateFile: path.join(path.dirname(deps.settingsFile), "sidebar-extension-state.json"),
 		});
@@ -408,22 +626,25 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 
 	const restartPane = async (ctx: ExtensionContext) => {
 		if (!shared.bridge) return;
+		const shown = shared.view !== null;
 		await dropBridge();
 		const err = await openPane(ctx, false);
 		if (err) notify(err, "warning");
+		else if (shown) showView(ctx);
 	};
 
 	const filetreeCommand = async (args: string, ctx: ExtensionCommandContext) => {
 		shared.ctx = ctx;
 		const settings = await settingsOf();
-		if (!hasHost(settings)) return notify(NO_HOST_TEXT, "warning");
-		if (deps.columns() < MIN_COLUMNS) return notify(NARROW_TEXT, "warning");
+		const refused = refusal(ctx, settings);
+		if (refused) return notify(refused, "warning");
 		const fresh = !shared.bridge && !shared.opening;
 		const err = await openPane(ctx, true);
 		if (err) return notify(err, "error");
 		const bridge = shared.bridge as Bridge | null;
 		if (!bridge) return;
-		if (!fresh) send({ t: "focus" });
+		if (shared.inline) showView(ctx);
+		else if (!fresh) send({ t: "focus" });
 		const id = shared.nextReply++;
 		const { promise: text, resolve } = Promise.withResolvers<string>();
 		shared.replies.set(id, resolve);
@@ -436,59 +657,139 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	const settingValues = (key: string): string[] =>
 		key in ENUM_VALUES ? [...(ENUM_VALUES[key as keyof typeof ENUM_VALUES] as readonly string[])] : [];
 
-	const configCommand = async (args: string, ctx: ExtensionCommandContext) => {
-		shared.ctx = ctx;
-		let settings = await settingsOf();
-		const trimmed = args.trim();
-		let key: string | undefined;
-		let value: string | undefined;
-		if (trimmed) {
-			const space = trimmed.search(/\s/);
-			key = space < 0 ? trimmed : trimmed.slice(0, space);
-			value = space < 0 ? undefined : trimmed.slice(space + 1).trim();
-		} else {
-			key = await ctx.ui.select(
-				"filetree setting",
-				SETTING_KEYS.map(k => `${k}: ${JSON.stringify(settings[k])}`),
-			);
-			key = key?.split(":")[0];
+	/** Ask for the value of `key` (a list for enumerated keys, else a text input); undefined when dismissed. */
+	const askValue = async (key: string, ctx: ExtensionCommandContext): Promise<string | undefined> => {
+		const settings = await settingsOf();
+		const options = settingValues(key);
+		const title = `${key}: ${SETTING_HELP[key as keyof Settings]}`;
+		return options.length > 0
+			? ctx.ui.select(title, options)
+			: ctx.ui.input(title, String(settings[key as keyof Settings]));
+	};
+
+	/** Why a shortcut on `id` would not work as asked: an error (refused) or a warning (saved anyway). */
+	const shortcutCheck = (id: string): { error: string } | { warning: string } | null => {
+		const conflictOf = shared.keys?.conflictOf;
+		if (id === "off" || !conflictOf) return null;
+		let conflict: ShortcutConflict | undefined;
+		try {
+			conflict = conflictOf(id);
+		} catch {
+			return null;
 		}
-		if (!key) return;
-		if (!(SETTING_KEYS as string[]).includes(key))
-			return notify(`Unknown setting "${key}". Keys: ${SETTING_KEYS.join(", ")}`, "error");
-		if (value === undefined) {
-			const options = settingValues(key);
-			value =
-				options.length > 0
-					? await ctx.ui.select(`${key}: ${SETTING_HELP[key as keyof Settings]}`, options)
-					: await ctx.ui.input(
-							`${key}: ${SETTING_HELP[key as keyof Settings]}`,
-							String(settings[key as keyof Settings]),
-						);
-			if (value === undefined) return;
-		}
+		if (!conflict) return null;
+		const label = chordLabel(id);
+		if (conflict.kind === "reserved") return { error: `${label} is reserved by omp; pick another key.` };
+		if (conflict.kind === "keybinding")
+			return { warning: `${label} is also bound to ${conflict.keybindings.join(", ")} in omp.` };
+		return { warning: `${label} is also a shortcut of ${conflict.extensionPath}; only one of them runs.` };
+	};
+
+	/**
+	 * Validate and save one setting; the reply says what was saved (and that a shortcut takes effect at the next start).
+	 * Resolves whether a running pane must restart to apply it (a setting the pane reads).
+	 */
+	const applySetting = async (key: string, value: string): Promise<boolean> => {
 		// The dialog may have been open a while: apply the answer to the settings as they are now (a `column` or `width`
 		// message from the pane may have changed them meanwhile).
 		const result = setSetting(await settingsOf(), key, value);
-		if (!result.ok) return notify(result.error, "error");
-		settings = result.settings;
-		shared.settings = settings;
-		await saveSettings(settings, deps.settingsFile);
-		notify(`filetree ${key} = ${JSON.stringify(settings[key as keyof Settings])}`);
-		await restartPane(ctx);
+		if (!result.ok) {
+			notify(result.error, "error");
+			return false;
+		}
+		const k = key as keyof Settings;
+		const shortcut = SHORTCUT_KEYS.includes(k);
+		const check = shortcut ? shortcutCheck(String(result.settings[k])) : null;
+		if (check && "error" in check) {
+			notify(check.error, "error");
+			return false;
+		}
+		shared.settings = result.settings;
+		await saveSettings(result.settings, deps.settingsFile);
+		const saved = `filetree ${key} = ${JSON.stringify(result.settings[k])}`;
+		if (!shortcut) notify(saved);
+		else
+			notify(
+				`${saved}; it applies at the next omp start.${check ? ` ${check.warning}` : ""}`,
+				check ? "warning" : "info",
+			);
+		return !GLUE_KEYS.includes(k);
 	};
 
-	return function sidebarExtension(pi: ExtensionAPI): void {
+	/**
+	 * `/sidebar` (and its old name `/filetree-config`): no arguments opens a menu of every key with its value, asking
+	 * for a value and returning to the list until dismissed (a running pane restarts once, when the menu closes, if a
+	 * setting it reads changed); `<key> [value]` sets one; `toggle` does what the toggle key does.
+	 */
+	const settingsCommand = async (args: string, ctx: ExtensionCommandContext, toggle: () => Promise<void>) => {
+		shared.ctx = ctx;
+		const trimmed = args.trim();
+		if (trimmed === "toggle") return toggle();
+		let restart = false;
+		if (!trimmed) {
+			for (;;) {
+				const settings = await settingsOf();
+				const picked = await ctx.ui.select(
+					"sidebar settings",
+					SETTING_KEYS.map(k => `${k}: ${JSON.stringify(settings[k])}`),
+				);
+				const key = picked?.split(":")[0];
+				if (!key) break;
+				const value = await askValue(key, ctx);
+				if (value !== undefined && (await applySetting(key, value))) restart = true;
+			}
+		} else {
+			const space = trimmed.search(/\s/);
+			const key = space < 0 ? trimmed : trimmed.slice(0, space);
+			if (!(SETTING_KEYS as string[]).includes(key))
+				return notify(`Unknown setting "${key}". Keys: ${SETTING_KEYS.join(", ")}`, "error");
+			const value = space < 0 ? await askValue(key, ctx) : trimmed.slice(space + 1).trim();
+			if (value !== undefined) restart = await applySetting(key, value);
+		}
+		if (restart) await restartPane(ctx);
+	};
+
+	/** Tab completion of `/sidebar` and `/filetree-config`: `toggle`, the keys, then a key's values. */
+	const completions = (prefix: string) => {
+		const [first = "", ...rest] = prefix.split(/\s+/);
+		if (rest.length === 0) {
+			const words = ["toggle", ...SETTING_KEYS].filter(k => k.startsWith(first));
+			return words.length ? words.map(k => ({ label: k, value: k })) : null;
+		}
+		const typed = rest.join(" ");
+		const values = settingValues(first).filter(v => v.startsWith(typed));
+		return values.length ? values.map(v => ({ label: v, value: `${first} ${v}` })) : null;
+	};
+
+	return async function sidebarExtension(pi: ExtensionAPI): Promise<void> {
+		// Shortcuts are registered now, while omp loads the extension, so they come from the settings as saved now.
+		// The first load in this process decides them: a subagent session loading the extension later (same process)
+		// must not change the hide key or hint of the shortcuts the main session registered.
+		if (!shared.keys) {
+			const atLoad = await loadSettings(deps.settingsFile);
+			const toggleKey = atLoad.toggleKey;
+			const parsed = toggleKey === "off" ? null : parseChord(toggleKey);
+			shared.keys ??= {
+				toggle: toggleKey,
+				focus: atLoad.focusKey === toggleKey ? "off" : atLoad.focusKey,
+				toggleChord: parsed && "chord" in parsed ? parsed.chord : null,
+				conflictOf: typeof pi.getShortcutConflict === "function" ? id => pi.getShortcutConflict(id as KeyId) : null,
+			};
+		}
+		const bound = shared.keys;
 		const isMain = (ctx: ExtensionContext) => ctx.agent?.kind !== "sub";
 		const active = (ctx: ExtensionContext) => ctx.mode === "tui";
+		const label = bound.toggle === "off" ? "" : chordLabel(bound.toggle);
+		const tip = `${label}  Toggle sidebar`;
 		const showToggleTip = (ctx: ExtensionContext) => {
+			if (!label) return;
 			ctx.ui.setWidget(
 				TIP_KEY,
 				ui => {
 					terminalUi = ui;
 					return {
 						render(width) {
-							const text = width >= TOGGLE_TIP.length ? TOGGLE_TIP : "Ctrl+B";
+							const text = width >= tip.length ? tip : label;
 							if (width < text.length) return [];
 							return [" ".repeat(Math.max(0, width - text.length - 1)) + ctx.ui.theme.fg("muted", text)];
 						},
@@ -498,20 +799,45 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			);
 		};
 
-		pi.registerShortcut("ctrl+b", {
-			description: "Toggle the file tree sidebar",
-			handler: async ctx => {
-				if (!active(ctx) || !isMain(ctx)) return;
-				shared.ctx = ctx;
-				const settings = await settingsOf();
-				if (shared.opening) await shared.opening;
-				if (shared.bridge) return dropBridge();
-				if (!hasHost(settings)) return notify(NO_HOST_TEXT, "warning");
-				if (columns() < MIN_COLUMNS) return notify(NARROW_TEXT, "warning");
-				const err = await openPane(ctx, false);
-				if (err) notify(err, "warning");
-			},
-		});
+		/** The toggle key's action: show the inline view, or close a split pane, or start the sidebar. */
+		const toggle = async (ctx: ExtensionContext) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			const settings = await settingsOf();
+			if (shared.opening) await shared.opening;
+			if (shared.bridge) return shared.inline ? showView(ctx) : dropBridge();
+			const refused = refusal(ctx, settings);
+			if (refused) return notify(refused, "warning");
+			const err = await openPane(ctx, false);
+			if (err) notify(err, "warning");
+			else showView(ctx);
+		};
+
+		/** The focus key's action: open the sidebar with focus (a split pane takes it; the inline view shows). */
+		const focusSidebar = async (ctx: ExtensionContext) => {
+			if (!active(ctx) || !isMain(ctx)) return;
+			shared.ctx = ctx;
+			const settings = await settingsOf();
+			if (shared.opening) await shared.opening;
+			if (!shared.bridge) {
+				const refused = refusal(ctx, settings);
+				if (refused) return notify(refused, "warning");
+				const err = await openPane(ctx, true);
+				if (err) return notify(err, "warning");
+			} else if (!shared.inline) send({ t: "focus" });
+			showView(ctx);
+		};
+
+		if (bound.toggle !== "off")
+			pi.registerShortcut(bound.toggle as KeyId, {
+				description: "Toggle the file tree sidebar",
+				handler: toggle,
+			});
+		if (bound.focus !== "off")
+			pi.registerShortcut(bound.focus as KeyId, {
+				description: "Open the file tree sidebar with focus",
+				handler: focusSidebar,
+			});
 
 		pi.on("session_start", async (_event, ctx) => {
 			if (!active(ctx) || !isMain(ctx)) return;
@@ -525,7 +851,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					if (c && shared.bridge) send({ t: "light", light: !c.ui.theme.dark });
 				}),
 			);
-			if (settings.start !== "on" || columns() < MIN_COLUMNS || !hasHost(settings) || shared.bridge) return;
+			if (settings.start !== "on" || refusal(ctx, settings) || shared.bridge) return;
 			const err = await openPane(ctx, false);
 			if (err && !(err === NO_BUN_TEXT && shared.bunWarned)) {
 				shared.bunWarned ||= err === NO_BUN_TEXT;
@@ -600,6 +926,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			clearTimers(ctx);
 			if (pendingSave && shared.settings) await saveSettings(shared.settings, deps.settingsFile).catch(() => {});
 			await dropBridge();
+			// A hung inline pane is killed before omp exits (`killGrace` stays under the shutdown handler budget).
+			await shared.stopping;
 			shared.ctx = null;
 		});
 
@@ -611,23 +939,18 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			},
 		});
 
-		pi.registerCommand("filetree-config", {
-			description: "Configure the file tree sidebar; args: [key] [value]",
-			getArgumentCompletions: prefix => {
-				const [first = "", ...rest] = prefix.split(/\s+/);
-				if (rest.length === 0) {
-					const keys = SETTING_KEYS.filter(k => k.startsWith(first));
-					return keys.length ? keys.map(k => ({ label: k, value: k })) : null;
-				}
-				const typed = rest.join(" ");
-				const values = settingValues(first).filter(v => v.startsWith(typed));
-				return values.length ? values.map(v => ({ label: v, value: `${first} ${v}` })) : null;
-			},
-			handler: async (args, ctx) => {
-				if (!active(ctx)) return;
-				await configCommand(args, ctx);
-			},
-		});
+		for (const [name, description] of [
+			["sidebar", "Sidebar settings; args: [key] [value] | toggle (no args: a settings menu)"],
+			["filetree-config", "Sidebar settings (old name of /sidebar); args: [key] [value] | toggle"],
+		] as const)
+			pi.registerCommand(name, {
+				description,
+				getArgumentCompletions: completions,
+				handler: async (args, ctx) => {
+					if (!active(ctx)) return;
+					await settingsCommand(args, ctx, () => toggle(ctx));
+				},
+			});
 	};
 }
 

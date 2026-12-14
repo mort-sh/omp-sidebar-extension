@@ -1,5 +1,5 @@
 // The pane program's logic, written against small injectable interfaces so it runs without a real TTY or socket.
-import { FIT_MIN_COLUMNS, FIT_MS, JUMP_BLUR_MS } from "../constants";
+import { FIT_MIN_COLUMNS, FIT_MS, JUMP_BLUR_MS, MIN_COLUMNS } from "../constants";
 import { FileTreeController } from "../controller";
 import { DEFAULT_OPTIONS, type FocusKey, type Options } from "../host";
 import type { OmpMessage, PaneMessage } from "../protocol";
@@ -21,6 +21,13 @@ export interface Terminal {
 	onInput(cb: (data: string | Uint8Array) => void): () => void;
 	/** Called once on exit, after the leave sequence was written (restore raw mode, stop reading). */
 	dispose?(): void;
+	/**
+	 * Inline (`--inline`): takes each finished frame that changed instead of escape sequences; `write` then only gets the
+	 * enter/leave, title and OSC 52 sequences, which go nowhere.
+	 */
+	present?(lines: string[], cursor: { x: number; y: number } | null): void;
+	/** Inline: the view is hidden, so the app neither paints nor ticks. */
+	readonly hidden?: boolean;
 }
 
 /** One connection to the omp extension. */
@@ -32,6 +39,9 @@ export interface Transport {
 	close(): void;
 }
 
+/** `hello.autosize`: the fraction of the window and the optional column limits. */
+export type AutosizeLimits = { size: number; min?: number; max?: number };
+
 export interface AppOptions {
 	terminal: Terminal;
 	/** `null`/absent = demo mode (no IPC). */
@@ -40,7 +50,7 @@ export interface AppOptions {
 	makeHost?: (hooks: HostHooks) => PaneHost;
 	onExit?: (code: number) => void;
 	/** Demo mode: show this directory with default options (and auto-sizing at `autosize.size`, where possible). */
-	demo?: { dir: string; options?: Partial<Options>; autosize?: { size: number } };
+	demo?: { dir: string; options?: Partial<Options>; autosize?: AutosizeLimits };
 	/** Wait for the rest of an escape sequence before reporting a lone ESC (ms). */
 	escMs?: number;
 	/** Quiet time after the last resize before `{t:"width"}` is sent (ms). */
@@ -48,6 +58,11 @@ export interface AppOptions {
 	env?: Record<string, string | undefined>;
 	/** Build the pane resizers that may be this pane's; default: from the tmux and Zellij variables in `env`. */
 	makeSizers?: (host: PaneHost) => PaneSizer[];
+	/**
+	 * Drawn by omp inside its own screen (`--inline`): no pane to resize, no `width` reports (omp's view size is not
+	 * the user's `size`), and `/filetree` is never refused as narrow (nothing is split off).
+	 */
+	inline?: boolean;
 }
 
 /** Alternate screen, hidden cursor, SGR mouse with any-motion, bracketed paste, focus reporting. */
@@ -99,9 +114,9 @@ export class PaneApp {
 	private readonly sizers: PaneSizer[];
 	private sizer: PaneSizer | null = null;
 	/** Auto-sizing is on for this pane: the `size` limit from `hello`. Null when off, stopped or impossible. */
-	private fit: { size: number } | null = null;
+	private fit: AutosizeLimits | null = null;
 	/** Auto-sizing (`hello`) whose start found no window: tried once more on a settle before `until` (`startFit`). */
-	private unstarted: { size: number; until: number } | null = null;
+	private unstarted: { limits: AutosizeLimits; until: number } | null = null;
 	private windowColumns = 0;
 	/** Columns one resize request moves the pane by: 1 in tmux, 5% of the window in Zellij. */
 	private step = 1;
@@ -150,14 +165,27 @@ export class PaneApp {
 			openPane: o => this.onOpenPane(o),
 			closePane: () => this.close(true),
 			focusPane: k => this.onFocusPane(k),
-			writeTerminal: s => this.term.write(s),
+			// The inline pane has no terminal of its own: its OSC 52 would go nowhere, so only the clipboard program counts.
+			writeTerminal: s => {
+				if (this.opts.inline) return false;
+				this.term.write(s);
+				return true;
+			},
 			saveColumn: column => this.send({ t: "column", column }),
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);
 		const host = this.host;
-		this.sizers = opts.makeSizers
-			? opts.makeSizers(host)
-			: paneSizers(opts.env ?? process.env, (argv, init) => host.run(argv, init));
+		this.sizers = opts.inline
+			? []
+			: opts.makeSizers
+				? opts.makeSizers(host)
+				: paneSizers(opts.env ?? process.env, (argv, init) => host.run(argv, init));
+	}
+
+	/** Paint the whole frame again (inline: the view was shown, so the next frame goes out even if unchanged). */
+	refresh(): void {
+		this.prevLines = null;
+		this.host.invalidate();
 	}
 
 	/** Enter the alternate screen, start listening and (demo) load the directory. */
@@ -238,7 +266,7 @@ export class PaneApp {
 		await ctl.sessionRestart("startup", m.cwd);
 		this.send({ t: "ready" });
 		this.host.invalidate();
-		if (m.autosize) await this.startFit(m.autosize.size);
+		if (m.autosize) await this.startFit(m.autosize);
 	}
 
 	private async onMessage(m: OmpMessage): Promise<void> {
@@ -268,7 +296,7 @@ export class PaneApp {
 				return ctl.sessionRestart(m.source, m.cwd);
 			case "command": {
 				this.ompColumns = m.columns;
-				const text = await ctl.command(m.args, m.columns);
+				const text = await ctl.command(m.args, this.opts.inline ? Math.max(m.columns, MIN_COLUMNS) : m.columns);
 				this.send({ t: "reply", id: m.id, text });
 				return;
 			}
@@ -324,6 +352,10 @@ export class PaneApp {
 	private paint(cached = false): void {
 		const ctl = this.ctl;
 		if (!ctl || this.closed || this.painting) return;
+		if (this.term.hidden) {
+			this.updateTick(false);
+			return;
+		}
 		this.painting = true;
 		try {
 			this.checkSelected();
@@ -353,6 +385,14 @@ export class PaneApp {
 
 	private write(frame: Frame, size: { columns: number; rows: number }): void {
 		const full = !this.prevLines || this.prevLines.length !== size.rows;
+		if (this.term.present) {
+			const cursor = frame.cursor ? `${frame.cursor.x},${frame.cursor.y}` : "";
+			if (full || cursor !== this.prevCursor || frame.lines.some((line, y) => this.prevLines?.[y] !== line))
+				this.term.present(frame.lines, frame.cursor ?? null);
+			this.prevCursor = cursor;
+			this.prevLines = frame.lines;
+			return;
+		}
 		let out = "";
 		frame.lines.forEach((line, y) => {
 			if (full || this.prevLines?.[y] !== line) out += `\x1b[${y + 1};1H${line}`;
@@ -503,7 +543,7 @@ export class PaneApp {
 		const unstarted = this.unstarted;
 		this.unstarted = null;
 		if (unstarted && window !== null && this.host.now() <= unstarted.until) {
-			return this.beginFit(unstarted.size, window);
+			return this.beginFit(unstarted.limits, window);
 		}
 		if (this.fit) {
 			if (window !== null && window.columns !== this.windowColumns) {
@@ -527,7 +567,7 @@ export class PaneApp {
 		// A sizer that reads no window here (a floating pane, one alone in its tab, variables that name another pane)
 		// leaves no width worth a fraction: omp's window is not the pane's. Without a sizer (Windows Terminal, a `launch`
 		// command) omp's window is the best there is.
-		if (window === null && this.sizers.length > 0) return;
+		if (this.opts.inline || (window === null && this.sizers.length > 0)) return;
 		this.send({ t: "width", columns, of: window?.columns ?? this.ompColumns });
 	}
 
@@ -576,16 +616,16 @@ export class PaneApp {
 	 * within a second of the start, and then that settle is not the user's. A later one is judged as any other. Likewise
 	 * a resize still settling when fitting starts at the width it brought is not the user's.
 	 */
-	private async startFit(size: number): Promise<void> {
+	private async startFit(limits: AutosizeLimits): Promise<void> {
 		const until = this.host.now() + 1_000;
 		const window = await this.readWindow();
 		if (this.closed) return;
-		if (window === null) this.unstarted = { size, until };
-		else this.beginFit(size, window);
+		if (window === null) this.unstarted = { limits, until };
+		else this.beginFit(limits, window);
 	}
 
-	private beginFit(size: number, window: PaneWindow): void {
-		this.fit = { size };
+	private beginFit(limits: AutosizeLimits, window: PaneWindow): void {
+		this.fit = { ...limits };
 		this.useWindow(window);
 		this.settledColumns = this.term.columns;
 		this.scheduleFit(0);
@@ -609,7 +649,7 @@ export class PaneApp {
 	}
 
 	/**
-	 * Ask for the width the tree wants, within `[min(FIT_MIN_COLUMNS, cap), cap]`, or where a step sizer should land for
+	 * Ask for the width the tree wants, within `[min(min, cap), cap]` (`cap`: `size` of the window, at most `max`), or where a step sizer should land for
 	 * it (`fitGoal`); nothing when it would not change. Zellij lands where its steps round to, so the landing it reads
 	 * back becomes `pending`; a landing that did not move, or stopped well short, is a clamp.
 	 */
@@ -626,8 +666,9 @@ export class PaneApp {
 			this.scheduleFit();
 			return;
 		}
-		const cap = Math.max(1, Math.round(this.windowColumns * this.fit.size));
-		const low = Math.min(FIT_MIN_COLUMNS, cap);
+		const { size, min, max } = this.fit;
+		const cap = Math.max(1, Math.min(Math.round(this.windowColumns * size), max ?? Number.POSITIVE_INFINITY));
+		const low = Math.min(min ?? FIT_MIN_COLUMNS, cap);
 		const columns = this.term.columns;
 		const { target, goal } = fitGoal({
 			columns,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_OPTIONS } from "../src/host";
-import { ENTER } from "../src/pane/app";
+import { ENTER, PaneApp } from "../src/pane/app";
+import type { HostHooks } from "../src/pane/node-host";
 import { stripSgr } from "../src/pane/render";
 import {
 	type Booted,
@@ -1218,5 +1219,68 @@ describe("auto-sizing and the z list", () => {
 		expect(b.app.ctl?.zjump.on).toBe(false);
 		expect(b.sizer?.resizes.length).toBe(2);
 		expect(b.sizer?.resizes.at(-1) ?? 0).toBeGreaterThan(30);
+	});
+});
+
+describe("auto-sizing limits (maxWidth, minWidth)", () => {
+	test("tmux: maxWidth caps the fit under size, and minWidth sets the floor", async () => {
+		const b = await boot(deep(), { autosize: { size: 0.3, window: 200, limits: { max: 36 } } });
+		await b.clock.advance(1);
+		await clickRow(b, "sub");
+		await b.clock.advance(600);
+		expect(b.sizer?.resizes.at(-1)).toBe(36);
+		const wide = await boot(deep(), { autosize: { size: 0.2, window: 200, limits: { max: 90 } } });
+		await wide.clock.advance(1);
+		await clickRow(wide, "sub");
+		await wide.clock.advance(600);
+		expect(wide.sizer?.resizes.at(-1)).toBe(40);
+		const floor = await boot(deep(), { autosize: { size: 0.3, window: 200, limits: { min: 44 } } });
+		await floor.clock.advance(1);
+		expect(floor.sizer?.resizes).toEqual([44]);
+		const capped = await boot(deep(), { autosize: { size: 0.3, window: 200, limits: { min: 50, max: 35 } } });
+		await capped.clock.advance(1);
+		expect(capped.sizer?.resizes).toEqual([35]);
+	});
+
+	test("Zellij: steps never pass maxWidth, as they never pass size", async () => {
+		const b = await boot(deep(), {
+			columns: 78,
+			autosize: { size: 0.3, window: 157, zellij: { skew: 0.6 }, limits: { max: 40 } },
+		});
+		await b.clock.advance(2_000);
+		await clickRow(b, "sub");
+		await b.clock.advance(1_500);
+		expect(b.zellij?.requests.every(r => r <= 41)).toBe(true);
+		expect(b.term.columns).toBeLessThanOrEqual(41);
+		expect(b.term.columns).toBeGreaterThan(32);
+	});
+});
+
+describe("inline pane", () => {
+	test("its OSC 52 write reaches no terminal and says so, so a copy counts only the clipboard program", () => {
+		const writes: string[] = [];
+		let hooks: HostHooks | null = null;
+		const terminal = {
+			columns: 40,
+			rows: 10,
+			write: (s: string) => void writes.push(s),
+			onResize: () => () => {},
+			onInput: () => () => {},
+		};
+		const make = (inline: boolean) =>
+			new PaneApp({
+				terminal,
+				inline,
+				makeHost: h => {
+					hooks = h;
+					return {} as never;
+				},
+			});
+		make(true);
+		expect(hooks!.writeTerminal("\x1b]52;c;eA==\x07")).toBe(false);
+		expect(writes).toEqual([]);
+		make(false);
+		expect(hooks!.writeTerminal("\x1b]52;c;eA==\x07")).toBe(true);
+		expect(writes).toEqual(["\x1b]52;c;eA==\x07"]);
 	});
 });

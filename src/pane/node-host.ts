@@ -27,8 +27,11 @@ export interface HostHooks {
 	closePane(): void;
 	/** Move the in-pane focus target. */
 	focusPane(key: FocusKey): void;
-	/** Write raw bytes to the terminal (OSC 52 clipboard). */
-	writeTerminal(s: string): void;
+	/**
+	 * Write raw bytes to the terminal (OSC 52 clipboard); false when there is no terminal to write to (the inline pane,
+	 * whose frames omp draws), so the write cannot count as a copy.
+	 */
+	writeTerminal(s: string): boolean;
 	/** The right column the user stopped on: tell omp to keep it (`column` message). */
 	saveColumn(column: Options["column"]): void;
 }
@@ -548,12 +551,11 @@ export class NodeHost implements PaneHost {
 		this.hooks.toast(text);
 	}
 
-	/** OSC 52 to the terminal plus the platform clipboard program; true when either worked. */
+	/** OSC 52 to the terminal (where there is one) plus the platform clipboard program; true when either worked. */
 	async copy(text: string): Promise<boolean> {
 		let ok = false;
 		try {
-			this.hooks.writeTerminal(`\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`);
-			ok = true;
+			ok = this.hooks.writeTerminal(`\x1b]52;c;${Buffer.from(text, "utf8").toString("base64")}\x07`);
 		} catch {}
 		const cmd = clipboardCommand(
 			this.platform,

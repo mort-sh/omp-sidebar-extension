@@ -36,7 +36,8 @@ export function fittedLanding(prev: Fitted | null, target: number, landed: numbe
 /**
  * The fit's target (the want within `[low, high]`) and the width to ask for (`columns` itself: ask nothing).
  *
- * With a step of 1 (tmux) that is the target, unless shrinking to it would free fewer than `FIT_SHRINK_COLUMNS`.
+ * With a step of 1 (tmux) that is the target, unless shrinking to it would free fewer than `FIT_SHRINK_COLUMNS` (a
+ * pane past the cap, `size` or `maxWidth`, always goes back to it).
  *
  * In steps (Zellij) the pane only lands on `columns + n * step`, rounded Zellij's way from a width up to half a column
  * off the one it sees, so:
@@ -55,7 +56,11 @@ export function fittedLanding(prev: Fitted | null, target: number, landed: numbe
  */
 export function fitGoal({ columns, want, step, low, high, fitted }: FitInput): { target: number; goal: number } {
 	const target = Math.max(low, Math.min(high, want));
-	if (step <= 1) return { target, goal: target < columns && columns - target < FIT_SHRINK_COLUMNS ? columns : target };
+	if (step <= 1)
+		return {
+			target,
+			goal: target < columns && columns <= high && columns - target < FIT_SHRINK_COLUMNS ? columns : target,
+		};
 	const stay = { target, goal: columns };
 	const decided = fitted?.at === columns ? fitted.target : null;
 	if (target > columns) {
