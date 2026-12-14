@@ -48,6 +48,7 @@ import {
 	herdrRequest,
 	herdrResizeArgv,
 	hostCli,
+	isShellHost,
 	loginShell,
 	orcaRequest,
 	type PaneHost,
@@ -238,7 +239,15 @@ export interface Shared {
 	keys: BoundKeys | null;
 	/** The Herdr, cmux or Orca pane the running pane was launched into, with the id `openTerminal` returned. */
 	launched: { host: ShellHost; id: string | null } | null;
-	/** Opening in Herdr, cmux or Orca failed in this process: the tree shows inside omp from then on. */
+	/**
+	 * The glue resized the running Herdr pane itself (to `size`): the pane's first `width` report within `until` (epoch
+	 * ms) is that resize, not a width the user gave it.
+	 */
+	ownResize: { generation: number; until: number } | null;
+	/**
+	 * A Herdr, cmux or Orca pane never connected in this process: the tree shows inside omp until a `/sidebar` setting
+	 * change that restarts the pane (or omp restarts).
+	 */
 	hostFailed: boolean;
 	/** The notice that cmux or Orca was passed over for a shell without POSIX grammar was shown. */
 	shellWarned: boolean;
@@ -267,6 +276,7 @@ export const newShared = (): Shared => ({
 	stopping: null,
 	keys: null,
 	launched: null,
+	ownResize: null,
 	hostFailed: false,
 	shellWarned: false,
 });
@@ -352,6 +362,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		closeView();
 		shared.inline = false;
 		shared.launched = null;
+		shared.ownResize = null;
 		shared.frame = null;
 		shared.viewSize = null;
 		shared.selected = null;
@@ -416,7 +427,13 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					shared.frame = { lines: m.lines, cursor: m.cursor };
 					shared.view?.repaint();
 					break;
-				case "width":
+				case "width": {
+					// The pane reports the resize the glue gave a Herdr pane as it would the user's: not saved.
+					const own = shared.ownResize;
+					if (own?.generation === generation) {
+						shared.ownResize = null;
+						if (Date.now() <= own.until) break;
+					}
 					// The inline view's size is omp's, not a width the user gave the pane.
 					if (!shared.inline && m.of > 0 && m.columns > 0 && shared.settings) {
 						const size = clampSize(m.columns / m.of);
@@ -426,6 +443,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 						}
 					}
 					break;
+				}
 				case "column": {
 					// Upstream saves the column its header button stops on, so later sessions start with it.
 					const result = shared.settings && setSetting(shared.settings, "column", m.column);
@@ -447,7 +465,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	 */
 	const splitHost = (): { host: PaneHost | null; skipped?: string } => {
 		const host = detectPaneHost(deps.env, deps.platform);
-		if (host !== "herdr" && host !== "cmux" && host !== "orca") return { host };
+		if (!isShellHost(host)) return { host };
 		if (shared.hostFailed) return { host: null };
 		if (host === "herdr") return { host };
 		const shell = loginShell(deps.env);
@@ -459,8 +477,23 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		};
 	};
 
-	/** No `launch` command and no usable split-pane host: the pane runs headless and omp draws it. */
-	const inlineMode = (settings: Settings) => !settings.launch.trim() && splitHost().host === null;
+	/**
+	 * Whether this open shows the tree inside omp: without a `launch` command and a usable split-pane host, and, decided
+	 * per open, in Herdr, cmux or Orca while omp is narrower than a split needs (there it showed inside omp from 40
+	 * columns before these hosts were supported). tmux, Zellij and Windows Terminal keep the 110-column refusal.
+	 */
+	const inlineOpen = (ctx: ExtensionContext, settings: Settings): boolean => {
+		if (settings.launch.trim()) return false;
+		const host = splitHost().host;
+		if (host === null) return true;
+		return isShellHost(host) && columns() < MIN_COLUMNS && typeof ctx.ui.custom === "function";
+	};
+
+	/** Why the inline view cannot show now (no `ctx.ui.custom`, or under its 40-column floor), or null. */
+	const inlineRefusal = (ctx: ExtensionContext): string | null => {
+		if (typeof ctx.ui.custom !== "function") return NO_VIEW_TEXT;
+		return columns() < INLINE_MIN_COLUMNS ? INLINE_NARROW_TEXT : null;
+	};
 
 	/** Tell the inline pane its frame size when it changed. */
 	const sendSize = (columns: number, rows: number) => {
@@ -534,19 +567,23 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		send({ t: "shown", shown: false });
 	};
 
-	/** `fallback`: a Herdr, cmux or Orca launch failed; the inline view can take its place. */
-	type Launched = { ok: true } | { ok: false; error: string; fallback?: true };
+	/** `fallback`: the Herdr, cmux or Orca launch that failed; the inline view can take its place. */
+	type Launched = { ok: true } | { ok: false; error: string; fallback?: ShellHost };
 
 	/**
 	 * Give a new Herdr pane `size` of the tab's pane area (at most `maxWidth`): omp's request carries no size and Herdr
 	 * splits in half. Herdr has no auto-sizing (docs/omp19-findings.md), so this runs whatever `autosize` says.
 	 */
-	const sizeHerdrPane = async (id: string, settings: Settings, cwd: string) => {
+	const sizeHerdrPane = async (id: string, settings: Settings, cwd: string, generation: number) => {
 		const cli = hostCli("herdr", deps.env);
 		const layout = await deps.run(herdrLayoutArgv(cli, id), cwd);
 		if (layout.exitCode !== 0) return;
 		const argv = herdrResizeArgv(cli, layout.stdout, id, settings.size, widthLimit(settings.maxWidth));
-		if (argv) await deps.run(argv, cwd);
+		if (!argv) return;
+		// Armed first: the pane may see the resize before the command returns. The pane starts within seconds; a later
+		// report is the user's.
+		if (generation === shared.generation) shared.ownResize = { generation, until: Date.now() + 5_000 };
+		await deps.run(argv, cwd);
 	};
 
 	/** Open the pane in Herdr, cmux or Orca through omp's launcher, wrapped so the pane closes when the program ends. */
@@ -559,7 +596,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		focus: boolean,
 	): Promise<Launched> => {
 		const name = HOST_NAMES[host];
-		if (!ctx.ui.openTerminal) return { ok: false, error: "this omp cannot open a terminal pane", fallback: true };
+		if (!ctx.ui.openTerminal) return { ok: false, error: "this omp cannot open a terminal pane", fallback: host };
+		const generation = shared.generation;
 		const wrapped = closingCommand(host, command, deps.env);
 		const request =
 			host === "herdr"
@@ -569,13 +607,15 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					: orcaRequest({ command: wrapped, cwd });
 		try {
 			const result = await ctx.ui.openTerminal(request);
+			// Dropped while omp opened it (closed, restarted, shut down): the pane cannot connect and closes itself.
+			if (generation !== shared.generation) return { ok: true };
 			shared.launched = { host, id: result?.id ?? null };
 			if (result?.warning) notify(`filetree: ${result.warning}`, "warning");
-			if (host === "herdr" && result?.id) await sizeHerdrPane(result.id, settings, cwd);
+			if (host === "herdr" && result?.id) await sizeHerdrPane(result.id, settings, cwd, generation);
 			return { ok: true };
 		} catch (e) {
 			const why = e instanceof Error ? e.message : String(e);
-			return { ok: false, error: `${name} could not open a pane (${why})`, fallback: true };
+			return { ok: false, error: `${name} could not open a pane (${why})`, fallback: host };
 		}
 	};
 
@@ -602,8 +642,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			return deps.spawn(argv, cwd);
 		}
 		const host = splitHost().host;
-		if (host === "herdr" || host === "cmux" || host === "orca")
-			return launchInShellHost(ctx, host, settings, command, cwd, focus);
+		if (isShellHost(host)) return launchInShellHost(ctx, host, settings, command, cwd, focus);
 		if (host === "wt") {
 			const wtPath = wtExePath(deps.env);
 			if (!wtPath) return { ok: false, error: "LOCALAPPDATA is not set, cannot find wt.exe" };
@@ -630,9 +669,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 
 	/** Why the tree cannot open here now (no host at all, or a terminal too narrow), or null. */
 	const refusal = (ctx: ExtensionContext, settings: Settings): string | null => {
-		if (!inlineMode(settings)) return columns() < MIN_COLUMNS ? NARROW_TEXT : null;
-		if (typeof ctx.ui.custom !== "function") return NO_VIEW_TEXT;
-		return columns() < INLINE_MIN_COLUMNS ? INLINE_NARROW_TEXT : null;
+		if (inlineOpen(ctx, settings)) return inlineRefusal(ctx);
+		return columns() < MIN_COLUMNS ? NARROW_TEXT : null;
 	};
 
 	/** `hello.autosize`: `size` with the column limits that are set. */
@@ -642,7 +680,16 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		return { size: settings.size, ...(min ? { min } : {}), ...(max ? { max } : {}) };
 	};
 
-	const startPane = async (ctx: ExtensionContext, focus: boolean): Promise<string | null> => {
+	/**
+	 * Start the pane. `show`: the caller shows the inline view once it opened (a user's open, not `start on`), so a
+	 * fallback to it shows it too. `inline`: this open shows the tree inside omp whatever the host.
+	 */
+	const startPane = async (
+		ctx: ExtensionContext,
+		focus: boolean,
+		show: boolean,
+		inline = false,
+	): Promise<string | null> => {
 		const settings = await settingsOf();
 		const generation = ++shared.generation;
 		const sessionId = ctx.sessionManager.getSessionId();
@@ -668,7 +715,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			return `filetree could not open its socket: ${e instanceof Error ? e.message : String(e)}`;
 		}
 		shared.bridge = bridge;
-		shared.inline = inlineMode(settings);
+		shared.inline = inline || inlineOpen(ctx, settings);
 		shared.lastCwd = ctx.cwd;
 		const skipped = settings.launch.trim() ? undefined : splitHost().skipped;
 		if (skipped && !shared.shellWarned) {
@@ -695,22 +742,19 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			// The z list's visits, beside the settings file.
 			stateFile: path.join(path.dirname(deps.settingsFile), "sidebar-extension-state.json"),
 		});
-		let launched = await launch(ctx, settings, bridge, focus);
-		// A Herdr, cmux or Orca pane that could not be opened: the same pane program runs inline instead.
-		if (
-			!launched.ok &&
-			launched.fallback &&
-			generation === shared.generation &&
-			typeof ctx.ui.custom === "function"
-		) {
-			shared.hostFailed = true;
-			shared.inline = true;
-			notify(`filetree: ${launched.error}; the tree shows inside omp instead.`, "warning");
-			launched = await launch(ctx, settings, bridge, focus);
-		}
+		const launched = await launch(ctx, settings, bridge, focus);
 		if (!launched.ok) {
-			if (generation === shared.generation) await dropBridge();
-			return launched.error;
+			if (generation !== shared.generation) return launched.error;
+			await dropBridge();
+			// A Herdr, cmux or Orca pane that could not be opened: this open shows the tree inline, on a bridge of its own
+			// (a pane the host made anyway would hold the failed launch's address and token). The next open tries again.
+			if (!launched.fallback || inlineRefusal(ctx)) return launched.error;
+			const name = HOST_NAMES[launched.fallback];
+			notify(
+				`filetree: ${launched.error}; the tree shows inside omp until you close it, and the next open tries ${name} again.`,
+				"warning",
+			);
+			return startPane(ctx, focus, show, true);
 		}
 		shared.connectTimer = ctx.setTimeout(
 			safe(() => {
@@ -718,16 +762,23 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				if (generation !== shared.generation || !shared.bridge || shared.bridge.connected) return;
 				const pane = shared.launched;
 				void dropBridge();
-				if (!pane) return notify("filetree: the pane did not start. Run /filetree to try again.", "warning");
-				// A Herdr, cmux or Orca pane that never connected: close it (it is the one just created) and go inline.
+				const retry = "filetree: the pane did not start. Run /filetree to try again.";
+				if (!pane) return notify(retry, "warning");
+				// A Herdr, cmux or Orca pane that never connected: close it (it is the one just created), and show the
+				// tree inside omp from now on, opened the way an inline open is (hidden for `start on`).
 				const close = pane.id ? closePaneArgv(pane.host, pane.id, deps.env) : null;
 				if (close) void deps.spawn(close, path.resolve(ctx.cwd));
+				if (inlineRefusal(ctx)) return notify(retry, "warning");
+				const name = HOST_NAMES[pane.host];
 				shared.hostFailed = true;
 				notify(
-					`filetree: the ${HOST_NAMES[pane.host]} pane did not start; the tree shows inside omp instead.`,
+					`filetree: the ${name} pane did not start, so the tree shows inside omp from now on; change a setting with /sidebar, or restart omp, to try ${name} again.`,
 					"warning",
 				);
-				void openPane(ctx, false).then(err => err && notify(err, "warning"));
+				void openPane(ctx, false, show).then(err => {
+					if (err) notify(err, "warning");
+					else if (show) showView(ctx);
+				});
 			}),
 			deps.connectTimeout,
 		);
@@ -738,9 +789,9 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	 * Open the pane (no-op when one is running). Concurrent callers share one in-flight open.
 	 * Resolves to an error text, or null on success.
 	 */
-	const openPane = (ctx: ExtensionContext, focus: boolean): Promise<string | null> => {
+	const openPane = (ctx: ExtensionContext, focus: boolean, show = true): Promise<string | null> => {
 		if (shared.bridge) return Promise.resolve(null);
-		shared.opening ??= startPane(ctx, focus).finally(() => {
+		shared.opening ??= startPane(ctx, focus, show).finally(() => {
 			shared.opening = null;
 		});
 		return shared.opening;
@@ -749,8 +800,13 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	const restartPane = async (ctx: ExtensionContext) => {
 		if (!shared.bridge) return;
 		const shown = shared.view !== null;
+		const pane = shared.launched;
 		await dropBridge();
-		const err = await openPane(ctx, false);
+		// A Herdr or Orca pane closes itself once its program sees the socket close, which may be after the next split:
+		// that split would then land between omp and it (and Herdr would not shrink it). Close it by its id first.
+		const close = pane?.id ? closePaneArgv(pane.host, pane.id, deps.env) : null;
+		if (close) await deps.run(close, path.resolve(ctx.cwd));
+		const err = await openPane(ctx, false, shown);
 		if (err) notify(err, "warning");
 		else if (shown) showView(ctx);
 	};
@@ -868,7 +924,11 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 			const value = space < 0 ? await askValue(key, ctx) : trimmed.slice(space + 1).trim();
 			if (value !== undefined) restart = await applySetting(key, value);
 		}
-		if (restart) await restartPane(ctx);
+		if (restart) {
+			// A setting change gives a Herdr, cmux or Orca pane that never connected another try.
+			shared.hostFailed = false;
+			await restartPane(ctx);
+		}
 	};
 
 	/** Tab completion of `/sidebar` and `/filetree-config`: `toggle`, the keys, then a key's values. */
@@ -974,7 +1034,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				}),
 			);
 			if (settings.start !== "on" || refusal(ctx, settings) || shared.bridge) return;
-			const err = await openPane(ctx, false);
+			const err = await openPane(ctx, false, false);
 			if (err && !(err === NO_BUN_TEXT && shared.bunWarned)) {
 				shared.bunWarned ||= err === NO_BUN_TEXT;
 				notify(err, "warning");

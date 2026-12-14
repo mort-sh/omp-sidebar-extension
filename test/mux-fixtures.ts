@@ -1,6 +1,9 @@
 // CLI output recorded from real runs (2026-12-14, macOS arm64): Herdr 0.9.5 in a private session and Orca 1.4.306's
 // headless runtime (orcad) in a temp profile (docs/omp19-findings.md). cmux was not installed: its reply is the shape
-// omp's cmux backend parses (`cmux.ts`), not a recording.
+// omp's cmux backend parses (`cmux.ts`), and its ids are UUIDs as cmux's own reports show them
+// (manaflow-ai/cmux#17375), not a recording.
+import { rmSync } from "node:fs";
+import * as path from "node:path";
 import type { TerminalLaunchCliRunner } from "@oh-my-pi/pi-coding-agent/subprocess/terminal-launch/types";
 
 /** `herdr pane split w1:p1 --direction right --cwd <cwd> --no-focus`. */
@@ -127,18 +130,29 @@ export const ORCA_ENV = {
 	ORCA_TERMINAL_HANDLE: ORCA_OWN,
 	ORCA_CLI_COMMAND: "/tmp/ors-Ll8h/ud/cli/bin/orca",
 };
-export const CMUX_ENV = { CMUX_WORKSPACE_ID: "workspace:1", CMUX_SURFACE_ID: "surface:1" };
+export const CMUX_WORKSPACE = "5d0e3c2a-8b1f-4e6d-9a7c-2f4b6e8d1a3c";
+export const CMUX_SURFACE = "b7e4a1d9-3c62-4f85-8e0b-9d1c7a5f2e46";
+export const CMUX_PANE = "e2a9c4f7-6b13-4d08-a5e1-3f7b9c2d8a64";
+export const CMUX_ENV = { CMUX_WORKSPACE_ID: CMUX_WORKSPACE, CMUX_SURFACE_ID: CMUX_SURFACE };
 
-/** A CLI runner for omp's launcher that answers from the recordings and keeps every argv it was given. */
+/**
+ * A CLI runner for omp's launcher that answers from the recordings and keeps every argv it was given. On Herdr's
+ * `pane run` it deletes the script omp wrote (`<tmp>/omp-herdr-*`), which would delete itself had it run.
+ */
 export function recordedCli(calls: string[][]): TerminalLaunchCliRunner {
 	return async argv => {
 		calls.push([...argv]);
 		const words = argv.join(" ");
 		if (words.includes(" pane split ")) return { stdout: HERDR_SPLIT, exitCode: 0 };
-		if (words.includes(" pane run ")) return { stdout: "", exitCode: 0 };
+		if (words.includes(" pane run ")) {
+			const script = argv.at(-1)?.replace(/^\/bin\/sh /, "") ?? "";
+			if (/\/omp-herdr-[^/]+\/launch$/.test(script)) rmSync(path.dirname(script), { recursive: true, force: true });
+			return { stdout: "", exitCode: 0 };
+		}
 		if (words.includes(" terminal list ")) return { stdout: ORCA_LIST, exitCode: 0 };
 		if (words.includes(" terminal split ")) return { stdout: ORCA_SPLIT, exitCode: 0 };
-		if (argv[0] === "cmux") return { stdout: JSON.stringify({ ok: true, data: { pane_id: "pane:2" } }), exitCode: 0 };
+		if (argv[0] === "cmux")
+			return { stdout: JSON.stringify({ ok: true, data: { pane_id: CMUX_PANE } }), exitCode: 0 };
 		return { stdout: "", exitCode: 1 };
 	};
 }

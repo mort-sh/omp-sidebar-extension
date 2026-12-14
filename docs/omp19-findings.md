@@ -348,6 +348,13 @@ Herdr, run (private session, Herdr 0.9.5):
   `w1:p4` with the focus; `/sidebar toggle` closed it; `/sidebar size 0.35` closed the running pane and opened the next
   at 61 of 174; ending omp closed the last one; omp's pane and the other tab's pane survived each close.
   Verified by: run (2026-12-14).
+- The same smoke after the review, with a check that `size` is still 0.25 once the first pane settled: before the fix
+  it read `0.24277456647398843` (42/173: the pane saw the glue's own resize, 44 rect columns, as 42 of omp's 173 and
+  reported it as a hand resize, saved 0.8 s later), and the restarted pane stayed at 87 of 174 (Herdr's half): the old
+  pane closed itself only after the next split, which then had it on its right, where the resize argv does not shrink.
+  The glue now takes the pane's first `width` report within 5 s of its own resize as that resize (not saved), and a
+  `/sidebar` restart closes the running Herdr or Orca pane by its id (`herdr pane close`, `orca terminal close`) before
+  it splits the next. Then 14 of 14 passed: `size` 0.25 kept, the restart at 61 of 174. Verified by: run (2026-12-14).
 
 Orca, run (private headless runtime, Orca 1.4.306):
 
@@ -384,9 +391,21 @@ Decisions:
 - No leftover shell: the pane argv is wrapped as `/bin/sh -c '<script>' sh <omp's id> <cli> <argv…>`; the script runs
   the program and then `exec <cli> pane close "$HERDR_PANE_ID"` / `terminal close --terminal="$ORCA_TERMINAL_HANDLE"` /
   `close-surface --surface "$CMUX_SURFACE_ID"`, unless that variable is empty or equals omp's own (`closingCommand`).
-  It runs whichever way the program ends, including omp dying (the pane exits when its socket closes). The CLI is
-  `HERDR_BIN_PATH` (else `herdr`), Orca's as omp resolves it, `cmux`. A pane that never connects within the connect
-  timeout is closed by the id `openTerminal` returned (Herdr pane id, Orca handle; cmux's is a pane id, so nothing).
+  It runs whichever way the program ends, including omp dying (the pane exits when its socket closes). It also closes
+  nothing when `TMUX` is non-empty or `ZELLIJ` is set: then the pane's shell started tmux or Zellij (from its rc
+  files), the program runs inside it, and the id variable is whatever that server inherited, possibly another pane's
+  (with `TMUX` set and `HERDR_PANE_ID=w1:p7` the earlier script ran `pane close w1:p7`: `test/launch.test.ts` failed
+  that way before the guard, under a real `/bin/sh`). The cost is an empty
+  pane left for such users. Herdr strips `TMUX*`/`ZELLIJ*` from its panes (run above), so a direct Herdr pane never
+  trips this; an Orca or cmux app started from inside tmux would (all its panes inherit `TMUX`).
+- Which CLI: omp's own calls are what its launcher runs from omp's process (`hostCli`): plain `herdr` (`herdr.ts`
+  `:109-119`, `:130`; it ignores `HERDR_BIN_PATH`), plain `cmux`, Orca's `ORCA_CLI_COMMAND`/`orca-dev`/`orca`
+  (`orca.ts:36-44`). The glue's Herdr layout and resize and the close of a pane that never connected use those, since
+  omp's launcher has just run them from the same PATH. The close inside the pane prefers the pane's own variable,
+  `HERDR_BIN_PATH` or `ORCA_CLI_COMMAND` (both set by the host in every pane, run above), which exists there whatever
+  the pane shell's PATH, and falls back to omp's name; cmux sets no such variable, so it is `cmux` from the pane's PATH
+  (that cmux puts it there is a guess, below). A pane that never connects within the connect timeout is closed by the
+  id `openTerminal` returned (Herdr pane id, Orca handle; cmux's is a pane id, so nothing).
 - POSIX: Herdr needs none (omp types `/bin/sh <script>`). cmux and Orca type `cd '…' && '…' …`, which omp's own
   quoting cannot make grammar-neutral (the `cd … &&` is omp's); they start the login shell from `$SHELL` (Orca: run
   above; cmux: Ghostty-based, UNVERIFIED), which omp
@@ -394,8 +413,18 @@ Decisions:
   oksh, loksh, pdksh or yash. Otherwise the tree shows inline, with one notice per omp process. The typed text the
   launcher produces was run under sh, bash and zsh in a unit test and reached the wrapper's argv unchanged, non-ASCII
   included.
-- Failure: an `openTerminal` that throws (or is missing) for these hosts, or a pane that never connects, puts the same
-  pane program inline with one notice, and later opens in that omp process stay inline.
+- The glue's own Herdr resize is not saved as `size` (above); a user's drag within those 5 s, before the pane reported
+  the glue's resize, would be dropped once. A width dragged later is saved against omp's width, not the tab's (bead
+  `sidebar-sal`).
+- Narrow omp: these three hosts showed the tree inside omp from 40 columns before they were supported, so an open in
+  an omp narrower than a split's 110 columns shows it inline again (with `ctx.ui.custom`), decided per open
+  (`inlineOpen`). tmux, Zellij and Windows Terminal keep the released 110-column message.
+- Failure: an `openTerminal` that throws (or is missing) drops that open's bridge and shows the tree inline on a new
+  one (a pane the host made anyway holds the old address and token, and cannot connect in its place), for that open
+  only, saying the next open tries again: the failure is immediate, so retrying costs nothing. A pane that never
+  connects within the connect timeout is closed by its id and the tree shows inline for the rest of the process,
+  opened as an inline open is (needs `ctx.ui.custom` and 40 columns, else the old "did not start" message and nothing
+  sticks; shown for a user's open, hidden for `start on`), until a `/sidebar` setting change that restarts the pane.
 - Size: Herdr gets one exact resize after the split (`herdr pane layout`, then `herdr pane resize` from
   `herdrResizeArgv`: `size` of the tab's area, at most `maxWidth`, at least 10 columns) whatever `autosize` says;
   shrinking a pane with a neighbour on its right is skipped. No Herdr `PaneSizer`: the layout reports rects, not the
@@ -405,7 +434,17 @@ Decisions:
   a copy of its CLI help (dev.build, "Optimize Codex Configuration…"), not in <https://cmux.com/docs/api>, which says
   `new-split --command` starts the command "in the new terminal shell; the shell stays open after it exits" and that
   `CMUX_SURFACE_ID` is "auto-set: current surface ID". The unit of `--amount` is not documented and nothing was run,
-  so the split stays as cmux makes it. Orca's CLI has no resize. `autosize` does nothing in all three.
+  so the split stays as cmux makes it. Orca's CLI has no resize. `autosize` does nothing in all three. `minWidth` is
+  not applied to Herdr's resize: it is "never more than the cap that `size` and `maxWidth` give" (README, settings
+  help), and this resize goes to that cap, so the floor could never lift it.
+- cmux, from its issue tracker (manaflow-ai/cmux#17375, cmux 0.64.21, read 2026-12-14; not run here): surface ids
+  are UUIDs (`--surface <UUID>`, "explicit surface UUIDs resolve globally"; the fixtures use UUIDs). After a pane is
+  moved to another workspace its shell keeps the old `CMUX_WORKSPACE_ID`, and `cmux close-surface --surface
+  "$CMUX_SURFACE_ID"` fails with "not_found: Surface not found" (or "Workspace not found"); cmux also refuses to close
+  a workspace's last surface ("Cannot close the last surface"). Both leave the sidebar's pane behind, and nothing else
+  closes it: the wrapper never falls back to closing a workspace. The same report's reproduction reads
+  `.surface_ref` from `new-split --json`, while omp's backend reads `pane_id`/`pane_ref` (`cmux.ts:67`), so omp may
+  return no id there; the glue needs none for cmux.
 - Focus: Herdr and cmux pass `focus` (`Ctrl+B` and start on: false; `/filetree`: true). Orca cannot be asked; the glue
   does not move the focus back (`terminal switch` acts on tabs and is for when the user asks).
 
@@ -438,6 +477,6 @@ Decisions:
 | Inline view cost on large trees (frames go over the socket as whole lines at up to 11 per second while the tree shimmers) | time a repo with thousands of open rows |
 | Orca desktop app: where the focus lands after the split (orcad makes the new pane the tab's active leaf), the split's width, that `terminal close` removes a split pane from the window as it does in orcad, and that the app sets `ORCA_TERMINAL_HANDLE` and `$SHELL` in its panes as orcad does (only the headless runtime was run) | In Orca with a bash or zsh `$SHELL`, run `omp` in a terminal: start on or `Ctrl+B` opens the tree to the right (note where the focus is); `Ctrl+C` in the tree, `Ctrl+B`, `/sidebar size 0.3` and `/exit` each leave no empty pane; `echo $ORCA_TERMINAL_HANDLE` in a split shows its own handle |
 | Orca's shell setting, if the app has one that differs from `$SHELL` (the POSIX rule reads `$SHELL`) | set a fish default shell in Orca with `SHELL=/bin/zsh`, then `Ctrl+B` in omp |
-| cmux entirely (not installed): `new-split --command` typing into the login shell, `CMUX_SURFACE_ID` naming the new split's own surface, `close-surface --surface` closing that split, `--focus false` keeping the focus, the JSON reply carrying `pane_id`/`pane_ref`; `resize-pane --amount` units | In cmux with a zsh `$SHELL`: `omp`, `Ctrl+B` (focus stays in omp), `Ctrl+C` in the tree (no empty pane left), `/filetree` (focus moves), `/sidebar toggle`, `/exit`; `cmux --json new-split right --command 'echo $CMUX_SURFACE_ID'` to see the reply and the id |
+| cmux entirely (not installed): `new-split --command` typing into the login shell (and which shell that is: assumed `$SHELL`), `cmux` being on PATH in the new pane, `CMUX_SURFACE_ID` naming the new split's own surface, `close-surface --surface` closing that split (known to fail after a move to another workspace and for a workspace's last surface, above), `--focus false` keeping the focus, the JSON reply carrying `pane_id`/`pane_ref`; `resize-pane --amount` units | In cmux with a zsh `$SHELL`: `omp`, `Ctrl+B` (focus stays in omp), `Ctrl+C` in the tree (no empty pane left), `/filetree` (focus moves), `/sidebar toggle`, `/exit`; `cmux --json new-split right --command 'echo $CMUX_SURFACE_ID'` to see the reply and the id |
 | Herdr beyond 0.9.5 on macOS with default `[ui]` settings: Linux, other versions, `pane_gaps`/borders off (the resize argv relies on a split's left part being `round(width * ratio)` and on its divider being the pane's `x`) | run `bun scripts/herdr-smoke.ts` there, and with those settings in the temp `config.toml` |
 | A width you give a Herdr, cmux or Orca pane by hand is saved as columns over omp's width, not the tab's (no sizer reads the window there) | drag the divider, restart the pane with `/sidebar size` unchanged and compare |

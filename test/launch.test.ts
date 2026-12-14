@@ -25,6 +25,9 @@ import {
 } from "../src/launch";
 import {
 	CMUX_ENV,
+	CMUX_PANE,
+	CMUX_SURFACE,
+	CMUX_WORKSPACE,
 	HERDR_ENV,
 	HERDR_LAYOUT,
 	HERDR_LAYOUT_NESTED,
@@ -157,8 +160,9 @@ test("only POSIX login shells count: cmux and Orca type `cd '…' && '…'` into
 	expect(loginShell({ SHELL: "/x/constructor" }).posix).toBe(false);
 });
 
-test("each host's CLI resolves like omp's launcher does", () => {
-	expect(hostCli("herdr", { HERDR_BIN_PATH: "/h/bin/herdr" })).toBe("/h/bin/herdr");
+test("each host's CLI is the one omp's launcher runs: plain herdr and cmux, Orca's own resolution", () => {
+	// omp's herdr.ts runs `herdr` from PATH, whatever HERDR_BIN_PATH says.
+	expect(hostCli("herdr", { HERDR_BIN_PATH: "/h/bin/herdr" })).toBe("herdr");
 	expect(hostCli("herdr", {})).toBe("herdr");
 	expect(hostCli("orca", ORCA_ENV)).toBe("/tmp/ors-Ll8h/ud/cli/bin/orca");
 	expect(hostCli("orca", { ORCA_DEV_REPO_ROOT: "/src/orca" })).toBe("orca-dev");
@@ -172,15 +176,20 @@ test("each host's CLI resolves like omp's launcher does", () => {
 		`--terminal=${ORCA_NEW}`,
 		"--json",
 	]);
-	expect(closePaneArgv("cmux", "pane:2", {})).toBeNull();
+	expect(closePaneArgv("cmux", CMUX_PANE, {})).toBeNull();
 });
 
-/** Runs `closingCommand` for real under /bin/sh with a fake host CLI that logs its arguments; returns the logs. */
+/**
+ * Runs `closingCommand` for real under /bin/sh with a fake host CLI that logs its arguments; returns the logs. The
+ * fake is the pane's own CLI variable when `own` is set (`HERDR_BIN_PATH`, `ORCA_CLI_COMMAND`), and otherwise the
+ * name omp runs (`herdr`, `cmux`, Orca's resolution) found first on PATH.
+ */
 async function runClosing(
 	host: "herdr" | "cmux" | "orca",
 	omp: Record<string, string>,
 	pane: Record<string, string>,
 	program: string[],
+	own = true,
 ): Promise<{ cli: string[]; program: string[] }> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ft-close-"));
 	dirs.push(dir);
@@ -192,11 +201,14 @@ async function runClosing(
 	await fs.writeFile(prog, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > '${dir}/prog.log'\nexit 3\n`, {
 		mode: 0o755,
 	});
-	const cliVar = { herdr: "HERDR_BIN_PATH", cmux: "", orca: "ORCA_CLI_COMMAND" }[host];
-	const argv = closingCommand(host, [prog, ...program], { ...omp, ...(cliVar ? { [cliVar]: cli } : {}) });
-	// cmux is called by name: put the fake first on PATH.
-	if (host === "cmux") await fs.copyFile(cli, path.join(dir, "cmux"));
-	Bun.spawnSync(argv, { env: { PATH: `${dir}:/usr/bin:/bin`, ...pane } });
+	const bin = { herdr: "HERDR_BIN_PATH", cmux: "", orca: "ORCA_CLI_COMMAND" }[host];
+	const argv = closingCommand(host, [prog, ...program], {
+		...omp,
+		...(host === "orca" ? { ORCA_CLI_COMMAND: "" } : {}),
+	});
+	await fs.copyFile(cli, path.join(dir, argv[5] ?? "missing"));
+	const env = { PATH: `${dir}:/usr/bin:/bin`, ...(own && bin ? { [bin]: cli } : {}), ...pane };
+	Bun.spawnSync(argv, { env });
 	const lines = async (f: string) =>
 		(await fs.readFile(path.join(dir, f), "utf8").catch(() => "")).split("\n").filter(Boolean);
 	return { cli: await lines("cli.log"), program: await lines("prog.log") };
@@ -208,12 +220,19 @@ test.skipIf(process.platform === "win32")(
 		const args = ["--connect", "/tmp/a b/sock", "--token", "it's $HOME"];
 		const herdr = await runClosing("herdr", HERDR_ENV, { HERDR_PANE_ID: "w1:p2" }, args);
 		expect(herdr.program).toEqual(args);
-		// The program exited 3; the pane is closed anyway.
+		// The program exited 3; the pane is closed anyway, with the pane's own HERDR_BIN_PATH.
 		expect(herdr.cli).toEqual(["pane", "close", "w1:p2"]);
+		// Without HERDR_BIN_PATH in the pane: the `herdr` omp runs, from the pane's PATH.
+		expect((await runClosing("herdr", HERDR_ENV, { HERDR_PANE_ID: "w1:p2" }, args, false)).cli).toEqual([
+			"pane",
+			"close",
+			"w1:p2",
+		]);
 		const orca = await runClosing("orca", ORCA_ENV, { ORCA_TERMINAL_HANDLE: ORCA_NEW }, args);
 		expect(orca.cli).toEqual(["terminal", "close", `--terminal=${ORCA_NEW}`]);
-		const cmux = await runClosing("cmux", CMUX_ENV, { CMUX_SURFACE_ID: "surface:2" }, args);
-		expect(cmux.cli).toEqual(["close-surface", "--surface", "surface:2"]);
+		const other = "8c3f0e6b-2d4a-4b9e-a1f7-5e2d9c6b3a80";
+		const cmux = await runClosing("cmux", CMUX_ENV, { CMUX_SURFACE_ID: other }, args);
+		expect(cmux.cli).toEqual(["close-surface", "--surface", other]);
 		// The variable inherited unchanged from omp's pane, or missing: nothing is closed.
 		expect((await runClosing("herdr", HERDR_ENV, { HERDR_PANE_ID: "w1:p1" }, args)).cli).toEqual([]);
 		expect((await runClosing("orca", ORCA_ENV, { ORCA_TERMINAL_HANDLE: ORCA_OWN }, args)).cli).toEqual([]);
@@ -223,8 +242,38 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
+	"a program that ran inside a tmux or Zellij the pane's shell started closes nothing: its id may be another pane's",
+	async () => {
+		const args = ["--token", "t"];
+		// A tmux server started from another pane hands that pane's id on: never close it.
+		const insides: Record<string, string>[] = [
+			{ TMUX: "/tmp/tmux-501/default,1,0" },
+			{ ZELLIJ: "0" },
+			{ ZELLIJ: "" },
+		];
+		for (const inside of insides) {
+			expect((await runClosing("herdr", HERDR_ENV, { HERDR_PANE_ID: "w1:p7", ...inside }, args)).cli).toEqual([]);
+			expect((await runClosing("orca", ORCA_ENV, { ORCA_TERMINAL_HANDLE: ORCA_NEW, ...inside }, args)).cli).toEqual(
+				[],
+			);
+			expect((await runClosing("cmux", CMUX_ENV, { CMUX_SURFACE_ID: CMUX_PANE, ...inside }, args)).cli).toEqual([]);
+		}
+		// An empty TMUX is no tmux.
+		expect((await runClosing("herdr", HERDR_ENV, { HERDR_PANE_ID: "w1:p7", TMUX: "" }, args)).cli).toEqual([
+			"pane",
+			"close",
+			"w1:p7",
+		]);
+	},
+);
+
+/** The `omp-herdr-*` script directories in omp's temp dir now. */
+const herdrScripts = async () => new Set((await fs.readdir(os.tmpdir())).filter(d => d.startsWith("omp-herdr-")));
+
+test.skipIf(process.platform === "win32")(
 	"omp's own Herdr, Orca and cmux launchers take the requests and run the CLI as recorded",
 	async () => {
+		const before = await herdrScripts();
 		const cwd = "/proj";
 		const calls: string[][] = [];
 		const launcher = (environment: Record<string, string>) =>
@@ -242,6 +291,8 @@ test.skipIf(process.platform === "win32")(
 		calls.length = 0;
 		await launcher(HERDR_ENV)(herdrRequest({ command: wrapped, cwd, focus: true }));
 		expect(calls[0]?.at(-1)).toBe("--focus");
+		// The scripts omp wrote for the two launches are gone: the recorded `pane run` never runs them.
+		expect([...(await herdrScripts())].filter(d => !before.has(d))).toEqual([]);
 
 		calls.length = 0;
 		const orca = await launcher(ORCA_ENV)(orcaRequest({ command: closingCommand("orca", command, ORCA_ENV), cwd }));
@@ -261,16 +312,16 @@ test.skipIf(process.platform === "win32")(
 		const cmux = await launcher(CMUX_ENV)(
 			cmuxRequest({ command: closingCommand("cmux", command, CMUX_ENV), cwd, focus: false }),
 		);
-		expect(cmux).toEqual({ multiplexer: "cmux", placement: "pane", id: "pane:2" });
+		expect(cmux).toEqual({ multiplexer: "cmux", placement: "pane", id: CMUX_PANE });
 		expect(calls[0]?.slice(0, 8)).toEqual([
 			"cmux",
 			"--json",
 			"new-split",
 			"right",
 			"--workspace",
-			"workspace:1",
+			CMUX_WORKSPACE,
 			"--surface",
-			"surface:1",
+			CMUX_SURFACE,
 		]);
 		expect(calls[0]?.slice(-2)).toEqual(["--focus", "false"]);
 	},

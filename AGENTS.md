@@ -53,7 +53,7 @@ scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real gl
 scripts/inline-turn-smoke.ts manual, spends one model turn: real omp without a pane host, one prompt with the inline tree open (transcript above it, the tree following the read)
 scripts/inline-smoke-ext.ts smoke-only extension entry used by inline-turn-smoke (real glue, scratch settings, no pane host)
 scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
-scripts/herdr-smoke.ts manual: real omp in a private Herdr TUI in a PTY (temp HOME/XDG/socket): start on without focus, size, `/filetree` with focus, Ctrl+C, `/sidebar toggle`, `/sidebar size` restart, omp ending; no shell pane left, foreign panes kept
+scripts/herdr-smoke.ts manual: real omp in a private Herdr TUI in a PTY (temp HOME/XDG/socket): start on without focus, size (and that the glue's resize is not saved as `size`), `/filetree` with focus, Ctrl+C, `/sidebar toggle`, `/sidebar size` restart, omp ending; no shell pane left, foreign panes kept
 scripts/orca-smoke.ts manual: real omp in a private headless Orca runtime (`orca serve`, orcad, temp HOME/profile): the same closes, plus a fish `$SHELL` getting the inline view
 scripts/mux-smoke-ext.ts smoke-only extension entry used by herdr-smoke and orca-smoke (real glue, environment kept, scratch settings)
 scripts/zellij-smoke.ts manual: real Zellij in a PTY (temp config/data/sockets), sidebar `--demo` beside a shell pane, auto-sizing widths per phase; `--during`/`--during-with`: a resize against/along its first fit

@@ -39,8 +39,9 @@ split pane in [tmux](https://github.com/tmux/tmux), [Zellij](https://zellij.dev)
 terminal UI), [cmux](https://cmux.com), [Orca](https://github.com/stablyai/orca) or
 [Windows Terminal](https://github.com/microsoft/terminal), or in any other terminal through a `launch` command (see
 [Settings](#settings)); cmux and Orca only when your login shell (`$SHELL`) is a POSIX shell (see
-[Herdr, cmux and Orca](#herdr-cmux-and-orca)). A split pane needs an omp terminal at least 110 columns wide. In any
-other terminal it shows inside omp ([Without a split pane](#without-a-split-pane)), from 40 columns.
+[Herdr, cmux and Orca](#herdr-cmux-and-orca); cmux support is untested). A split pane needs an omp terminal at least
+110 columns wide; in Herdr, cmux and Orca a narrower omp shows the tree inside omp instead. In any other terminal it
+shows inside omp ([Without a split pane](#without-a-split-pane)), from 40 columns.
 
 ```bash
 git clone https://github.com/mort-sh/omp-sidebar-extension
@@ -359,17 +360,27 @@ resizes the inner pane, the one exactly as wide as its terminal.
 omp opens a pane in these by typing a command line into the new pane's shell, so the sidebar's command closes its own
 pane when the tree ends, whichever way it ends (`X`, `Ctrl+C`, `Ctrl+B`, `/sidebar` restarting it, omp quitting): no
 empty shell is left behind. It closes only the pane it runs in, named by the variable the host sets for each pane
-(`HERDR_PANE_ID`, `CMUX_SURFACE_ID`, `ORCA_TERMINAL_HANDLE`), and never one with omp's own id. If the pane cannot be
-opened, or does not start, the tree shows inside omp instead, with one line saying why, for the rest of that omp
-session.
+(`HERDR_PANE_ID`, `CMUX_SURFACE_ID`, `ORCA_TERMINAL_HANDLE`), and never one with omp's own id; when `/sidebar` restarts
+it, the sidebar also closes the Herdr or Orca pane it opened, by the id the host gave it, before it opens the next one
+beside omp. If your shell's startup
+files start tmux or Zellij in every new pane, the tree runs inside that, its id could be another pane's, and the empty
+pane is left for you to close.
 
-| | Herdr | cmux | Orca |
+When omp is narrower than 110 columns, that open shows the tree inside omp (from 40 columns), as in a terminal without
+a split pane; a later open in a wider omp is a split again. If omp cannot open the pane, that open shows the tree
+inside omp and says why; the next open tries the split again. If the pane opens but its program never connects, the
+sidebar closes that pane and shows the tree inside omp for the rest of the session; changing a setting with `/sidebar`
+(one that restarts the pane) or restarting omp tries the split again.
+
+| | Herdr | cmux (untested) | Orca |
 |---|---|---|---|
+| Tested | in a private Herdr 0.9.5 with omp | never run: built from omp's launcher and cmux's documentation | in Orca 1.4.306's headless runtime with omp, not in the Orca app |
 | Found by (macOS and Linux) | `HERDR_PANE_ID` (the terminal UI; the desktop app's terminals get the tree inside omp) | `CMUX_SURFACE_ID` | `ORCA_PANE_KEY` and `ORCA_WORKTREE_ID` |
 | Shell | any: omp types `/bin/sh <script>` | a POSIX login shell | a POSIX login shell |
 | Width | Herdr splits in half; the sidebar then resizes its pane to `size` of the tab (at most `maxWidth`) | cmux's split | Orca's split: Orca's CLI cannot resize a pane |
 | `autosize` | does nothing | does nothing | does nothing |
-| Focus | as in tmux | as in tmux | Orca's split has no focus option: the pane opens wherever Orca puts the focus |
+| Focus | as in tmux | as in tmux (assumed: cmux's `--focus false` was never run) | Orca's split has no focus option, so `Ctrl+B` and `start on` may move the focus into the tree (unverified in the Orca app) |
+| Closing | always | not after the pane was moved to another workspace, and not when it is the workspace's last surface: cmux refuses both, and the empty pane stays | always |
 
 cmux and Orca type `cd '<dir>' && '<program>' ...` into the login shell they start, which they take from `$SHELL`. With
 a `$SHELL` that is not a POSIX shell (sh, bash, zsh, dash, ksh, mksh, yash; not fish, nu, PowerShell or csh) the tree

@@ -149,6 +149,11 @@ try {
 	const read = Bun.spawnSync([bin, "pane", "read", s1, "--source", "visible"], { env }).stdout.toString();
 	console.log(read.split("\n").slice(0, 8).join("\n"));
 	check("the tree is drawn in it", read.includes("README.md") && read.includes("src"));
+	// The glue's own resize right after the split must not reach the pane as a hand resize and be saved as `size`
+	// (a `width` report is saved 0.8 s after it arrives).
+	await Bun.sleep(1500);
+	const saved = (await Bun.file(settings).json()) as { size?: number };
+	check("the glue's own resize was not saved as a new size", saved.size === 0.25, `size ${saved.size}`);
 
 	hd("pane", "send-keys", s1, "ctrl+c");
 	await gone("Ctrl+C to close the pane");

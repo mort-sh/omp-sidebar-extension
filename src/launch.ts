@@ -15,6 +15,9 @@ export type Env = Record<string, string | undefined>;
 
 export const HOST_NAMES: Record<ShellHost, string> = { herdr: "Herdr", cmux: "cmux", orca: "Orca" };
 
+export const isShellHost = (host: PaneHost | null): host is ShellHost =>
+	host === "herdr" || host === "cmux" || host === "orca";
+
 /**
  * Which terminal can place a split pane: tmux, Zellij, then Herdr, cmux and Orca, then Windows Terminal. The markers
  * of a multiplexer started inside another host are inherited by its panes, so the multiplexer must win: tmux and Zellij
@@ -70,31 +73,42 @@ export function loginShell(env: Env): { name: string; posix: boolean } {
 	return { name, posix: Object.hasOwn(POSIX_SHELLS, name) };
 }
 
-/** The CLI of `host` as omp's launcher resolves it (`herdr.ts`, `cmux.ts`, `orca.ts` `resolveOrcaCli`). */
+/**
+ * The CLI of `host` as omp's launcher runs it from omp's process: plain `herdr` (`herdr.ts` argv), plain `cmux`
+ * (`cmux.ts`), and Orca's `ORCA_CLI_COMMAND`, `orca-dev` or `orca` (`orca.ts` `resolveOrcaCli`; inside an Orca terminal
+ * it never picks Linux's `orca-ide`, which is for outside one).
+ */
 export function hostCli(host: ShellHost, env: Env): string {
-	if (host === "herdr") return env.HERDR_BIN_PATH?.trim() || "herdr";
+	if (host === "herdr") return "herdr";
 	if (host === "cmux") return "cmux";
-	// Inside an Orca terminal omp never picks Linux's `orca-ide`: that is for outside one.
 	return env.ORCA_CLI_COMMAND?.trim() || (env.ORCA_DEV_REPO_ROOT?.trim() ? "orca-dev" : "orca");
 }
 
-/** The variable naming the pane a program runs in, and the CLI words that close that pane. */
-const OWN_PANE: Record<ShellHost, { variable: string; close: string }> = {
-	herdr: { variable: "HERDR_PANE_ID", close: 'pane close "$id"' },
+/**
+ * The variable naming the pane a program runs in, the variable the host sets in each pane to its own CLI (preferred
+ * in the pane: it exists there whatever the pane shell's PATH), and the CLI words that close that pane.
+ */
+const OWN_PANE: Record<ShellHost, { variable: string; bin?: string; close: string }> = {
+	herdr: { variable: "HERDR_PANE_ID", bin: "HERDR_BIN_PATH", close: 'pane close "$id"' },
 	cmux: { variable: "CMUX_SURFACE_ID", close: 'close-surface --surface "$id"' },
-	orca: { variable: "ORCA_TERMINAL_HANDLE", close: 'terminal close --terminal="$id"' },
+	orca: { variable: "ORCA_TERMINAL_HANDLE", bin: "ORCA_CLI_COMMAND", close: 'terminal close --terminal="$id"' },
 };
 
 /**
  * The pane argv wrapped so the pane closes once the program ends, however it ends: these hosts type the command into
  * an interactive shell, which would otherwise stay behind in an empty pane. `/bin/sh -c` runs the program, then closes
  * the pane its own variable names (the host sets it for each pane: `HERDR_PANE_ID`, `CMUX_SURFACE_ID`,
- * `ORCA_TERMINAL_HANDLE`) with the host's CLI, unless that variable is empty or names omp's own pane (passed as `$1`,
- * so an inherited value can never close omp).
+ * `ORCA_TERMINAL_HANDLE`) with the pane's own CLI variable (`HERDR_BIN_PATH`, `ORCA_CLI_COMMAND`), else omp's CLI
+ * (`$2`). It closes nothing when that variable is empty, names omp's own pane (`$1`), or when the program ran inside a
+ * tmux or Zellij that the pane's shell started (`TMUX` non-empty, `ZELLIJ` set): there the variable is whatever that
+ * multiplexer's server inherited, possibly another pane's id.
  */
 export function closingCommand(host: ShellHost, command: string[], env: Env): string[] {
-	const { variable, close } = OWN_PANE[host];
-	const script = `own=$1 cli=$2; shift 2; "$@"; id=\${${variable}-}; [ -n "$id" ] && [ "$id" != "$own" ] && exec "$cli" ${close} >/dev/null 2>&1`;
+	const { variable, bin, close } = OWN_PANE[host];
+	const cli = bin ? `"\${${bin}:-$cli}"` : '"$cli"';
+	const script =
+		`own=$1 cli=$2; shift 2; "$@"; id=\${${variable}-}; [ -n "$id" ] && [ "$id" != "$own" ] && ` +
+		`[ -z "\${TMUX-}" ] && [ -z "\${ZELLIJ+x}" ] && exec ${cli} ${close} >/dev/null 2>&1`;
 	return ["/bin/sh", "-c", script, "sh", env[variable] ?? "", hostCli(host, env), ...command];
 }
 
