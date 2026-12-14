@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_OPTIONS } from "../src/host";
-import { ENTER } from "../src/pane/app";
+import { ENTER, PaneApp } from "../src/pane/app";
+import type { HostHooks } from "../src/pane/node-host";
 import { stripSgr } from "../src/pane/render";
 import {
 	type Booted,
@@ -1252,5 +1253,34 @@ describe("auto-sizing limits (maxWidth, minWidth)", () => {
 		expect(b.zellij?.requests.every(r => r <= 41)).toBe(true);
 		expect(b.term.columns).toBeLessThanOrEqual(41);
 		expect(b.term.columns).toBeGreaterThan(32);
+	});
+});
+
+describe("inline pane", () => {
+	test("its OSC 52 write reaches no terminal and says so, so a copy counts only the clipboard program", () => {
+		const writes: string[] = [];
+		let hooks: HostHooks | null = null;
+		const terminal = {
+			columns: 40,
+			rows: 10,
+			write: (s: string) => void writes.push(s),
+			onResize: () => () => {},
+			onInput: () => () => {},
+		};
+		const make = (inline: boolean) =>
+			new PaneApp({
+				terminal,
+				inline,
+				makeHost: h => {
+					hooks = h;
+					return {} as never;
+				},
+			});
+		make(true);
+		expect(hooks!.writeTerminal("\x1b]52;c;eA==\x07")).toBe(false);
+		expect(writes).toEqual([]);
+		make(false);
+		expect(hooks!.writeTerminal("\x1b]52;c;eA==\x07")).toBe(true);
+		expect(writes).toEqual(["\x1b]52;c;eA==\x07"]);
 	});
 });

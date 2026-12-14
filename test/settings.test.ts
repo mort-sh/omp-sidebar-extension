@@ -155,3 +155,18 @@ test("setSetting validates the width limits, shortcuts and view height", () => {
 	expect(ok("viewHeight", "0.1").viewHeight).toBe(0.2);
 	expect(setSetting(s, "viewHeight", "tall").ok).toBe(false);
 });
+
+test("widths outside 10-999 are refused when set and fall back to the default when loaded", async () => {
+	const s = DEFAULT_SETTINGS;
+	for (const [key, raw] of [
+		["maxWidth", "9"],
+		["maxWidth", "1000"],
+		["minWidth", "5"],
+		["minWidth", "1000"],
+	] as const)
+		expect([key, raw, setSetting(s, key, raw).ok]).toEqual([key, raw, false]);
+	const ok = setSetting(s, "maxWidth", "080");
+	expect(ok.ok && ok.settings.maxWidth).toBe("80");
+	expect(normalizeSettings({ maxWidth: "5", minWidth: "1000" })).toMatchObject({ maxWidth: "off", minWidth: "30" });
+	expect(normalizeSettings({ maxWidth: "999", minWidth: "10" })).toMatchObject({ maxWidth: "999", minWidth: "10" });
+});

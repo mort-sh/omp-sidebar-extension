@@ -30,7 +30,7 @@ const hooks = (log: string[] = []): HostHooks => ({
 	openPane: o => log.push(`open:${o.title}:${o.focus}`),
 	closePane: () => log.push("close"),
 	focusPane: k => log.push(`focus:${k}`),
-	writeTerminal: s => log.push(`term:${s}`),
+	writeTerminal: s => log.push(`term:${s}`) > 0,
 	saveColumn: c => log.push(`column:${c}`),
 });
 
@@ -398,6 +398,11 @@ describe("clipboard", () => {
 		const ok = await new NodeHost(hooks(log), undefined, {}, "freebsd").copy("héllo");
 		expect(ok).toBe(true);
 		expect(log[0]).toBe(`term:\x1b]52;c;${Buffer.from("héllo").toString("base64")}\x07`);
+	});
+
+	test("an OSC 52 write that reaches no terminal (the inline pane) is no copy: without a clipboard program it fails", async () => {
+		const ok = await new NodeHost({ ...hooks(), writeTerminal: () => false }, undefined, {}, "freebsd").copy("x");
+		expect(ok).toBe(false);
 	});
 
 	test("platform tool selection", () => {

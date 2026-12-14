@@ -61,7 +61,13 @@ test("the inline pane sends frames of the asked size, follows input, stops while
 			bridge.token,
 			"--inline",
 		],
-		{ cwd: dir, stdin: "ignore", stdout: "ignore", stderr: "pipe" },
+		{
+			cwd: dir,
+			stdin: "ignore",
+			stdout: "ignore",
+			stderr: "pipe",
+			env: { ...process.env, COLORTERM: "truecolor", NO_COLOR: undefined },
+		},
 	);
 	try {
 		bridge.send({
@@ -79,6 +85,17 @@ test("the inline pane sends frames of the asked size, follows input, stops while
 			(m): m is Frame => isFrame(m) && text(m).includes("beta-inline.txt") && m.lines.length === 20,
 		);
 		expect(first.lines.every(l => Bun.stringWidth(stripSgr(l)) === 60)).toBe(true);
+
+		// A read the agent makes shimmers the file's row in the frames omp draws, as it does in a split pane.
+		const read = messages.length;
+		const file = path.join(dir, "beta-inline.txt");
+		bridge.send({ t: "toolStart", call: { id: "r1", kind: "read", path: file }, cwd: dir });
+		bridge.send({ t: "toolEnd", id: "r1", result: { isError: false }, cwd: dir });
+		const shimmer = (f: Frame) => {
+			const row = f.lines.find(l => stripSgr(l).includes("beta-inline.txt")) ?? "";
+			return new Set([...row.matchAll(/38;2;(\d+;\d+;\d+)/g)].map(m => m[1])).size > 1;
+		};
+		await until((m): m is Frame => isFrame(m) && shimmer(m), read);
 
 		const before = messages.length;
 		bridge.send({ t: "input", data: "j" });

@@ -50,6 +50,8 @@ scripts/omp-smoke.ts  manual: the installed omp in a PTY without a pane host: th
 scripts/wt-smoke.ts   manual: opens the real pane in Windows Terminal through wtArgv for a few seconds
 scripts/host-smoke.ts manual, spends one model turn: real omp in a PTY, one prompt (read + git branch), pane grid + read colours + git footer
 scripts/host-smoke-ext.ts smoke-only extension entry used by host-smoke (real glue, pane in a logged PTY)
+scripts/inline-turn-smoke.ts manual, spends one model turn: real omp without a pane host, one prompt with the inline tree open (transcript above it, the tree following the read)
+scripts/inline-smoke-ext.ts smoke-only extension entry used by inline-turn-smoke (real glue, scratch settings, no pane host)
 scripts/wt-omp-smoke.ts manual: real omp + real Windows Terminal pane through the extension (no prompt)
 scripts/zellij-smoke.ts manual: real Zellij in a PTY (temp config/data/sockets), sidebar `--demo` beside a shell pane, auto-sizing widths per phase; `--during`/`--during-with`: a resize against/along its first fit
 scripts/screenshots.ts regenerates the README pictures: real PaneApp on @xterm/headless, assertions per scene; `--check` fails on stale pictures

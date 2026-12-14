@@ -90,6 +90,41 @@ function charKey(ch: string, alt: boolean): KeyEvent {
 }
 
 /**
+ * Kitty's keypad code points (its disambiguate flag reports keypad keys with them): the character a digit or operator
+ * types, and the navigation key it is otherwise (pi-tui `driver/input/keys.ts` decodes them the same way).
+ */
+const KEYPAD: Record<number, { text?: string; nav?: string }> = {
+	57399: { text: "0", nav: "insert" },
+	57400: { text: "1", nav: "end" },
+	57401: { text: "2", nav: "down" },
+	57402: { text: "3", nav: "pagedown" },
+	57403: { text: "4", nav: "left" },
+	57404: { text: "5" },
+	57405: { text: "6", nav: "right" },
+	57406: { text: "7", nav: "home" },
+	57407: { text: "8", nav: "up" },
+	57408: { text: "9", nav: "pageup" },
+	57409: { text: ".", nav: "delete" },
+	57410: { text: "/" },
+	57411: { text: "*" },
+	57412: { text: "-" },
+	57413: { text: "+" },
+	57414: { nav: "return" },
+	57415: { text: "=" },
+	57416: { text: "," },
+	57417: { nav: "left" },
+	57418: { nav: "right" },
+	57419: { nav: "up" },
+	57420: { nav: "down" },
+	57421: { nav: "pageup" },
+	57422: { nav: "pagedown" },
+	57423: { nav: "home" },
+	57424: { nav: "end" },
+	57425: { nav: "insert" },
+	57426: { nav: "delete" },
+};
+
+/**
  * A key reported by code point: kitty's `CSI cp[:shifted[:base]] ; mods[:event] u` or xterm modifyOtherKeys'
  * `CSI 27 ; mods ; cp ~` (omp turns one of them on). Gives the event the legacy bytes of the same key give, or null
  * for a release or a key the legacy encoding has no name for (kitty's private-use function keys).
@@ -101,7 +136,13 @@ function codeKey(code: number, shifted: number | undefined, param: number, event
 	if (code === 9 && mods.shift) return key("tab", { shift: true, alt: mods.alt, ctrl: mods.ctrl });
 	if (named[code]) return key(named[code] as string, { ctrl: mods.ctrl, alt: mods.alt });
 	if (code === 8) return key("backspace", { ctrl: true, alt: mods.alt });
-	// Kitty reports keys without a legacy byte (keypad, media, lone modifiers) in the private-use area.
+	const pad = KEYPAD[code];
+	if (pad) {
+		// As omp decodes them: digits and operators stay text without a modifier, else (or always) the navigation key.
+		if (pad.text !== undefined && !mods.ctrl && !mods.alt && !mods.shift) return key(pad.text);
+		return pad.nav ? key(pad.nav, mods) : key(pad.text as string, mods);
+	}
+	// Kitty reports other keys without a legacy byte (media, lone modifiers, F13 and up) in the private-use area.
 	if (code < 32 || code > 0x10ffff || /\p{Co}/u.test(String.fromCodePoint(code))) return null;
 	const ch = String.fromCodePoint(code);
 	const lower = ch.toLowerCase();

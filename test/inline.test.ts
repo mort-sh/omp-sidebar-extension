@@ -40,3 +40,8 @@ test("a configured toggle key also hides the view, and the hint names it", () =>
 	expect(inlineHint("alt+t")).toBe("Alt+T or Ctrl+B back to the prompt · Ctrl+C close the tree");
 	expect(inlineHint("off")).toBe(inlineHint("ctrl+b"));
 });
+
+test("Ctrl+B still hides the view with Caps Lock or Num Lock on (kitty and Ghostty report them)", () => {
+	for (const key of ["\x1b[98;133u", "\x1b[98;69u", "\x1b[27;133;98~"])
+		expect([key, isHideKey(key)]).toEqual([key, true]);
+});

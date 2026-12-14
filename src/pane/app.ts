@@ -165,7 +165,12 @@ export class PaneApp {
 			openPane: o => this.onOpenPane(o),
 			closePane: () => this.close(true),
 			focusPane: k => this.onFocusPane(k),
-			writeTerminal: s => this.term.write(s),
+			// The inline pane has no terminal of its own: its OSC 52 would go nowhere, so only the clipboard program counts.
+			writeTerminal: s => {
+				if (this.opts.inline) return false;
+				this.term.write(s);
+				return true;
+			},
 			saveColumn: column => this.send({ t: "column", column }),
 		};
 		this.host = opts.makeHost ? opts.makeHost(hooks) : new NodeHost(hooks, undefined, opts.env ?? process.env);

@@ -16,6 +16,10 @@ export const VIEW_HEIGHT_MIN = 0.2;
 export const VIEW_HEIGHT_MAX = 0.9;
 export const DEFAULT_VIEW_HEIGHT = 0.6;
 
+/** Column range `maxWidth` and `minWidth` accept. */
+export const WIDTH_MIN = 10;
+export const WIDTH_MAX = 999;
+
 export interface Settings extends Omit<Options, "nerdHint"> {
 	/** Fraction of the window the pane takes, clamped to `SIZE_MIN`–`SIZE_MAX`; the upper limit while auto-sizing. */
 	size: number;
@@ -94,8 +98,14 @@ export const FREE_KEYS = [
 	"viewHeight",
 ] as const;
 
-/** Keys whose change needs an omp restart (shortcuts are registered when omp loads the extension). */
-export const RESTART_KEYS: readonly SettingKey[] = ["toggleKey", "focusKey"];
+/** Keys whose change applies at the next omp start (shortcuts are registered when omp loads the extension). */
+export const SHORTCUT_KEYS: readonly SettingKey[] = ["toggleKey", "focusKey"];
+
+/**
+ * Keys only the omp side reads: changing one does not restart a running pane (which would lose its tree state).
+ * `start` decides whether omp opens the pane; `viewHeight` is the inline view's, read on every repaint.
+ */
+export const GLUE_KEYS: readonly SettingKey[] = ["start", "viewHeight", ...SHORTCUT_KEYS];
 
 export const SETTING_KEYS: SettingKey[] = [
 	"activity",
@@ -147,9 +157,8 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 		"tmux, Zellij 0.44.0+: fit the pane to the tree, at most `size` of the window, until you resize it by hand: on | off",
 	launch:
 		'pane launch command, "" = auto; template with {command} and {cwd}, e.g. wezterm cli split-pane --right --percent 25 --cwd {cwd} -- {command}',
-	maxWidth:
-		"most columns the pane auto-sizes to (the smaller of this and `size` wins; also the inline view's widest frame): a whole number | off",
-	minWidth: `fewest columns the pane auto-sizes to (never more than the cap): a whole number (default ${FIT_MIN_COLUMNS})`,
+	maxWidth: `most columns the pane auto-sizes to (the smaller of this and \`size\` wins; also the inline view's widest frame, never under 40 there): ${WIDTH_MIN}-${WIDTH_MAX} | off`,
+	minWidth: `fewest columns the pane auto-sizes to (never more than the cap): ${WIDTH_MIN}-${WIDTH_MAX} (default ${FIT_MIN_COLUMNS})`,
 	toggleKey: "shortcut that shows and hides the sidebar, e.g. ctrl+b, alt+t, f5 | off (applies at the next omp start)",
 	focusKey:
 		"shortcut that opens the sidebar with focus, like /filetree: e.g. alt+f | off (applies at the next omp start)",
@@ -168,9 +177,11 @@ export function defaultSettingsPath(): string {
 const isEnum = <K extends keyof typeof ENUM_VALUES>(key: K, value: unknown): value is (typeof ENUM_VALUES)[K][number] =>
 	(ENUM_VALUES[key] as readonly unknown[]).includes(value);
 
-/** `long`, `maxWidth`: `off` or a whole number. */
+/** `long`: `off` or a whole number. */
 const isLong = (value: unknown): value is string => typeof value === "string" && /^(off|\d+)$/.test(value.trim());
-const isWhole = (value: unknown): value is string => typeof value === "string" && /^[1-9]\d*$/.test(value.trim());
+/** A whole number of columns within `WIDTH_MIN`–`WIDTH_MAX`. */
+const isWidth = (value: unknown): value is string =>
+	typeof value === "string" && /^\d+$/.test(value.trim()) && Number(value) >= WIDTH_MIN && Number(value) <= WIDTH_MAX;
 
 /** `off` or a chord omp accepts, in its canonical spelling; null for anything else. */
 export function normalizeKey(value: unknown): string | null {
@@ -210,8 +221,8 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		size: typeof data.size === "number" ? clampSize(data.size) : d.size,
 		autosize: isEnum("autosize", data.autosize) ? data.autosize : d.autosize,
 		launch: typeof data.launch === "string" ? data.launch : d.launch,
-		maxWidth: data.maxWidth === "off" || isWhole(data.maxWidth) ? data.maxWidth.trim() : d.maxWidth,
-		minWidth: isWhole(data.minWidth) ? data.minWidth.trim() : d.minWidth,
+		maxWidth: data.maxWidth === "off" || isWidth(data.maxWidth) ? String(Number(data.maxWidth) || "off") : d.maxWidth,
+		minWidth: isWidth(data.minWidth) ? String(Number(data.minWidth)) : d.minWidth,
 		toggleKey: normalizeKey(data.toggleKey) ?? d.toggleKey,
 		focusKey: normalizeKey(data.focusKey) ?? d.focusKey,
 		viewHeight: typeof data.viewHeight === "number" ? clampHeight(data.viewHeight) : d.viewHeight,
@@ -254,13 +265,17 @@ export function setSetting(settings: Settings, key: string, raw: string): Settin
 		return { ok: true, settings: { ...settings, long: value } };
 	}
 	if (k === "maxWidth") {
-		if (value !== "off" && !isWhole(value))
-			return { ok: false, error: "maxWidth must be a whole number of columns or off." };
-		return { ok: true, settings: { ...settings, maxWidth: value } };
+		if (value !== "off" && !isWidth(value))
+			return {
+				ok: false,
+				error: `maxWidth must be off or a whole number of columns from ${WIDTH_MIN} to ${WIDTH_MAX}.`,
+			};
+		return { ok: true, settings: { ...settings, maxWidth: value === "off" ? value : String(Number(value)) } };
 	}
 	if (k === "minWidth") {
-		if (!isWhole(value)) return { ok: false, error: "minWidth must be a whole number of columns." };
-		return { ok: true, settings: { ...settings, minWidth: value } };
+		if (!isWidth(value))
+			return { ok: false, error: `minWidth must be a whole number of columns from ${WIDTH_MIN} to ${WIDTH_MAX}.` };
+		return { ok: true, settings: { ...settings, minWidth: String(Number(value)) } };
 	}
 	if (k === "toggleKey" || k === "focusKey") {
 		if (value === "off") return { ok: true, settings: { ...settings, [k]: "off" } };

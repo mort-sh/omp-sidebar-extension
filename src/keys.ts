@@ -34,9 +34,28 @@ export interface Chord {
 	key: string;
 }
 
+/** Keys that are text, or editing the prompt types into: without ctrl, alt or super a shortcut would take them over. */
+const TYPING_NAMED: Record<string, true> = { escape: true, enter: true, tab: true, space: true, backspace: true };
+
 /**
- * Parse a chord as omp's key ids write it. A key without a modifier must be an F key (a bare letter or Enter would take
- * a key the prompt needs). Returns the canonical id (modifiers in omp's `ctrl+alt+shift+super` order) or an error.
+ * Ctrl chords whose legacy byte is another key's (Enter, Tab, Backspace, Esc, a newline): a terminal without the kitty
+ * protocol or modifyOtherKeys sends the same byte for both, so a shortcut on one would take over the other.
+ */
+const CTRL_ALIASES: Record<string, string> = {
+	m: "Enter",
+	j: "Enter (a newline)",
+	i: "Tab",
+	h: "Backspace",
+	"[": "Esc",
+	"3": "Esc",
+	"8": "Backspace",
+};
+
+/**
+ * Parse a chord as omp's key ids write it. A text key (a letter, digit, symbol, Space, Enter, Tab, Backspace, Esc) needs
+ * ctrl, alt or super, or it would take over typing (Shift alone only types another character); F keys and the
+ * non-text keys (arrows, Home, End, PgUp, PgDn, Insert, Delete) may stand alone. Ctrl chords whose legacy byte is an
+ * editing key's are refused. Returns the canonical id (modifiers in omp's `ctrl+alt+shift+super` order) or an error.
  */
 export function parseChord(text: string): { id: string; chord: Chord } | { error: string } {
 	const parts = text.trim().toLowerCase().split("+");
@@ -53,8 +72,12 @@ export function parseChord(text: string): { id: string; chord: Chord } | { error
 	const fKey = /^f([1-9]|1[0-2])$/.test(key);
 	const known = /^[a-z0-9]$/.test(key) || (key.length === 1 && SYMBOLS.includes(key)) || key in NAMED || fKey;
 	if (!known) return { error: `"${text}" is not a key omp knows (a letter, digit, symbol, named key or f1-f12).` };
-	if (mods.size === 0 && !fKey)
-		return { error: `"${text}" needs a modifier (ctrl+, alt+) or must be an F key, or it would take a typed key.` };
+	const typing = key.length === 1 || TYPING_NAMED[key] === true;
+	if (typing && !mods.has("ctrl") && !mods.has("alt") && !mods.has("super"))
+		return { error: `"${text}" needs ctrl, alt or super: without one it would take over typing.` };
+	const alias = CTRL_ALIASES[key];
+	if (alias && mods.has("ctrl"))
+		return { error: `"${text}" sends the same byte as ${alias} in many terminals; pick another key.` };
 	const id = [...MODIFIERS.filter(m => mods.has(m)), key].join("+");
 	return { id, chord: { mods, key } };
 }
@@ -75,50 +98,65 @@ const modParam = (mods: ReadonlySet<Modifier>): number =>
 	(mods.has("ctrl") ? 4 : 0) +
 	(mods.has("super") ? 8 : 0);
 
-/** The input byte sequences a terminal may send for `chord` that are compared exactly (legacy and function keys). */
-function exactForms({ mods, key }: Chord): string[] {
-	const m = modParam(mods);
-	const plainMods = [...mods].every(x => x === "ctrl" || x === "alt");
-	const out: string[] = [];
+/** A reported modifier parameter without Caps Lock (64) and Num Lock (128), which kitty and Ghostty add. */
+const withoutLocks = (param: number): number => ((Math.max(1, param) - 1) & ~(64 | 128)) + 1;
+
+/** How the key is reported with a modifier parameter: `CSI 1 ; m <final>` or `CSI <number> ; m ~`. */
+function csiOf(key: string): { final: string } | { tilde: number } | null {
 	const f = /^f(\d+)$/.exec(key);
-	if (f) {
-		const code = F_KEYS[Number(f[1]) - 1] as string;
-		if (code.endsWith("~")) out.push(m === 1 ? `\x1b[${code}` : `\x1b[${code.slice(0, -1)};${m}~`);
-		else out.push(m === 1 ? `\x1bO${code}` : `\x1b[1;${m}${code}`);
-		return out;
-	}
-	const named = NAMED[key];
-	if (named?.csi) {
-		const tilde = named.csi.endsWith("~");
-		if (tilde) out.push(m === 1 ? `\x1b[${named.csi}` : `\x1b[${named.csi.slice(0, -1)};${m}~`);
-		else out.push(m === 1 ? `\x1b[${named.csi}` : `\x1b[1;${m}${named.csi}`);
-		return out;
-	}
-	if (!plainMods) return out;
-	let legacy = named?.legacy ?? key;
-	if (mods.has("ctrl")) {
-		if (!/^[a-z]$/.test(key)) return out;
-		legacy = String.fromCharCode(key.charCodeAt(0) - 96);
-	}
-	out.push(mods.has("alt") ? `\x1b${legacy}` : legacy);
-	return out;
+	const code = f ? (F_KEYS[Number(f[1]) - 1] as string) : NAMED[key]?.csi;
+	if (!code) return null;
+	return code.endsWith("~") ? { tilde: Number(code.slice(0, -1)) } : { final: code };
 }
 
-/** The code point a kitty or modifyOtherKeys report of `chord` names. */
-const codeOf = ({ key }: Chord): number | null =>
-	NAMED[key]?.code || (key.length === 1 ? (key.codePointAt(0) ?? null) : null);
+/** The unmodified legacy bytes of `chord` (no modifier parameter): plain keys, Ctrl+letter and Alt as an ESC prefix. */
+function legacyForms({ mods, key }: Chord): string[] {
+	const csi = csiOf(key);
+	if (csi) {
+		if (mods.size > 0) return [];
+		if ("tilde" in csi) return [`\x1b[${csi.tilde}~`];
+		return /^f\d+$/.test(key) ? [`\x1bO${csi.final}`] : [`\x1b[${csi.final}`, `\x1bO${csi.final}`];
+	}
+	if (![...mods].every(x => x === "ctrl" || x === "alt")) return [];
+	let legacy = NAMED[key]?.legacy ?? key;
+	if (mods.has("ctrl")) {
+		if (!/^[a-z]$/.test(key)) return [];
+		legacy = String.fromCharCode(key.charCodeAt(0) - 96);
+	}
+	return [mods.has("alt") ? `\x1b${legacy}` : legacy];
+}
 
 /**
- * Whether `data` (one key as omp hands it to a view's `handleInput`) is `chord`: its legacy bytes, kitty's
- * `CSI cp[:alternates] ; mods[:event] u` (a release, event 3, is not) or modifyOtherKeys' `CSI 27 ; mods ; cp ~`.
+ * The code points a kitty or modifyOtherKeys report of `chord` may name: the key's own, and for a shifted letter also
+ * the shifted one (xterm's modifyOtherKeys reports the keysym after Shift, `CSI 27;2;72~` for Shift+H; kitty reports
+ * the unshifted key).
+ */
+function codesOf({ mods, key }: Chord): number[] {
+	const named = NAMED[key];
+	if (named) return named.code ? [named.code] : [];
+	if (key.length !== 1) return [];
+	const code = key.codePointAt(0) as number;
+	return mods.has("shift") && /^[a-z]$/.test(key) ? [code, key.toUpperCase().codePointAt(0) as number] : [code];
+}
+
+/**
+ * Whether `data` (one key as omp hands it to a view's `handleInput`) is `chord`: its legacy bytes, `CSI 1;m X` and
+ * `CSI n;m ~` for arrows and function keys, kitty's `CSI cp[:alternates] ; mods[:event] u` (a release, event 3, is not)
+ * or modifyOtherKeys' `CSI 27 ; mods ; cp ~`. Caps Lock and Num Lock in a reported modifier are ignored.
  */
 export function isChordInput(data: string, chord: Chord): boolean {
-	if (exactForms(chord).includes(data)) return true;
-	const code = codeOf(chord);
-	if (!code) return false;
+	if (legacyForms(chord).includes(data)) return true;
 	const m = modParam(chord.mods);
-	const u = /^\x1b\[(\d+)(?::\d*)*(?:;(\d+)(?::(\d+))?)?u$/.exec(data);
-	if (u) return Number(u[1]) === code && Number(u[2] ?? 1) === m && u[3] !== "3";
+	const csi = csiOf(chord.key);
+	const letter = /^\x1b\[1;(\d+)([A-DHFP-S])$/.exec(data);
+	if (letter)
+		return csi !== null && "final" in csi && csi.final === letter[2] && withoutLocks(Number(letter[1])) === m;
 	const other = /^\x1b\[27;(\d+);(\d+)~$/.exec(data);
-	return other !== null && Number(other[1]) === m && Number(other[2]) === code;
+	if (other) return withoutLocks(Number(other[1])) === m && codesOf(chord).includes(Number(other[2]));
+	const tilde = /^\x1b\[(\d+);(\d+)~$/.exec(data);
+	if (tilde)
+		return csi !== null && "tilde" in csi && csi.tilde === Number(tilde[1]) && withoutLocks(Number(tilde[2])) === m;
+	const u = /^\x1b\[(\d+)(?::\d*)*(?:;(\d+)(?::(\d+))?)?u$/.exec(data);
+	if (u) return codesOf(chord).includes(Number(u[1])) && withoutLocks(Number(u[2] ?? 1)) === m && u[3] !== "3";
+	return false;
 }

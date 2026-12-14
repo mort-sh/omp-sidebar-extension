@@ -194,3 +194,32 @@ test("kitty CSI-u and modifyOtherKeys keys equal their legacy bytes", () => {
 test("a bracketed paste as omp hands it to the view is one paste event", () => {
 	expect(new InputParser().feed("\x1b[200~src/a b.ts\x1b[201~")).toEqual([{ type: "paste", text: "src/a b.ts" }]);
 });
+
+test("Caps Lock and Num Lock in a kitty or modifyOtherKeys modifier change nothing", () => {
+	const ctrlB = parse("\x02");
+	for (const form of ["\x1b[98;133u", "\x1b[98;69u", "\x1b[27;133;98~"])
+		expect([form, parse(form)]).toEqual([form, ctrlB]);
+	expect(parse("\x1b[1;133A")).toEqual(parse("\x1b[1;5A"));
+});
+
+test("kitty keypad keys decode like the keys they stand for", () => {
+	const cases: [string, InputEvent[]][] = [
+		["\x1b[57414u", parse("\r")],
+		["\x1b[57417u", parse("\x1b[D")],
+		["\x1b[57419u", parse("\x1b[A")],
+		["\x1b[57421u", parse("\x1b[5~")],
+		["\x1b[57422u", parse("\x1b[6~")],
+		["\x1b[57423u", parse("\x1b[H")],
+		["\x1b[57424;129u", parse("\x1b[F")],
+		["\x1b[57399u", parse("0")],
+		["\x1b[57399;129u", parse("0")],
+		["\x1b[57411u", parse("*")],
+		["\x1b[57406;5u", [k("home", { ctrl: true })]],
+	];
+	for (const [form, want] of cases) expect([form, parse(form)]).toEqual([form, want]);
+});
+
+test("modifyOtherKeys Shift+letter in xterm's form (the shifted keysym) and the unshifted form", () => {
+	expect(parse("\x1b[27;2;72~")).toEqual(parse("H"));
+	expect(parse("\x1b[27;2;104~")).toEqual(parse("H"));
+});

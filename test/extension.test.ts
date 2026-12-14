@@ -4,7 +4,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Bridge, BridgeEvents } from "../src/bridge";
 import { NARROW_TEXT } from "../src/constants";
-import { createExtension, type Deps, NO_BUN_TEXT, selectionSentence } from "../src/extension";
+import {
+	createExtension,
+	type Deps,
+	defaultDeps,
+	NO_BUN_TEXT,
+	newShared,
+	type Shared,
+	selectionSentence,
+} from "../src/extension";
 import { INLINE_HINT, INLINE_NARROW_TEXT } from "../src/inline";
 import type { OmpMessage, PaneMessage } from "../src/protocol";
 import { loadSettings } from "../src/settings";
@@ -34,13 +42,22 @@ interface Rig {
 	views: View[];
 	/** Terminal size `ui.size()` reports to views. */
 	screen: { columns: number; rows: number };
+	shared: Shared;
+	/** Timers the glue started with `ctx.setTimeout` (they also run for real). */
+	timers: { fn: () => void; ms: number }[];
+	/** Inline pane processes the glue started (fakes); `killed` counts kills. */
+	children: { killed: number; exit(): void }[];
+	/** Resolves with the first message of type `t` the glue sent (already sent, or the next one). */
+	message(t: OmpMessage["t"]): Promise<OmpMessage>;
 }
 
 interface View {
 	options: unknown;
-	rows: { render(width: number): readonly string[]; handleInput(data: string): void };
+	rows: { render(width: number): readonly string[]; handleInput(data: string): void; dispose?(): void };
 	closed: boolean;
 	repaints: number;
+	/** What omp does when another dialog takes the composer's place: drop the view without settling `custom()`. */
+	unmount(): void;
 }
 
 const dirs: string[] = [];
@@ -53,6 +70,7 @@ async function rig(
 	start: "on" | "default" = "on",
 	saved: Record<string, unknown> = {},
 	conflicts: Record<string, unknown> | null = {},
+	shared: Shared = newShared(),
 ): Promise<Rig> {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ft-ext-"));
 	dirs.push(dir);
@@ -72,7 +90,25 @@ async function rig(
 		views: [] as View[],
 		screen: { columns: 140, rows: 40 },
 		settingsFile: path.join(dir, "sidebar-extension.json"),
+		shared,
+		timers: [],
+		children: [],
 	} as unknown as Rig;
+	const waiters: { t: string; resolve(m: OmpMessage): void }[] = [];
+	const sent = (m: OmpMessage) => {
+		r.sent.push(m);
+		for (const w of waiters.splice(0)) {
+			if (w.t === m.t) w.resolve(m);
+			else waiters.push(w);
+		}
+	};
+	r.message = t => {
+		const found = r.sent.find(m => m.t === t);
+		if (found) return Promise.resolve(found);
+		const { promise, resolve } = Promise.withResolvers<OmpMessage>();
+		waiters.push({ t, resolve });
+		return promise;
+	};
 	if (start === "on" || Object.keys(saved).length)
 		await fs.writeFile(r.settingsFile, JSON.stringify({ ...(start === "on" ? { start } : {}), ...saved }));
 	const deps: Deps = {
@@ -90,7 +126,7 @@ async function rig(
 				token: "tok",
 				ready: true,
 				connected: true,
-				send: m => void r.sent.push(m),
+				send: sent,
 				close: async () => void r.closed++,
 			};
 			return bridge;
@@ -99,32 +135,37 @@ async function rig(
 			r.spawned.push(argv);
 			return { ok: true };
 		},
+		spawnInline: async argv => {
+			r.spawned.push(argv);
+			const { promise, resolve } = Promise.withResolvers<void>();
+			const child = {
+				killed: 0,
+				exit: () => resolve(),
+			};
+			r.children.push(child);
+			return {
+				ok: true,
+				child: {
+					pid: 0,
+					exited: promise,
+					kill() {
+						child.killed++;
+						resolve();
+					},
+				},
+			};
+		},
 		exists: async f => f.endsWith("exists.ts"),
 		onThemeChange: () => () => {},
 		connectTimeout: 60_000,
 		saveDelay: 5,
+		killGrace: 5,
 		...over,
 	};
 	r.deps = deps;
-	const shared = {
-		bridge: null,
-		opening: null,
-		settings: null,
-		selected: null,
-		lastCwd: "",
-		inflight: new Map(),
-		replies: new Map(),
-		nextReply: 1,
-		bunWarned: false,
-		unsubTheme: null,
-		ctx: null,
-		saveTimer: null,
-		connectTimer: null,
-		generation: 0,
-	};
 	await createExtension(
 		deps,
-		shared as any,
+		shared,
 	)({
 		...(conflicts ? { getShortcutConflict: (id: string) => conflicts[id] } : {}),
 		on: (name: string, h: Handler) => void r.handlers.set(name, h),
@@ -138,7 +179,10 @@ async function rig(
 		cwd: "C:/w",
 		agent: { kind },
 		sessionManager: { getSessionId: () => "sess" },
-		setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+		setTimeout: (fn: () => void, ms: number) => {
+			r.timers.push({ fn, ms });
+			return setTimeout(fn, ms);
+		},
 		clearTimer: (t: any) => clearTimeout(t),
 		ui: {
 			notify: (t: string) => void r.notes.push(t),
@@ -163,8 +207,14 @@ async function rig(
 				const view = { options, closed: false, repaints: 0 } as View;
 				const ui = { requestRender: () => void view.repaints++, size: () => r.screen, suspend: async () => {} };
 				const theme = { fg: (_c: string, t: string) => t };
-				view.rows = factory(ui, theme, {}, (v: unknown) => {
+				// Like omp: settling closes the view, and dropping the view calls the rows' `dispose`.
+				view.unmount = () => {
+					if (view.closed) return;
 					view.closed = true;
+					view.rows.dispose?.();
+				};
+				view.rows = factory(ui, theme, {}, (v: unknown) => {
+					view.unmount();
 					resolve(v);
 				});
 				r.views.push(view);
@@ -318,8 +368,7 @@ test("/filetree refuses on terminals too narrow for a split pane", async () => {
 test("/filetree opens the pane with focus, sends the command and shows the reply", async () => {
 	const r = await rig();
 	const done = r.commands.get("filetree").handler("src", r.ctx());
-	await Bun.sleep(20);
-	const cmd = r.sent.find(m => m.t === "command");
+	const cmd = await r.message("command");
 	expect(cmd).toMatchObject({ t: "command", args: "src", columns: 140 });
 	expect(r.spawned[0]).not.toContain(";");
 	r.pane({ t: "reply", id: (cmd as any).id, text: "File tree on ~/src." });
@@ -425,10 +474,9 @@ test("toast notifies; closed lets /filetree reopen; shutdown says bye", async ()
 	r.pane({ t: "toast", text: "hi" });
 	expect(r.notes).toEqual(["hi"]);
 	r.pane({ t: "closed" });
-	await Bun.sleep(10);
 	expect(r.closed).toBe(1);
 	const open = r.commands.get("filetree").handler("", r.ctx());
-	await Bun.sleep(20);
+	await r.message("command");
 	expect(r.spawned).toHaveLength(2);
 	r.pane({ t: "reply", id: 1, text: "ok" });
 	await open;
@@ -470,8 +518,7 @@ test("concurrent opens (session_start and an early /filetree) launch one pane", 
 	const r = await rig();
 	const start = r.emit("session_start", {});
 	const command = r.commands.get("filetree").handler("", r.ctx());
-	await Bun.sleep(30);
-	const cmd = r.sent.find(m => m.t === "command");
+	const cmd = await r.message("command");
 	r.pane({ t: "reply", id: (cmd as any).id, text: "ok" });
 	await Promise.all([start, command]);
 	expect(r.spawned).toHaveLength(1);
@@ -486,7 +533,7 @@ test("concurrent opens (session_start and an early /filetree) launch one pane", 
 test("/filetree shows nothing when the pane goes away before it answers", async () => {
 	const r = await rig();
 	const done = r.commands.get("filetree").handler("", r.ctx());
-	await Bun.sleep(30);
+	await r.message("command");
 	r.pane({ t: "closed" });
 	await done;
 	expect(r.notes).toEqual([]);
@@ -595,7 +642,6 @@ test("the inline view closes and gives focus back when the pane closes, disconne
 	expect(gone.views[0]?.closed).toBe(true);
 
 	const never = await inlineRig({
-		connectTimeout: 20,
 		async startBridge(events) {
 			never.events.push(events);
 			return {
@@ -610,7 +656,9 @@ test("the inline view closes and gives focus back when the pane closes, disconne
 	});
 	await toggle(never);
 	expect(never.views[0]?.closed).toBe(false);
-	await Bun.sleep(60);
+	// The connect timeout, fired now rather than after 60 s.
+	const timeout = never.timers.find(t => t.ms === never.deps.connectTimeout);
+	timeout?.fn();
 	expect(never.views[0]?.closed).toBe(true);
 	expect(never.notes.at(-1)).toContain("did not start");
 });
@@ -630,9 +678,8 @@ test("start on starts the inline pane hidden; shutdown closes an open view", asy
 test("/filetree shows the inline view and reports the reply", async () => {
 	const r = await inlineRig();
 	const done = r.commands.get("filetree").handler("src", r.ctx());
-	await Bun.sleep(20);
+	const cmd = (await r.message("command")) as { id: number };
 	expect(r.views).toHaveLength(1);
-	const cmd = r.sent.find(m => m.t === "command") as { id: number };
 	r.pane({ t: "reply", id: cmd.id, text: "File tree on ~/src." });
 	await done;
 	expect(r.notes).toEqual(["File tree on ~/src."]);
@@ -642,8 +689,8 @@ test("an inline pane's width message leaves the size setting alone", async () =>
 	const r = await inlineRig();
 	await toggle(r);
 	r.pane({ t: "width", columns: 140, of: 140 });
-	await Bun.sleep(20);
-	expect((await loadSettings(r.settingsFile)).size).toBe(0.25);
+	expect(r.shared.settings?.size).toBe(0.25);
+	expect(r.timers.filter(t => t.ms === r.deps.saveDelay)).toEqual([]);
 });
 
 test("the inline view opens under 110 columns, refuses under 40, and needs bun", async () => {
@@ -777,7 +824,7 @@ test("a new shortcut is checked with getShortcutConflict and applies at the next
 	await r.commands.get("sidebar").handler("toggleKey alt+b", r.ctx());
 	expect(r.notes.at(-1)).toBe('filetree toggleKey = "alt+b"; it applies at the next omp start.');
 	await r.commands.get("sidebar").handler("toggleKey b", r.ctx());
-	expect(r.notes.at(-1)).toContain("needs a modifier");
+	expect(r.notes.at(-1)).toContain("needs ctrl, alt or super");
 	expect(r.closed).toBe(0);
 	expect([...r.shortcuts.keys()]).toEqual(["ctrl+b"]);
 
@@ -800,4 +847,102 @@ test("viewHeight and maxWidth size the inline view", async () => {
 	await toggle(r);
 	expect(r.sent.find(m => m.t === "size")).toEqual({ t: "size", columns: 90, rows: 15 });
 	expect(r.views[0]?.rows.render(140)).toHaveLength(16);
+});
+
+// ---------------------------------------------------------------------------------------------- hardening
+
+test("when omp drops the inline view without settling it (another dialog took its place), Ctrl+B shows it again", async () => {
+	const r = await inlineRig();
+	await toggle(r);
+	r.views[0]!.unmount();
+	expect(shownMessages(r)).toEqual([true, false]);
+	expect(r.shared.view).toBeNull();
+	await toggle(r);
+	expect(r.views).toHaveLength(2);
+	expect(r.views[1]?.closed).toBe(false);
+	expect(shownMessages(r)).toEqual([true, false, true]);
+});
+
+test("a dropped inline pane that does not exit is killed after the grace period; one that exits is left alone", async () => {
+	const r = await inlineRig();
+	await toggle(r);
+	r.pane({ t: "closed" });
+	await r.shared.stopping;
+	expect(r.children[0]?.killed).toBe(1);
+	await toggle(r);
+	r.children[1]?.exit();
+	await r.emit("session_shutdown", {});
+	expect(r.children[1]?.killed).toBe(0);
+});
+
+test("a subagent loading the extension later does not change the main session's shortcuts", async () => {
+	const main = await rig({ env: {}, platform: "darwin" }, "default");
+	await fs.writeFile(main.settingsFile, JSON.stringify({ toggleKey: "f5" }));
+	const sub = await rig(
+		{ env: {}, platform: "darwin", settingsFile: main.settingsFile },
+		"default",
+		{},
+		{},
+		main.shared,
+	);
+	expect([...sub.shortcuts.keys()]).toEqual(["ctrl+b"]);
+	await toggle(main);
+	expect(main.views[0]?.rows.render(140).at(-1)).toBe(` ${INLINE_HINT}`);
+	main.views[0]!.rows.handleInput("\x1b[15~");
+	expect(main.views[0]?.closed).toBe(false);
+	main.views[0]!.rows.handleInput("\x02");
+	expect(main.views[0]?.closed).toBe(true);
+});
+
+test("settings only omp reads do not restart the pane; the menu restarts it once, when it closes", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	for (const args of ["start off", "viewHeight 0.5", "toggleKey alt+t", "focusKey alt+f"])
+		await r.commands.get("sidebar").handler(args, r.ctx());
+	expect(r.closed).toBe(0);
+	r.selectAnswers.push('glyphs: "auto"', "plain", 'follow: "on"', "off", 'start: "off"', "on");
+	await r.commands.get("sidebar").handler("", r.ctx());
+	expect(r.closed).toBe(1);
+	expect(r.sent.filter(m => m.t === "hello")).toHaveLength(2);
+	r.selectAnswers.push("viewHeight: 0.5", "0.7");
+	await r.commands.get("sidebar").handler("", r.ctx());
+	expect(r.closed).toBe(1);
+});
+
+test("maxWidth never makes the inline frame narrower than the inline floor; out-of-range widths are refused", async () => {
+	const r = await rig({ env: {}, platform: "darwin" }, "default", { maxWidth: "12" });
+	await toggle(r);
+	expect(r.sent.find(m => m.t === "size")).toMatchObject({ columns: 40 });
+	await r.commands.get("sidebar").handler("maxWidth 5", r.ctx());
+	expect(r.notes.at(-1)).toBe("maxWidth must be off or a whole number of columns from 10 to 999.");
+	await r.commands.get("sidebar").handler("minWidth 1000", r.ctx());
+	expect(r.notes.at(-1)).toBe("minWidth must be a whole number of columns from 10 to 999.");
+	expect(await loadSettings(r.settingsFile)).toMatchObject({ maxWidth: "12", minWidth: "30" });
+});
+
+test("the real inline spawn runs in its own process group, and a pane that ignores its socket is killed", async () => {
+	if (process.platform === "win32") return;
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ft-hung-"));
+	dirs.push(dir);
+	// A pane that never connects and ignores SIGTERM and SIGHUP: only a kill ends it.
+	const hung = path.join(dir, "hung.ts");
+	await fs.writeFile(
+		hung,
+		'process.on("SIGTERM", () => {});\nprocess.on("SIGHUP", () => {});\nsetInterval(() => {}, 1000);\n',
+	);
+	const r = await inlineRig({ mainTs: hung, spawnInline: defaultDeps().spawnInline, killGrace: 300 });
+	const ctx = r.ctx();
+	ctx.cwd = dir;
+	await r.shortcuts.get("ctrl+b")!.handler(ctx);
+	const pid = r.shared.child?.pid ?? 0;
+	expect(pid).toBeGreaterThan(0);
+	const pgid = (p: number) =>
+		new TextDecoder().decode(Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(p)]).stdout).trim();
+	expect(pgid(pid)).toBe(String(pid));
+	expect(pgid(pid)).not.toBe(pgid(process.pid));
+	const exited = r.shared.child?.exited;
+	r.pane({ t: "closed" });
+	await r.shared.stopping;
+	await exited;
+	expect(() => process.kill(pid, 0)).toThrow();
 });
