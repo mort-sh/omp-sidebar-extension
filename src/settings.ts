@@ -1,6 +1,6 @@
 /**
- * Persisted settings: the upstream options this port carries (same allowed values, with our own `start` and `column`
- * defaults), plus `size`, `autosize`, the width limits, the `launch` command template, the shortcuts and the inline
+ * Persisted settings: the upstream options this port carries (same allowed values, with our own `start`, `column` and
+ * `collapse` defaults), plus `size`, `autosize`, the width limits, the `launch` command template, the shortcuts and the inline
  * view's height. Stored as tab-indented JSON in omp's agent dir;
  * a missing, unreadable or malformed file falls back to defaults field by field.
  */
@@ -51,7 +51,8 @@ export const DEFAULT_SETTINGS: Settings = {
 	long: DEFAULT_OPTIONS.long,
 	hints: DEFAULT_OPTIONS.hints,
 	headers: DEFAULT_OPTIONS.headers,
-	collapse: DEFAULT_OPTIONS.collapse,
+	// On here (upstream: off): folders the agent opened close once it is done with them, unless you went into them.
+	collapse: "on",
 	split: DEFAULT_OPTIONS.split,
 	open: DEFAULT_OPTIONS.open,
 	edit: DEFAULT_OPTIONS.edit,

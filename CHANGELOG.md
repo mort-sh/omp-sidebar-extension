@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Auto-collapse is now on by default: a folder that opened only to show the agent's work closes again 10 seconds after the agent last touched it, unless you moved into it or toggled it yourself. The settings file saves every key, so an install that already has one keeps its `collapse` value: `/sidebar collapse on` turns it on there.
+
 ## 0.5.0 - 2026-12-14
 
 - In Herdr and Orca the sidebar opens as a split pane beside omp, and its pane closes with it; Orca needs a POSIX login shell, and the tree shows inside omp where a pane cannot be opened or omp is narrower than 110 columns. cmux gets the same, untested (built from omp's launcher and cmux's documentation, never run).

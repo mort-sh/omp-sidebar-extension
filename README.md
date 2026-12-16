@@ -131,7 +131,7 @@ From top to bottom (symbols as in the `glyphs plain` picture):
 
 Files the agent reads shimmer purple, files it writes shimmer orange, and files it commits or stages with `git add`
 turn green (when `activity` includes writes). Folders open to them and the tree scrolls to the newest one unless
-`follow` is `off`. `activity` picks which of these show. With auto-collapse on (`collapse`, `a` or `◷`), a folder that
+`follow` is `off`. `activity` picks which of these show. With auto-collapse on (the default; `collapse`, `a` or `◷`), a folder that
 opened only to show the agent's work closes again 10 seconds after the agent last touched something in it, unless you
 moved into it or toggled it yourself.
 
@@ -312,7 +312,7 @@ pane in a terminal narrower than 110 columns (inside omp: 40 columns) it asks yo
 | `long` | a whole number of lines, `off` | `500` | In the `loc` column, a file with more non-blank lines than this shows its count in red; `off` and `0` turn that off. |
 | `hints` | `on`, `off` | `on` | Show the git-init hint outside a repo. |
 | `headers` | `on`, `off` | `on` | Show the `Name` / `Git` / `Modified` column header row. |
-| `collapse` | `on`, `off` | `off` | Close folders that opened for the agent 10 seconds after it last touched them (also `a` and `◷`). |
+| `collapse` | `on`, `off` | `on` | Close folders that opened for the agent 10 seconds after it last touched them, unless you moved into one or toggled it yourself (also `a` and `◷`). |
 | `open` | `""`, `editor`, `preview`, or a command with `{path}` / `{dir}` | `""` | What double-click and Enter do to a file (`""` is the default app). `editor` runs `$VISUAL`, `$EDITOR` or `vi` in a tmux window, and works only inside tmux on Linux and macOS. |
 | `edit` | `""` or a command with `{path}` / `{line}` | `""` | What the preview's edit action does. `""` means the `editor` of `open`, so the action shows only inside tmux. |
 | `split` | `bottom`, `top` | `bottom` | Where the split preview that `p` shows sits: above the footer or under the header. |

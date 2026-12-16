@@ -64,7 +64,7 @@ test("a settings file from before the newer keys keeps its values and gets the n
 	await fs.writeFile(file, JSON.stringify(old));
 	const loaded = await loadSettings(file);
 	expect(loaded).toEqual({ ...DEFAULT_SETTINGS, start: "on", column: "date", size: 0.3 });
-	expect(DEFAULT_SETTINGS).toMatchObject({ column: "age", headers: "on", collapse: "off" });
+	expect(DEFAULT_SETTINGS).toMatchObject({ column: "age", headers: "on", collapse: "on" });
 });
 
 test("size is clamped to 0.1-0.6", () => {
