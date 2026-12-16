@@ -241,9 +241,21 @@ export async function loadSettings(file = defaultSettingsPath()): Promise<Settin
 	);
 }
 
+/**
+ * Write a temp file and rename it over the settings file, so a crash or a full disk mid-write never leaves a truncated
+ * file (which would load as all defaults). A symlinked settings file is written through to its target.
+ */
 export async function saveSettings(settings: Settings, file = defaultSettingsPath()): Promise<void> {
-	await fs.mkdir(path.dirname(file), { recursive: true });
-	await fs.writeFile(file, `${JSON.stringify(normalizeSettings({ ...settings }), null, "\t")}\n`, "utf8");
+	const target = await fs.realpath(file).catch(() => file);
+	await fs.mkdir(path.dirname(target), { recursive: true });
+	const tmp = `${target}.${process.pid}.tmp`;
+	try {
+		await fs.writeFile(tmp, `${JSON.stringify(normalizeSettings({ ...settings }), null, "\t")}\n`, "utf8");
+		await fs.rename(tmp, target);
+	} catch (err) {
+		await fs.unlink(tmp).catch(() => {});
+		throw err;
+	}
 }
 
 export type SettingResult = { ok: true; settings: Settings } | { ok: false; error: string };

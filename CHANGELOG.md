@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Saving settings now writes a temporary file and renames it into place, so an interrupted save can no longer leave a cut-off `sidebar-extension.json` that loads as all defaults. A symlinked settings file is written through to its target.
+
 ## 0.5.0 - 2026-12-14
 
 - In Herdr and Orca the sidebar opens as a split pane beside omp, and its pane closes with it; Orca needs a POSIX login shell, and the tree shows inside omp where a pane cannot be opened or omp is narrower than 110 columns. cmux gets the same, untested (built from omp's launcher and cmux's documentation, never run).
