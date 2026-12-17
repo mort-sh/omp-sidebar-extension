@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The mort-sh catalog is now called mort-mart: install with `omp plugin install omp-sidebar-extension@mort-mart` after `omp plugin marketplace add mort-sh/mort-mart`.
 - Auto-collapse is now on by default: a folder that opened only to show the agent's work closes again 10 seconds after the agent last touched it, unless you moved into it or toggled it yourself. The settings file saves every key, so an install that already has one keeps its `collapse` value: `/sidebar collapse on` turns it on there.
 - Saving settings now writes a temporary file and renames it into place, so an interrupted save can no longer leave a cut-off `sidebar-extension.json` that loads as all defaults. A symlinked settings file is written through to its target.
 

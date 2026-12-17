@@ -120,11 +120,11 @@ CHANGELOG.md          `## Unreleased`, then one section per release; the release
 
 ## Release
 
-[mort-market](https://github.com/mort-sh/mort-market) is the omp catalog users install this extension from
-(`omp plugin install omp-sidebar-extension@mort-market`); it pins each release's commit. Releasing follows
+[mort-mart](https://github.com/mort-sh/mort-mart) is the omp catalog users install this extension from
+(`omp plugin install omp-sidebar-extension@mort-mart`); it pins each release's commit. Releasing follows
 `CONTRIBUTING.md`: `bun scripts/release.ts prepare <patch|minor|major|x.y.z>` opens the release pull request (changelog,
-version, gate); merging it makes CI tag `vX.Y.Z`, publish the GitHub release and start mort-market's sync, which pins the
-release in the catalog (it also runs hourly). Never tag, bump the version or move mort-market's pin by hand.
+version, gate); merging it makes CI tag `vX.Y.Z`, publish the GitHub release and start mort-mart's sync, which pins the
+release in the catalog (it also runs hourly). Never tag, bump the version or move mort-mart's pin by hand.
 
 ## Worktrees (worktrunk)
 
