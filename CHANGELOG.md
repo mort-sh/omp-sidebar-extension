@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-18
+
 - The `start` setting is gone: the sidebar always starts hidden and opens only when you open it (`Ctrl+B`, your `toggleKey`, or `/filetree`). A `start` saved by an older version, which could still open it at every session start, is removed from `sidebar-extension.json` the next time omp starts.
 
 ## 0.6.0 - 2026-12-17
