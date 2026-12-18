@@ -63,7 +63,11 @@ test("a settings file from before the newer keys keeps its values and gets the n
 	};
 	await fs.writeFile(file, JSON.stringify(old));
 	const loaded = await loadSettings(file);
-	expect(loaded).toEqual({ ...DEFAULT_SETTINGS, start: "on", column: "date", size: 0.3 });
+	expect(loaded).toEqual({ ...DEFAULT_SETTINGS, column: "date", size: 0.3 });
+	// The removed `start` setting is dropped from the file; everything else saved stays.
+	const rewritten = JSON.parse(await fs.readFile(file, "utf8"));
+	expect(rewritten).not.toHaveProperty("start");
+	expect(rewritten).toMatchObject({ column: "date", size: 0.3 });
 	expect(DEFAULT_SETTINGS).toMatchObject({ column: "age", headers: "on", collapse: "on" });
 });
 
@@ -113,7 +117,7 @@ test("an old settings file without the new keys loads unchanged, the new keys at
 	try {
 		await fs.writeFile(file, JSON.stringify({ start: "on", size: 0.3, column: "date", launch: "x {command}" }));
 		const loaded = await loadSettings(file);
-		expect(loaded).toEqual({ ...DEFAULT_SETTINGS, start: "on", size: 0.3, column: "date", launch: "x {command}" });
+		expect(loaded).toEqual({ ...DEFAULT_SETTINGS, size: 0.3, column: "date", launch: "x {command}" });
 		expect(loaded).toMatchObject({
 			toggleKey: "ctrl+b",
 			focusKey: "off",

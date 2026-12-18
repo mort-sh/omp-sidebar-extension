@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `start` setting is gone: the sidebar always starts hidden and opens only when you open it (`Ctrl+B`, your `toggleKey`, or `/filetree`). A `start` saved by an older version, which could still open it at every session start, is removed from `sidebar-extension.json` the next time omp starts.
+
 ## 0.6.0 - 2026-12-17
 
 - The mort-sh catalog is now called mort-mart: install with `omp plugin install omp-sidebar-extension@mort-mart` after `omp plugin marketplace add mort-sh/mort-mart`.

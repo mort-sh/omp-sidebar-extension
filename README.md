@@ -58,10 +58,9 @@ omp --extension path/to/omp-sidebar-extension/src/extension.ts
 ```
 
 > [!NOTE]
-> The sidebar starts hidden by default. The tip below the composer shows `Ctrl+B` (or your `toggleKey`) to open or close it. If tmux uses
+> The sidebar starts hidden and opens only when you open it. The tip below the composer shows `Ctrl+B` (or your `toggleKey`) to open or close it. If tmux uses
 > `Ctrl+B` as its prefix, press `Ctrl+B` twice to forward it to omp; the same goes for Herdr, whose default prefix is
-> `Ctrl+B`. `/filetree` also opens the pane, and
-> `/sidebar start on` opens it at startup. Existing `start` settings are kept.
+> `Ctrl+B`. `/filetree` also opens the pane.
 
 > [!NOTE]
 > On Windows, Windows Terminal's `wt.exe` is located by its full path, because `wt` on `PATH` may be worktrunk's.
@@ -93,8 +92,7 @@ What differs from a split pane:
   terminal of its own to send the terminal's clipboard sequence to, so without one of those copying says it failed.
 - **omp can take the composer's place for a moment** (a tool approval, a question): the tree then hides, and `Ctrl+B`
   shows it again.
-- **`start on`** starts the tree hidden when a session starts, so it follows the agent from the beginning without
-  taking the prompt. The pane is never resized, so `size` and `autosize` do not apply.
+- **The tree is never resized**, so `size` and `autosize` do not apply.
 
 ## The pane
 
@@ -281,7 +279,7 @@ carries over to the next session and to other sessions.
 | `/filetree [path]` | Opens the pane with focus, or focuses it, shows the tree for `path` and replies `File tree on <path>.`. Without `path` it shows the session's working directory and follows it (`File tree on <path> (follows the cwd).`). |
 | `/sidebar` | A settings menu: every key with its value; pick one, answer with omp's own list or text input, and the menu comes back until you dismiss it. A running pane restarts once, when the menu closes, if a setting it reads changed. |
 | `/sidebar <key>` | Asks for the value of `key`. |
-| `/sidebar <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so a setting it reads applies (not for `start`, `viewHeight` and the shortcuts); a shortcut (`toggleKey`, `focusKey`) applies at the next omp start, and the reply says so. |
+| `/sidebar <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so a setting it reads applies (not for `viewHeight` and the shortcuts); a shortcut (`toggleKey`, `focusKey`) applies at the next omp start, and the reply says so. |
 | `/sidebar toggle` | Does what the toggle key does. |
 | `/filetree-config ...` | The old name of `/sidebar`, kept: it takes the same arguments and does the same. |
 
@@ -304,7 +302,6 @@ pane in a terminal narrower than 110 columns (inside omp: 40 columns) it asks yo
 | `activity` | `reads and writes`, `writes`, `reads`, `none` | `reads and writes` | Which agent activity shimmers. |
 | `glyphs` | `auto`, `nerd`, `plain` | `auto` | Icon set; `auto` follows omp's symbol preset. |
 | `follow` | `on`, `off` | `on` | The tree scrolls to what the agent touches. |
-| `start` | `on`, `off` | `off` | Open the pane when a session starts (only in a wide enough terminal); without a split pane, start the tree hidden. |
 | `column` | `date`, `age`, `size`, `loc`, `files` | `age` | The right-hand column: the date and time a file changed (`2026-12-05 14:30`), how long ago (`4d`, `Dec 2`, `2025`), its size, its non-blank lines, or a folder's file count. A folder shows its newest file, total size, total lines or files below it. `Σ` and `e` change it, and save what they stop on here. |
 | `dates` | `year-month-day`, `day-month`, `month-day` | `year-month-day` | How the date column writes a day: `2026-11-04 15:40`, `04-11 15:40` or `11-04 15:40`. |
 | `clock` | `24h`, `12h` | `24h` | How the date column writes the time: `15:40` or `3:40 PM`. |
@@ -379,7 +376,7 @@ sidebar closes that pane and shows the tree inside omp for the rest of the sessi
 | Shell | any: omp types `/bin/sh <script>` | a POSIX login shell | a POSIX login shell |
 | Width | Herdr splits in half; the sidebar then resizes its pane to `size` of the tab (at most `maxWidth`) | cmux's split | Orca's split: Orca's CLI cannot resize a pane |
 | `autosize` | does nothing | does nothing | does nothing |
-| Focus | as in tmux | as in tmux (assumed: cmux's `--focus false` was never run) | Orca's split has no focus option, so `Ctrl+B` and `start on` may move the focus into the tree (unverified in the Orca app) |
+| Focus | as in tmux | as in tmux (assumed: cmux's `--focus false` was never run) | Orca's split has no focus option, so `Ctrl+B` may move the focus into the tree (unverified in the Orca app) |
 | Closing | always | not after the pane was moved to another workspace, and not when it is the workspace's last surface: cmux refuses both, and the empty pane stays | always |
 
 cmux and Orca type `cd '<dir>' && '<program>' ...` into the login shell they start, which they take from `$SHELL`. With

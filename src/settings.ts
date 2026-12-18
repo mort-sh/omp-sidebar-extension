@@ -1,6 +1,6 @@
 /**
- * Persisted settings: the upstream options this port carries (same allowed values, with our own `start`, `column` and
- * `collapse` defaults), plus `size`, `autosize`, the width limits, the `launch` command template, the shortcuts and the inline
+ * Persisted settings: the upstream options this port carries (same allowed values, with our own `column` and `collapse`
+ * defaults), plus `size`, `autosize`, the width limits, the `launch` command template, the shortcuts and the inline
  * view's height. Stored as tab-indented JSON in omp's agent dir;
  * a missing, unreadable or malformed file falls back to defaults field by field.
  */
@@ -20,7 +20,7 @@ export const DEFAULT_VIEW_HEIGHT = 0.6;
 export const WIDTH_MIN = 10;
 export const WIDTH_MAX = 999;
 
-export interface Settings extends Omit<Options, "nerdHint"> {
+export interface Settings extends Omit<Options, "nerdHint" | "start"> {
 	/** Fraction of the window the pane takes, clamped to `SIZE_MIN`–`SIZE_MAX`; the upper limit while auto-sizing. */
 	size: number;
 	/** `on`: in tmux and Zellij 0.44.0+ the pane fits itself to the tree (at most `size`) until resized by hand. */
@@ -43,7 +43,6 @@ export const DEFAULT_SETTINGS: Settings = {
 	activity: DEFAULT_OPTIONS.activity,
 	glyphs: DEFAULT_OPTIONS.glyphs,
 	follow: DEFAULT_OPTIONS.follow,
-	start: "off",
 	column: DEFAULT_OPTIONS.column,
 	dates: DEFAULT_OPTIONS.dates,
 	clock: DEFAULT_OPTIONS.clock,
@@ -73,7 +72,6 @@ export const ENUM_VALUES = {
 	activity: ["reads and writes", "writes", "reads", "none"],
 	glyphs: ["auto", "nerd", "plain"],
 	follow: ["on", "off"],
-	start: ["on", "off"],
 	column: COLUMNS,
 	dates: ["year-month-day", "day-month", "month-day"],
 	clock: ["24h", "12h"],
@@ -104,15 +102,14 @@ export const SHORTCUT_KEYS: readonly SettingKey[] = ["toggleKey", "focusKey"];
 
 /**
  * Keys only the omp side reads: changing one does not restart a running pane (which would lose its tree state).
- * `start` decides whether omp opens the pane; `viewHeight` is the inline view's, read on every repaint.
+ * `viewHeight` is the inline view's, read on every repaint.
  */
-export const GLUE_KEYS: readonly SettingKey[] = ["start", "viewHeight", ...SHORTCUT_KEYS];
+export const GLUE_KEYS: readonly SettingKey[] = ["viewHeight", ...SHORTCUT_KEYS];
 
 export const SETTING_KEYS: SettingKey[] = [
 	"activity",
 	"glyphs",
 	"follow",
-	"start",
 	"column",
 	"dates",
 	"clock",
@@ -139,7 +136,6 @@ export const SETTING_HELP: Record<SettingKey, string> = {
 	activity: "which Claude activity shimmers: reads and writes | writes | reads | none",
 	glyphs: "icon set: auto | nerd | plain",
 	follow: "the tree scrolls to what Claude touches: on | off",
-	start: "open the pane when a session starts: on | off",
 	column:
 		"right column (the Σ button cycles it, `e` flips age and date): date | age | size | loc (non-blank lines) | files (files in a folder)",
 	dates: "how the date column writes a day: year-month-day (2026-11-04 15:40) | day-month (04-11 15:40) | month-day (11-04 15:40)",
@@ -207,7 +203,6 @@ export function normalizeSettings(data: Record<string, unknown>): Settings {
 		activity: isEnum("activity", data.activity) ? data.activity : d.activity,
 		glyphs: isEnum("glyphs", data.glyphs) ? data.glyphs : d.glyphs,
 		follow: isEnum("follow", data.follow) ? data.follow : d.follow,
-		start: isEnum("start", data.start) ? data.start : d.start,
 		column: isEnum("column", data.column) ? data.column : d.column,
 		dates: isEnum("dates", data.dates) ? data.dates : d.dates,
 		clock: isEnum("clock", data.clock) ? data.clock : d.clock,
@@ -237,9 +232,11 @@ export async function loadSettings(file = defaultSettingsPath()): Promise<Settin
 	} catch {
 		return { ...DEFAULT_SETTINGS };
 	}
-	return normalizeSettings(
-		raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {},
-	);
+	const data = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+	const settings = normalizeSettings(data);
+	// `start` (open the pane when a session starts) was removed in 0.7.0: drop a saved one from the file.
+	if ("start" in data) await saveSettings(settings, file).catch(() => {});
+	return settings;
 }
 
 /**
@@ -315,7 +312,7 @@ export function toOptions(settings: Settings, nerdHint: boolean): Options {
 		activity: settings.activity,
 		glyphs: settings.glyphs,
 		follow: settings.follow,
-		// `start` controls whether omp launches the pane; once launched, the pane always starts its tree.
+		// The sidebar opens only when you open it (no setting), and once launched the pane always starts its tree.
 		start: "on",
 		column: settings.column,
 		dates: settings.dates,
