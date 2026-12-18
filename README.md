@@ -24,7 +24,7 @@ a terminal of its own and omp shows its frames in a view under the transcript (s
 | **The pane** | A file tree with git status, line counts, a date, age, size, lines-of-code or file-count column, sorting by any column and a split file preview. Folders open to the files the agent touches, and those files shimmer. |
 | **`Ctrl+B`** | Opens or closes the sidebar from omp without moving focus; without a split pane, shows or hides the tree inside omp. |
 | **`/filetree [path]`** | Opens the pane with focus, or focuses it, and shows the tree for `path` (default: the session's working directory, which the tree then follows). |
-| **`/sidebar`** | A settings menu (keys, widths, shortcuts, ...); `/sidebar <key> [value]` sets one, `/sidebar toggle` toggles the sidebar. |
+| **`/sidebar`** | A settings panel (keys, widths, shortcuts, ...) where you change each setting in place; `/sidebar <key> [value]` sets one, `/sidebar toggle` toggles the sidebar. |
 | **Selected file** | The file you select in the tree is added to your next prompt as context. |
 
 <p align="center">
@@ -277,7 +277,7 @@ carries over to the next session and to other sessions.
 | Command | Effect |
 |---|---|
 | `/filetree [path]` | Opens the pane with focus, or focuses it, shows the tree for `path` and replies `File tree on <path>.`. Without `path` it shows the session's working directory and follows it (`File tree on <path> (follows the cwd).`). |
-| `/sidebar` | A settings menu: every key with its value; pick one, answer with omp's own list or text input, and the menu comes back until you dismiss it. A running pane restarts once, when the menu closes, if a setting it reads changed. |
+| `/sidebar` | The settings panel: every key with its value. ↑↓ pick a setting, Enter changes it in place (flips an `on`/`off` setting, steps a choice, or edits a number, a command or a shortcut), ←→ step a choice, `r` resets it to its default and Esc closes. Every change is saved at once, and a refused value stays open with the reason. A running pane restarts once, when the panel closes, if a setting it reads changed. Where omp cannot show the panel (no TUI), a menu instead: pick a key, answer with omp's own list or text input, and the menu comes back until you dismiss it; the pane restarts the same way when it closes. |
 | `/sidebar <key>` | Asks for the value of `key`. |
 | `/sidebar <key> <value>` | Sets the value directly and replies with the saved value (`filetree column = "size"`). A running pane restarts so a setting it reads applies (not for `viewHeight` and the shortcuts); a shortcut (`toggleKey`, `focusKey`) applies at the next omp start, and the reply says so. |
 | `/sidebar toggle` | Does what the toggle key does. |
@@ -296,6 +296,9 @@ pane in a terminal narrower than 110 columns (inside omp: 40 columns) it asks yo
 </p>
 
 ## Settings
+
+`/sidebar` opens the settings panel, where every change is saved at once; `/sidebar <key> <value>` sets one from the
+prompt.
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
