@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-18
+
 - `/sidebar` (and `/filetree-config`) without arguments opens a settings panel instead of the menu: pick a setting with the arrow keys, change it in place with Enter, step a choice with ←→ and reset it with `r`. Every change is saved at once, and a running pane restarts once, when the panel closes, if a setting it reads changed. `/sidebar <key> <value>` still sets one from the prompt.
 
 ## 0.7.0 - 2026-12-18
