@@ -213,7 +213,6 @@ export interface Shared {
 	inflight: Map<string, ToolCall[]>;
 	replies: Map<number, (text: string) => void>;
 	nextReply: number;
-	bunWarned: boolean;
 	unsubTheme: (() => void) | null;
 	/** Latest main-session context; refreshed on every main dispatch. */
 	ctx: ExtensionContext | null;
@@ -262,7 +261,6 @@ export const newShared = (): Shared => ({
 	inflight: new Map(),
 	replies: new Map(),
 	nextReply: 1,
-	bunWarned: false,
 	unsubTheme: null,
 	ctx: null,
 	saveTimer: null,
@@ -681,8 +679,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	};
 
 	/**
-	 * Start the pane. `show`: the caller shows the inline view once it opened (a user's open, not `start on`), so a
-	 * fallback to it shows it too. `inline`: this open shows the tree inside omp whatever the host.
+	 * Start the pane. `show`: the caller shows the inline view once it opened (a user's open, not a restart of a hidden
+	 * view), so a fallback to it shows it too. `inline`: this open shows the tree inside omp whatever the host.
 	 */
 	const startPane = async (
 		ctx: ExtensionContext,
@@ -765,7 +763,7 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 				const retry = "filetree: the pane did not start. Run /filetree to try again.";
 				if (!pane) return notify(retry, "warning");
 				// A Herdr, cmux or Orca pane that never connected: close it (it is the one just created), and show the
-				// tree inside omp from now on, opened the way an inline open is (hidden for `start on`).
+				// tree inside omp from now on, opened the way an inline open is (shown when it was shown).
 				const close = pane.id ? closePaneArgv(pane.host, pane.id, deps.env) : null;
 				if (close) void deps.spawn(close, path.resolve(ctx.cwd));
 				if (inlineRefusal(ctx)) return notify(retry, "warning");
@@ -1024,7 +1022,8 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		pi.on("session_start", async (_event, ctx) => {
 			if (!active(ctx) || !isMain(ctx)) return;
 			shared.ctx = ctx;
-			const settings = await settingsOf();
+			// The sidebar never opens by itself: loading the settings here only drops a removed `start` key from the file.
+			await settingsOf();
 			showToggleTip(ctx);
 			shared.unsubTheme?.();
 			shared.unsubTheme = deps.onThemeChange(
@@ -1033,12 +1032,6 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 					if (c && shared.bridge) send({ t: "light", light: !c.ui.theme.dark });
 				}),
 			);
-			if (settings.start !== "on" || refusal(ctx, settings) || shared.bridge) return;
-			const err = await openPane(ctx, false, false);
-			if (err && !(err === NO_BUN_TEXT && shared.bunWarned)) {
-				shared.bunWarned ||= err === NO_BUN_TEXT;
-				notify(err, "warning");
-			}
 		});
 
 		pi.on("tool_call", (event, ctx) => {

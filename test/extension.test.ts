@@ -83,9 +83,13 @@ afterEach(async () => {
 	for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true });
 });
 
+/**
+ * A test extension. `open` ("on", the default): the user opens the sidebar with `Ctrl+B` (or the saved `toggleKey`) right
+ * after each main `session_start`, which is how most tests start a pane.
+ */
 async function rig(
 	over: Partial<Deps> = {},
-	start: "on" | "default" = "on",
+	open: "on" | "default" = "on",
 	saved: Record<string, unknown> = {},
 	conflicts: Record<string, unknown> | null = {},
 	shared: Shared = newShared(),
@@ -128,8 +132,7 @@ async function rig(
 		waiters.push({ t, resolve });
 		return promise;
 	};
-	if (start === "on" || Object.keys(saved).length)
-		await fs.writeFile(r.settingsFile, JSON.stringify({ ...(start === "on" ? { start } : {}), ...saved }));
+	if (Object.keys(saved).length) await fs.writeFile(r.settingsFile, JSON.stringify(saved));
 	const deps: Deps = {
 		env: { WT_SESSION: "x", LOCALAPPDATA: "C:\\L" },
 		platform: "win32",
@@ -245,7 +248,12 @@ async function rig(
 			},
 		},
 	});
-	r.emit = async (name, event, ctx = r.ctx()) => r.handlers.get(name)?.(event, ctx);
+	r.emit = async (name, event, ctx = r.ctx()) => {
+		await r.handlers.get(name)?.(event, ctx);
+		if (open !== "on" || name !== "session_start" || ctx.agent?.kind === "sub") return;
+		const key = (await loadSettings(r.settingsFile)).toggleKey;
+		await r.shortcuts.get(key)?.handler(ctx);
+	};
 	r.pane = m => r.events.at(-1)?.onMessage(m);
 	return r;
 }
@@ -286,26 +294,27 @@ test("a second Ctrl+B while opening closes the new pane", async () => {
 	expect(r.closed).toBe(1);
 });
 
-test("session_start launches the pane without focus when start is on", async () => {
-	const r = await rig();
+test("Ctrl+B launches the pane without focus", async () => {
+	const r = await rig({}, "default");
 	await r.emit("session_start", {});
+	expect(r.spawned).toHaveLength(0);
+	await toggle(r);
 	expect(r.spawned).toHaveLength(1);
 	expect(r.spawned[0]?.slice(-3)).toEqual([";", "move-focus", "left"]);
 	expect(r.sent[0]).toMatchObject({ t: "hello", cwd: "C:/w", sessionId: "sess", light: false, columns: 140 });
 	expect((r.sent[0] as any).options.nerdHint).toBe(true);
 });
 
-test("start off, narrow terminals and unsupported terminals stay silent", async () => {
-	for (const over of [{ columns: () => 100 }] as Partial<Deps>[]) {
-		const r = await rig(over);
+test("a session start never opens the sidebar and drops a saved start setting", async () => {
+	for (const over of [{}, { columns: () => 100 }] as Partial<Deps>[]) {
+		const r = await rig(over, "default", { start: "on", glyphs: "plain" });
 		await r.emit("session_start", {});
 		expect(r.spawned).toHaveLength(0);
+		expect(r.opened).toHaveLength(0);
 		expect(r.notes).toEqual([]);
+		expect(JSON.parse(await fs.readFile(r.settingsFile, "utf8"))).toMatchObject({ glyphs: "plain" });
+		expect(JSON.parse(await fs.readFile(r.settingsFile, "utf8"))).not.toHaveProperty("start");
 	}
-	const r = await rig();
-	await fs.writeFile(r.settingsFile, JSON.stringify({ start: "off" }));
-	await r.emit("session_start", {});
-	expect(r.spawned).toHaveLength(0);
 });
 
 test("tool events reach the pane in order, with subagents forwarded and denied calls failed", async () => {
@@ -516,12 +525,12 @@ test("subagent sessions do not open or close the pane", async () => {
 	expect(r.closed).toBe(0);
 });
 
-test("a missing bun is reported once and the pane stays closed", async () => {
-	const r = await rig({ bun: () => null });
+test("a missing bun is reported on each open and the pane stays closed", async () => {
+	const r = await rig({ bun: () => null }, "default");
 	await r.emit("session_start", {});
-	await r.emit("session_start", {});
-	expect(r.notes.filter(n => n.includes("bun"))).toHaveLength(1);
+	expect(r.notes).toEqual([]);
 	await r.commands.get("filetree").handler("", r.ctx());
+	await toggle(r);
 	expect(r.notes.filter(n => n.includes("bun"))).toHaveLength(2);
 	expect(r.spawned).toHaveLength(0);
 });
@@ -686,13 +695,13 @@ test("the inline view closes and gives focus back when the pane closes, disconne
 	expect(never.notes.at(-1)).toContain("did not start");
 });
 
-test("start on starts the inline pane hidden; shutdown closes an open view", async () => {
-	const r = await inlineRig({}, "on");
+test("Ctrl+B starts and shows the inline pane; shutdown closes an open view", async () => {
+	const r = await inlineRig();
 	await r.emit("session_start", {});
-	expect(r.spawned).toHaveLength(1);
-	expect(r.views).toEqual([]);
+	expect(r.spawned).toHaveLength(0);
 	await toggle(r);
 	expect(r.spawned).toHaveLength(1);
+	expect(r.views).toHaveLength(1);
 	await r.emit("session_shutdown", {});
 	expect(r.views[0]?.closed).toBe(true);
 	expect(r.closed).toBe(1);
@@ -920,10 +929,10 @@ test("a subagent loading the extension later does not change the main session's 
 test("settings only omp reads do not restart the pane; the menu restarts it once, when it closes", async () => {
 	const r = await rig();
 	await r.emit("session_start", {});
-	for (const args of ["start off", "viewHeight 0.5", "toggleKey alt+t", "focusKey alt+f"])
+	for (const args of ["viewHeight 0.5", "toggleKey alt+t", "focusKey alt+f"])
 		await r.commands.get("sidebar").handler(args, r.ctx());
 	expect(r.closed).toBe(0);
-	r.selectAnswers.push('glyphs: "auto"', "plain", 'follow: "on"', "off", 'start: "off"', "on");
+	r.selectAnswers.push('glyphs: "auto"', "plain", 'follow: "on"', "off");
 	await r.commands.get("sidebar").handler("", r.ctx());
 	expect(r.closed).toBe(1);
 	expect(r.sent.filter(m => m.t === "hello")).toHaveLength(2);
@@ -1202,12 +1211,6 @@ test.skipIf(process.platform === "win32")(
 			command.pane({ t: "reply", id: (cmd as any).id, text: "File tree on ~/src." });
 			await done;
 			expect(command.notes).toEqual(["File tree on ~/src."]);
-
-			const start = await rig(deps, "on");
-			await start.emit("session_start", {});
-			expect(start.opened).toEqual([]);
-			expect(start.spawned.at(-1)?.at(-1)).toBe("--inline");
-			expect(start.views).toEqual([]);
 		}
 	},
 );
@@ -1370,13 +1373,14 @@ const fireConnectTimeout = (r: Rig) =>
 test.skipIf(process.platform === "win32")(
 	"after a pane that never connected the tree stays inside omp until a /sidebar setting restarts it",
 	async () => {
-		// start on: the fallback starts hidden, as an inline start on does.
-		const start = await neverRig(HERDR_ENV, "on");
+		// Opened with Ctrl+B: the fallback shows the tree inside omp.
+		const start = await neverRig(HERDR_ENV);
 		await start.emit("session_start", {});
+		await toggle(start);
 		expect(start.opened).toHaveLength(1);
 		fireConnectTimeout(start);
 		await until("the inline pane", () => start.spawned.at(-1)?.at(-1) === "--inline");
-		expect(start.views).toEqual([]);
+		await until("the inline view", () => start.views.length === 1);
 		// Sticky: the next open does not try Herdr.
 		await toggle(start);
 		expect(start.views).toHaveLength(1);
