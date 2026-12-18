@@ -249,10 +249,11 @@ async function rig(
 		},
 	});
 	r.emit = async (name, event, ctx = r.ctx()) => {
-		await r.handlers.get(name)?.(event, ctx);
-		if (open !== "on" || name !== "session_start" || ctx.agent?.kind === "sub") return;
+		const result = await r.handlers.get(name)?.(event, ctx);
+		if (open !== "on" || name !== "session_start" || ctx.agent?.kind === "sub") return result;
 		const key = (await loadSettings(r.settingsFile)).toggleKey;
 		await r.shortcuts.get(key)?.handler(ctx);
+		return result;
 	};
 	r.pane = m => r.events.at(-1)?.onMessage(m);
 	return r;
