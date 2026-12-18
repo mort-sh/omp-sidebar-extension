@@ -3,6 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createTerminalLauncher } from "@oh-my-pi/pi-coding-agent/subprocess/terminal-launch";
+import { createTestTerminal, type TestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import type { Bridge, BridgeEvents } from "../src/bridge";
 import { NARROW_TEXT } from "../src/constants";
 import {
@@ -202,6 +204,8 @@ async function rig(
 	r.ctx = (kind = "main") => ({
 		// Subagent sessions are initialised without a mode, so omp reports "print" (runtime-init.ts:62-67).
 		mode: kind === "sub" ? "print" : "tui",
+		// No settings panel (it needs omp's TUI): `/sidebar` shows its menu. `panelCtx` turns the panel on.
+		hasUI: false,
 		cwd: "C:/w",
 		agent: { kind },
 		sessionManager: { getSessionId: () => "sess" },
@@ -772,7 +776,7 @@ test("/filetree-config restarts the inline pane and keeps the view as it was", a
 
 // ---------------------------------------------------------------------------------------------- /sidebar settings
 
-test("/sidebar without arguments is a menu that returns to the list until dismissed; /filetree-config is the same", async () => {
+test("without the settings panel /sidebar without arguments is a menu that returns to the list until dismissed; /filetree-config is the same", async () => {
 	for (const name of ["sidebar", "filetree-config"]) {
 		const r = await rig();
 		r.selectAnswers.push('glyphs: "auto"', "plain", 'follow: "on"', "off");
@@ -927,7 +931,7 @@ test("a subagent loading the extension later does not change the main session's 
 	expect(main.views[0]?.closed).toBe(true);
 });
 
-test("settings only omp reads do not restart the pane; the menu restarts it once, when it closes", async () => {
+test("settings only omp reads do not restart the pane; the menu (no settings panel) restarts it once, when it closes", async () => {
 	const r = await rig();
 	await r.emit("session_start", {});
 	for (const args of ["viewHeight 0.5", "toggleKey alt+t", "focusKey alt+f"])
@@ -940,6 +944,117 @@ test("settings only omp reads do not restart the pane; the menu restarts it once
 	r.selectAnswers.push("viewHeight: 0.5", "0.7");
 	await r.commands.get("sidebar").handler("", r.ctx());
 	expect(r.closed).toBe(1);
+});
+
+/**
+ * A context whose omp shows the settings panel: `custom` draws it on pi-tui's test terminal, and the menu must not
+ * open. `screen()` is what the panel shows now.
+ */
+function panelCtx(r: Rig) {
+	const panel = { term: null as TestTerminal | null, options: undefined as unknown, closed: false };
+	const ctx = r.ctx();
+	ctx.hasUI = true;
+	ctx.ui.select = async () => {
+		throw new Error("the menu opened");
+	};
+	ctx.ui.custom = (factory: any, options: unknown) => {
+		const { promise, resolve } = Promise.withResolvers<unknown>();
+		const size = { columns: 120, rows: 40 };
+		const node = factory({ size: () => size }, {}, undefined, (value: unknown) => {
+			panel.closed = true;
+			resolve(value);
+		});
+		panel.options = options;
+		panel.term = createTestTerminal(() => ({ dock: node }), { ...size, theme: currentTheme() });
+		panel.term.focus(node);
+		return promise;
+	};
+	const screen = () => {
+		panel.term!.render();
+		return panel.term!.screen().join("\n").replaceAll("\u00a0", " ");
+	};
+	/** Press `keys` in turn, then wait until the panel shows `text`. */
+	const press = async (keys: string[], text: string) => {
+		for (const key of keys) panel.term!.press(key);
+		await until(`the panel to show ${text}`, () => screen().includes(text));
+	};
+	return { ctx, panel, screen, press };
+}
+
+test("/sidebar without arguments opens the settings panel; its changes save like /sidebar <key> <value>, and the pane restarts once, when it closes", async () => {
+	for (const name of ["sidebar", "filetree-config"]) {
+		const r = await rig();
+		await r.emit("session_start", {});
+		const { ctx, panel, screen, press } = panelCtx(r);
+		const done = r.commands.get(name).handler("", ctx);
+		await until("the panel", () => panel.term);
+		expect(panel.options).toEqual({ overlay: true });
+		expect(screen()).toContain("Sidebar settings");
+		expect(screen()).toContain("reads and writes");
+		// `activity` is the first row: Enter steps the choice; `follow` (an on/off setting) flips; `r` resets it.
+		await press(["enter"], 'filetree activity = "writes"');
+		await press(["down", "down", "space"], 'filetree follow = "off"');
+		expect((await loadSettings(r.settingsFile)).follow).toBe("off");
+		panel.term!.type("r");
+		await press([], 'filetree follow = "on"');
+		// A number is typed in place; a value `/sidebar minWidth 5` refuses is refused here with the same words.
+		await press(["end", "enter", "backspace"], "viewHeight:");
+		panel.term!.type("7");
+		await press(["enter"], "filetree viewHeight = 0.7");
+		await press(["up", "up", "up", "up", "enter", "backspace", "backspace"], "minWidth:");
+		panel.term!.type("5");
+		await press(["enter"], "minWidth must be a whole number of columns from 10 to 999.");
+		panel.term!.press("escape");
+		expect(r.closed).toBe(0);
+		panel.term!.press("escape");
+		await done;
+		expect(panel.closed).toBe(true);
+		expect(await loadSettings(r.settingsFile)).toMatchObject({
+			activity: "writes",
+			follow: "on",
+			viewHeight: 0.7,
+			minWidth: "30",
+		});
+		// The panel says what it saved; it posts no notices of its own.
+		expect(r.notes.filter(note => note.startsWith("filetree ") || note.includes("must be"))).toEqual([]);
+		expect([name, r.closed]).toEqual([name, 1]);
+		expect(r.sent.filter(m => m.t === "hello")).toHaveLength(2);
+		panel.term!.dispose();
+	}
+});
+
+test("a settings panel that changes only settings omp reads leaves the pane running; a shortcut applies at the next start", async () => {
+	const r = await rig();
+	await r.emit("session_start", {});
+	const { ctx, panel, press } = panelCtx(r);
+	const done = r.commands.get("sidebar").handler("", ctx);
+	await until("the panel", () => panel.term);
+	await press(["end", "up", "up", "enter"], "toggleKey:");
+	for (let i = 0; i < "ctrl+b".length; i++) panel.term!.press("backspace");
+	panel.term!.type("alt+t");
+	await press(["enter"], 'filetree toggleKey = "alt+t"; it applies at the next omp start.');
+	await press([], "Takes effect after omp restarts.");
+	await press(["end", "enter", "backspace"], "viewHeight:");
+	panel.term!.type("5");
+	await press(["enter"], "filetree viewHeight = 0.5");
+	panel.term!.press("escape");
+	await done;
+	expect(await loadSettings(r.settingsFile)).toMatchObject({ toggleKey: "alt+t", viewHeight: 0.5 });
+	expect(r.closed).toBe(0);
+	panel.term!.dispose();
+});
+
+test("where omp cannot show the settings panel (custom rejects it), /sidebar shows the menu", async () => {
+	const r = await rig();
+	const ctx = r.ctx();
+	ctx.hasUI = true;
+	ctx.ui.custom = async () => {
+		throw new Error("no overlays here");
+	};
+	r.selectAnswers.push('glyphs: "auto"', "plain");
+	await r.commands.get("sidebar").handler("", ctx);
+	expect((await loadSettings(r.settingsFile)).glyphs).toBe("plain");
+	expect(r.selectAnswers).toEqual([]);
 });
 
 test("maxWidth never makes the inline frame narrower than the inline floor; out-of-range widths are refused", async () => {

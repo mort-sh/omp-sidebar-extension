@@ -11,6 +11,7 @@
  * events are forwarded whenever a bridge exists, whatever the mode. Every callback that can run outside a dispatched handler is wrapped so a throw never reaches omp.
  */
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
 	type ExtensionAPI,
@@ -63,6 +64,7 @@ import {
 import type { OmpMessage, PaneMessage } from "./protocol";
 import {
 	clampSize,
+	DEFAULT_SETTINGS,
 	DEFAULT_VIEW_HEIGHT,
 	defaultSettingsPath,
 	ENUM_VALUES,
@@ -70,6 +72,7 @@ import {
 	loadSettings,
 	SETTING_HELP,
 	SETTING_KEYS,
+	type SettingKey,
 	type Settings,
 	SHORTCUT_KEYS,
 	saveSettings,
@@ -77,6 +80,7 @@ import {
 	toOptions,
 	widthLimit,
 } from "./settings";
+import { openSettingsPanel, type PanelSetting, type SettingsModel } from "./settings-panel";
 import { type MapOptions, mapToolCall, mapToolResult } from "./tool-map";
 
 export const NO_VIEW_TEXT =
@@ -89,6 +93,12 @@ export const selectionSentence = (file: string): string =>
 	`The user has this file selected in the file tree; "this" or "it" in the prompt likely refers to it: ${file}`;
 
 type Level = "info" | "warning" | "error";
+
+/** `file` as people read it: under the home directory as `~/…`. */
+const shownPath = (file: string): string => {
+	const home = os.homedir();
+	return home && file.startsWith(`${home}${path.sep}`) ? `~${file.slice(home.length)}` : file;
+};
 
 /** Everything the glue needs from the outside world; tests inject fakes. */
 export interface Deps {
@@ -862,40 +872,114 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 	};
 
 	/**
-	 * Validate and save one setting; the reply says what was saved (and that a shortcut takes effect at the next start).
-	 * Resolves whether a running pane must restart to apply it (a setting the pane reads).
+	 * Validate and save one setting. On success, `text` says what was saved (and that a shortcut takes effect at the next
+	 * start) and `restart` whether a running pane must restart to apply it (a setting the pane reads).
 	 */
-	const applySetting = async (key: string, value: string): Promise<boolean> => {
+	const saveSetting = async (
+		key: string,
+		value: string,
+	): Promise<{ ok: true; text: string; level: Level; restart: boolean } | { ok: false; error: string }> => {
 		// The dialog may have been open a while: apply the answer to the settings as they are now (a `column` or `width`
 		// message from the pane may have changed them meanwhile).
 		const result = setSetting(await settingsOf(), key, value);
-		if (!result.ok) {
-			notify(result.error, "error");
-			return false;
-		}
+		if (!result.ok) return result;
 		const k = key as keyof Settings;
 		const shortcut = SHORTCUT_KEYS.includes(k);
 		const check = shortcut ? shortcutCheck(String(result.settings[k])) : null;
-		if (check && "error" in check) {
-			notify(check.error, "error");
-			return false;
-		}
+		if (check && "error" in check) return { ok: false, error: check.error };
 		shared.settings = result.settings;
 		await saveSettings(result.settings, deps.settingsFile);
 		const saved = `filetree ${key} = ${JSON.stringify(result.settings[k])}`;
-		if (!shortcut) notify(saved);
-		else
-			notify(
-				`${saved}; it applies at the next omp start.${check ? ` ${check.warning}` : ""}`,
-				check ? "warning" : "info",
-			);
-		return !GLUE_KEYS.includes(k);
+		if (!shortcut) return { ok: true, text: saved, level: "info", restart: !GLUE_KEYS.includes(k) };
+		return {
+			ok: true,
+			text: `${saved}; it applies at the next omp start.${check ? ` ${check.warning}` : ""}`,
+			level: check ? "warning" : "info",
+			restart: false,
+		};
+	};
+
+	/** Save one setting and say what was saved, or why not. Resolves whether a running pane must restart to apply it. */
+	const applySetting = async (key: string, value: string): Promise<boolean> => {
+		const saved = await saveSetting(key, value);
+		if (!saved.ok) {
+			notify(saved.error, "error");
+			return false;
+		}
+		notify(saved.text, saved.level);
+		return saved.restart;
+	};
+
+	/** How the settings panel edits each setting; the on/off settings flip. */
+	const panelKind = (key: SettingKey): PanelSetting["kind"] => {
+		if (SHORTCUT_KEYS.includes(key)) return "key";
+		if (key === "open" || key === "edit" || key === "launch") return "text";
+		if (key in ENUM_VALUES) return settingValues(key).join(" ") === "on off" ? "toggle" : "choice";
+		return "number";
+	};
+
+	/** A setting as the panel shows it: an on/off setting as a toggle's true or false. */
+	const panelValue = (key: SettingKey, value: Settings[SettingKey]): PanelSetting["value"] =>
+		panelKind(key) === "toggle" ? value === "on" : value;
+
+	/**
+	 * The settings for the settings panel. `set` and `reset` save through the same path as `/sidebar <key> <value>`
+	 * (a refused value is an error the panel shows); `restart()` says whether a setting the pane reads changed.
+	 */
+	const settingsModel = (): SettingsModel & { restart(): boolean } => {
+		let restart = false;
+		const save = async (key: string, value: string): Promise<string> => {
+			const saved = await saveSetting(key, value);
+			if (!saved.ok) throw new Error(saved.error);
+			if (saved.restart) restart = true;
+			return saved.text;
+		};
+		return {
+			title: "Sidebar settings",
+			file: shownPath(deps.settingsFile),
+			// Read again after every change; the pane may also have changed `column` meanwhile.
+			settings: () => {
+				const settings = shared.settings ?? DEFAULT_SETTINGS;
+				return SETTING_KEYS.map(key => ({
+					key,
+					kind: panelKind(key),
+					value: panelValue(key, settings[key]),
+					fallback: panelValue(key, DEFAULT_SETTINGS[key]),
+					...(panelKind(key) === "choice" ? { choices: settingValues(key) } : {}),
+					summary: SETTING_HELP[key],
+					...(SHORTCUT_KEYS.includes(key) ? { restart: true } : {}),
+				}));
+			},
+			set: (key, value) => save(key, typeof value === "boolean" ? (value ? "on" : "off") : String(value)),
+			reset: key => save(key, String(DEFAULT_SETTINGS[key as SettingKey])),
+			restart: () => restart,
+		};
 	};
 
 	/**
-	 * `/sidebar` (and its old name `/filetree-config`): no arguments opens a menu of every key with its value, asking
-	 * for a value and returning to the list until dismissed (a running pane restarts once, when the menu closes, if a
-	 * setting it reads changed); `<key> [value]` sets one; `toggle` does what the toggle key does.
+	 * Where omp cannot show the settings panel: a menu of every key with its value, asking for a value and returning to
+	 * the list until dismissed. Resolves whether a setting a running pane reads changed.
+	 */
+	const settingsMenu = async (ctx: ExtensionCommandContext): Promise<boolean> => {
+		let restart = false;
+		for (;;) {
+			const settings = await settingsOf();
+			const picked = await ctx.ui.select(
+				"sidebar settings",
+				SETTING_KEYS.map(k => `${k}: ${JSON.stringify(settings[k])}`),
+			);
+			const key = picked?.split(":")[0];
+			if (!key) return restart;
+			const value = await askValue(key, ctx);
+			if (value !== undefined && (await applySetting(key, value))) restart = true;
+		}
+	};
+
+	/**
+	 * `/sidebar` (and its old name `/filetree-config`): no arguments opens the settings panel, where every change is
+	 * saved at once (a running pane restarts once, when the panel closes, if a setting it reads changed), or where omp
+	 * cannot show the panel the menu, which restarts it the same way when it closes; `<key> [value]` sets one; `toggle`
+	 * does what the toggle key does.
 	 */
 	const settingsCommand = async (args: string, ctx: ExtensionCommandContext, toggle: () => Promise<void>) => {
 		shared.ctx = ctx;
@@ -903,17 +987,9 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		if (trimmed === "toggle") return toggle();
 		let restart = false;
 		if (!trimmed) {
-			for (;;) {
-				const settings = await settingsOf();
-				const picked = await ctx.ui.select(
-					"sidebar settings",
-					SETTING_KEYS.map(k => `${k}: ${JSON.stringify(settings[k])}`),
-				);
-				const key = picked?.split(":")[0];
-				if (!key) break;
-				const value = await askValue(key, ctx);
-				if (value !== undefined && (await applySetting(key, value))) restart = true;
-			}
+			await settingsOf();
+			const model = settingsModel();
+			restart = (await openSettingsPanel(ctx, model)) ? model.restart() : await settingsMenu(ctx);
 		} else {
 			const space = trimmed.search(/\s/);
 			const key = space < 0 ? trimmed : trimmed.slice(0, space);
