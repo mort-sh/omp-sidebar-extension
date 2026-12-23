@@ -199,6 +199,15 @@ export function customArgv(template: string, command: string[], cwd: string): st
 	return out;
 }
 
+/**
+ * The pane argv started by `/bin/sh` from `cwd` (from `/` when that is gone). A tmux server can start its panes in its
+ * own directory whatever `split-window -c` says (seen once, docs/omp19-findings.md), and bun exits at once when that
+ * directory was deleted or moved to the Trash.
+ */
+export function startIn(cwd: string, command: string[]): string[] {
+	return ["/bin/sh", "-c", 'cd -- "$1" 2>/dev/null || cd /; shift; exec "$@"', "sh", cwd, ...command];
+}
+
 /** Request for omp's `ctx.ui.openTerminal` on tmux: a pane to the right, direct execution (no shell). */
 export function tmuxRequest(opts: { command: string[]; cwd: string; focus: boolean }) {
 	return {

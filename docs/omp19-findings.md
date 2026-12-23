@@ -105,6 +105,12 @@ Verified by: read/grep. `find`'s runtime `toolName` and `details.hits[].rel` sha
   with `TMUX_PANE=%0` printed `%1`, and the new pane's `$TMUX_PANE` was `%1`. Verified by: read and run (detached
   `tmux -L` server, 2026-12-09). So the pane targets its own `TMUX_PANE`, and the glue asks for auto-sizing only on
   that launch path; a custom `launch` would hand the pane omp's inherited `TMUX_PANE`.
+- `split-window -c` is not always honoured. One long-running tmux 3.8 server on macOS, whose own directory had been moved
+  to `~/.Trash`, started every pane there for `-c` a project, `/` and `/usr` alike; bun then exits 1 with "The current
+  working directory was deleted", so the pane closes at once and the glue reports 20 s later that it did not start. A
+  `cd` to an absolute path in the pane's own process works there, so the glue starts the tmux pane through `/bin/sh`,
+  which changes to the session's directory first (`startIn`). Verified by: run (throwaway sessions on that server,
+  2026-12-23). UNVERIFIED: why that server ignores `-c`; a new 3.8 server whose directory was trashed honours it.
 - `bun src/pane/main.ts --demo <dir>` in a tmux split of a 200-column window went from 99 to 30 columns at start
   (`size` 0.25, so at most 50), to 50 when a folder with a long file name opened, back to 30 when it closed, and fitted
   again after `resize-window -x 160` (40 with the folder open). After `resize-pane -x 70` by hand it stayed at 70 through
