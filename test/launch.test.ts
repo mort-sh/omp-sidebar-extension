@@ -16,6 +16,7 @@ import {
 	loginShell,
 	orcaRequest,
 	paneCommand,
+	startIn,
 	tmuxRequest,
 	tmuxResizeArgv,
 	wtArgv,
@@ -451,6 +452,37 @@ test("tmux and Zellij requests pass omp's own validation", () => {
 	expect(z).toMatchObject({ multiplexer: "zellij", placement: "pane", direction: "right", focus: true });
 	expect("name" in t).toBe(false);
 });
+
+test.skipIf(process.platform === "win32")(
+	"a pane started from a deleted directory still runs bun, in the session's directory or else in /",
+	async () => {
+		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ft-cwd-")));
+		dirs.push(root);
+		const cwd = path.join(root, "it's a $dir");
+		await fs.mkdir(cwd);
+		const program = [process.execPath, "-e", "console.log(JSON.stringify([process.cwd(), process.argv.at(-1)]))"];
+		// Like a tmux server whose directory is gone: the pane's process starts in a directory without a path.
+		const run = async (argv: string[]) => {
+			const gone = path.join(root, "gone");
+			await fs.mkdir(gone);
+			const proc = Bun.spawn(["/bin/sh", "-c", 'rmdir "$PWD"; exec "$@"', "sh", ...argv], {
+				cwd: gone,
+				stdout: "pipe",
+				stderr: "ignore",
+			});
+			const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+			return { stdout: stdout.trim(), exitCode };
+		};
+		const arg = 'a "b" $c;';
+		expect(await run(startIn(cwd, [...program, arg]))).toEqual({ stdout: JSON.stringify([cwd, arg]), exitCode: 0 });
+		const missing = path.join(root, "missing");
+		expect(await run(startIn(missing, [...program, arg]))).toEqual({
+			stdout: JSON.stringify(["/", arg]),
+			exitCode: 0,
+		});
+	},
+	30_000, // two bun starts
+);
 
 test("tmux resize argv takes a fraction of the window", () => {
 	expect(tmuxResizeArgv("%3", 200, 0.25)).toEqual(["tmux", "resize-pane", "-t", "%3", "-x", "50"]);

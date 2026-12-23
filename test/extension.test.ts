@@ -417,6 +417,8 @@ test("tmux uses omp's openTerminal; the pane sizes itself unless autosize is off
 	const r = await rig({ env: { TMUX: "1" }, platform: "linux" });
 	await r.emit("session_start", {});
 	expect(r.opened[0]).toMatchObject({ multiplexer: "tmux", placement: "pane", focus: false });
+	expect(r.opened[0].command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+	expect(r.opened[0].command).toContain("/ext/main.ts");
 	expect(r.spawned).toEqual([]);
 	expect(r.sent.find(m => m.t === "hello")).toMatchObject({ autosize: { size: 0.25 } });
 	const off = await rig({ env: { TMUX: "1" }, platform: "linux" });
@@ -424,6 +426,9 @@ test("tmux uses omp's openTerminal; the pane sizes itself unless autosize is off
 	await off.emit("session_start", {});
 	expect(off.spawned[0]?.slice(0, 3)).toEqual(["tmux", "resize-pane", "-t"]);
 	expect(off.sent.find(m => m.t === "hello")).not.toHaveProperty("autosize");
+	const windows = await rig({ env: { TMUX: "1" } });
+	await windows.emit("session_start", {});
+	expect(windows.opened[0].command[0]).toBe("bun");
 });
 
 test("Zellij uses omp's openTerminal; the pane it opens sizes itself unless autosize is off", async () => {

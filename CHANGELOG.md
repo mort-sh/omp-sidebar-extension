@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In tmux the sidebar opens again when tmux starts its pane in a folder that was deleted or moved to the Trash. The pane used to close at once, and omp said 20 seconds later that it did not start.
+
 ## 0.8.0 - 2026-12-18
 
 - `/sidebar` (and `/filetree-config`) without arguments opens a settings panel instead of the menu: pick a setting with the arrow keys, change it in place with Enter, step a choice with ←→ and reset it with `r`. Every change is saved at once, and a running pane restarts once, when the panel closes, if a setting it reads changed. `/sidebar <key> <value>` still sets one from the prompt.

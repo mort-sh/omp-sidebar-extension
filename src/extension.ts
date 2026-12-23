@@ -55,6 +55,7 @@ import {
 	type PaneHost,
 	paneCommand,
 	type ShellHost,
+	startIn,
 	tmuxRequest,
 	tmuxResizeArgv,
 	wtArgv,
@@ -658,8 +659,10 @@ export function createExtension(deps: Deps = defaultDeps(), shared: Shared = glo
 		}
 		if (host === "tmux" || host === "zellij") {
 			if (!ctx.ui.openTerminal) return { ok: false, error: "this omp cannot open a terminal pane" };
+			// tmux on Windows may have no `/bin/sh`.
+			const direct = deps.platform === "win32" ? command : startIn(cwd, command);
 			const request =
-				host === "tmux" ? tmuxRequest({ command, cwd, focus }) : zellijRequest({ command, cwd, focus });
+				host === "tmux" ? tmuxRequest({ command: direct, cwd, focus }) : zellijRequest({ command, cwd, focus });
 			try {
 				const result = await ctx.ui.openTerminal(request);
 				// With autosize on the pane sizes itself from the start (and tells its own resizes from the user's).
